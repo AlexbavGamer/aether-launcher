@@ -12,8 +12,9 @@
 //!   libraries carry full `downloads.artifact` entries.
 //! - Forge/NeoForge Prism Meta documents: the `mavenFiles`
 //!   (installer jar + installer tooling) are parsed by `meta.rs`
-//!   into `LoaderProfile::maven_files`, not here — this module
-//!   only parses the launch profile itself.
+//!   into `LoaderProfile::maven_files` — and read back here
+//!   from a profile Aether itself persisted, so
+//!   `verify_loader_install` can check them from disk.
 //!
 //! Validation is strict about shape (empty ids, missing
 //! `inheritsFrom`, unparseable coordinates, unsafe artifact paths,
@@ -46,6 +47,12 @@ struct RawProfile {
     arguments: Option<Arguments>,
     #[serde(default)]
     libraries: Vec<RawLibrary>,
+    /// Installer files of a profile Aether itself persisted
+    /// (`mavenFiles` — Forge/NeoForge only). Absent in profiles
+    /// from the loaders themselves (Fabric/Quilt, the official
+    /// installer), which never carry it.
+    #[serde(rename = "mavenFiles", default)]
+    maven_files: Vec<RawLibrary>,
 }
 
 /// One raw library entry. The three formats differ in which of
@@ -103,15 +110,23 @@ pub fn parse_loader_profile(text: &str, allow_insecure: bool) -> Result<LoaderPr
     for raw_library in &raw.libraries {
         libraries.push(normalize_library(raw_library, allow_insecure)?);
     }
+    // Installer files of a profile Aether itself persisted
+    // (Forge/NeoForge only): normalized the same way as the
+    // libraries, so a persisted profile round-trips with its
+    // `mavenFiles` intact and `verify_loader_install` can check
+    // them from disk. Profiles from the loaders themselves
+    // carry no `mavenFiles` and keep the empty default — the
+    // Prism Meta adapter (`meta.rs`) is the only producer.
+    let mut maven_files = Vec::with_capacity(raw.maven_files.len());
+    for raw_library in &raw.maven_files {
+        maven_files.push(normalize_library(raw_library, allow_insecure)?);
+    }
     Ok(LoaderProfile {
         id: raw.id,
         inherits_from: inherits_from.to_string(),
         main_class: raw.main_class,
         libraries,
-        // No installer files: only the Prism Meta adapter
-        // (`meta.rs`) populates `maven_files`, from the Meta
-        // document's `mavenFiles`.
-        maven_files: Vec::new(),
+        maven_files,
         arguments: raw.arguments.unwrap_or_default(),
     })
 }
@@ -367,6 +382,63 @@ mod tests {
             "cpw.mods.bootstraplauncher.BootstrapLauncher"
         );
         assert!(!profile.libraries.is_empty());
+    }
+
+    #[test]
+    fn persisted_maven_files_round_trip() {
+        // A profile Aether itself persisted carries `mavenFiles`
+        // (installer jar + the `@zip` processor input); parsing
+        // it back must keep them, so `verify_loader_install`
+        // can check them from disk.
+        let text = r#"{
+            "id": "1.21.1-neoforge-21.1.133",
+            "inheritsFrom": "1.21.1",
+            "mainClass": "io.github.zekerzhayard.forgewrapper.installer.Main",
+            "libraries": [],
+            "mavenFiles": [
+                {"name": "net.neoforged:neoforge:21.1.133:installer", "downloads": {"artifact": {"path": "net/neoforged/neoforge/21.1.133/neoforge-21.1.133-installer.jar", "sha1": "d95c93887af2897a31c628dc9ea065ee1e880c0e", "size": 6886674, "url": "https://maven.neoforged.net/releases/net/neoforged/neoforge/21.1.133/neoforge-21.1.133-installer.jar"}}},
+                {"name": "net.neoforged:neoform:1.21.1-20240808.144430@zip", "downloads": {"artifact": {"path": "net/neoforged/neoform/1.21.1-20240808.144430/neoform-1.21.1-20240808.144430.zip", "sha1": "811e2bd86fa2cda2812e5e8e51d718ea8bd6d3f4", "size": 1683830, "url": "https://maven.neoforged.net/releases/net/neoforged/neoform/1.21.1-20240808.144430/neoform-1.21.1-20240808.144430.zip"}}}
+            ]
+        }"#;
+        let profile = parse_loader_profile(text, false).unwrap();
+        assert_eq!(profile.maven_files.len(), 2);
+        let neoform = profile
+            .maven_files
+            .iter()
+            .find(|f| f.name.contains("neoform"))
+            .expect("neoform in mavenFiles");
+        assert_eq!(
+            neoform
+                .downloads
+                .as_ref()
+                .unwrap()
+                .artifact
+                .as_ref()
+                .unwrap()
+                .path,
+            "net/neoforged/neoform/1.21.1-20240808.144430/neoform-1.21.1-20240808.144430.zip"
+        );
+        // The round trip through `to_version_json` (how the
+        // install persists the profile) keeps them too.
+        let json = serde_json::to_string(&profile.to_version_json()).unwrap();
+        let reparsed = parse_loader_profile(&json, false).unwrap();
+        assert_eq!(reparsed.maven_files.len(), 2);
+        assert_eq!(
+            reparsed.maven_files[1]
+                .downloads
+                .as_ref()
+                .unwrap()
+                .artifact
+                .as_ref()
+                .unwrap()
+                .path,
+            "net/neoforged/neoform/1.21.1-20240808.144430/neoform-1.21.1-20240808.144430.zip"
+        );
+        // Profiles from the loaders themselves carry no
+        // `mavenFiles` and still parse with the empty default.
+        let text = include_str!("../../../tests/fixtures/loaders/forge-version-1.20.1-47.2.0.json");
+        let profile = parse_loader_profile(text, false).unwrap();
+        assert!(profile.maven_files.is_empty());
     }
 
     #[test]

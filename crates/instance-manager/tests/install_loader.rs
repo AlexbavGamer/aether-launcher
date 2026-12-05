@@ -210,24 +210,18 @@ fn install_fake_java_on_path(root: &Path) -> PathBuf {
 
 /// Maven path of an artifact, e.g.
 /// `org/ow2/asm/asm/9.7.1/asm-9.7.1.jar`. A classifier becomes
-/// `artifact-version-classifier.jar`.
+/// `artifact-version-classifier.jar`, and an `@extension`
+/// becomes `artifact-version.extension`.
+///
+/// This delegates to the production derivation
+/// (`loader_manager::maven::maven_path`) so the fixture server
+/// serves files at the paths the real install uses: a local
+/// copy of the derivation used to silently serve the `@zip`
+/// processor inputs at the wrong Maven path (the bug that made
+/// the MCP_DATA processor fail at launch with "Input does not
+/// exist" while the install "passed").
 fn maven_path(name: &str) -> String {
-    let mut parts = name.split(':');
-    let group = parts.next().unwrap();
-    let artifact = parts.next().unwrap();
-    let version = parts.next().unwrap();
-    let classifier = parts.next();
-    let file = match classifier {
-        Some(classifier) => format!("{artifact}-{version}-{classifier}.jar"),
-        None => format!("{artifact}-{version}.jar"),
-    };
-    format!(
-        "{}/{}/{}/{}",
-        group.replace('.', "/"),
-        artifact,
-        version,
-        file
-    )
+    loader_manager::maven::maven_path(name).expect("fixture artifact is a Maven coordinate")
 }
 
 /// Build the Vanilla fixture world (manifest + version JSON +
@@ -899,6 +893,29 @@ async fn forge_install_via_prism_meta() {
             .exists(),
         "installertools were not promoted"
     );
+    // The `@zip` processor input (mcp_config) lands at the
+    // Maven path the installer expects — not at the old derived
+    // `…@zip/mcp_config-…@zip.jar` location — and the persisted
+    // profile records it in `mavenFiles`, so a later verify can
+    // check it from disk instead of crashing at launch.
+    assert!(
+        mc.join("libraries/de/oceanlabs/mcp/mcp_config/1.20.1-20230612.114412/mcp_config-1.20.1-20230612.114412.zip")
+            .exists(),
+        "mcp_config zip was not promoted"
+    );
+    assert!(
+        !mc.join("libraries/de/oceanlabs/mcp/mcp_config/1.20.1-20230612.114412@zip/mcp_config-1.20.1-20230612.114412@zip.jar")
+            .exists(),
+        "mcp_config zip was downloaded to the wrong (derived) path"
+    );
+    let maven_files = profile["mavenFiles"]
+        .as_array()
+        .expect("persisted profile has no mavenFiles");
+    assert!(
+        maven_files.iter().any(|f| f["downloads"]["artifact"]["path"].as_str()
+            == Some("de/oceanlabs/mcp/mcp_config/1.20.1-20230612.114412/mcp_config-1.20.1-20230612.114412.zip")),
+        "persisted profile does not record mcp_config in mavenFiles"
+    );
     // The Vanilla client jar is copied to the Maven path the
     // ForgeWrapper detector expects (not `versions/<mc>/<mc>.jar`).
     assert!(
@@ -1307,6 +1324,29 @@ async fn neoforge_install_via_prism_meta() {
             .exists(),
         "client jar copy was not promoted"
     );
+    // The `@zip` processor input (neoform) lands at the Maven
+    // path the installer expects — the live report's failure
+    // was exactly this file missing there — and the persisted
+    // profile records it in `mavenFiles`, so a later verify can
+    // check it from disk instead of crashing at launch.
+    assert!(
+        mc.join("libraries/net/neoforged/neoform/1.21.1-20240808.144430/neoform-1.21.1-20240808.144430.zip")
+            .exists(),
+        "neoform zip was not promoted"
+    );
+    assert!(
+        !mc.join("libraries/net/neoforged/neoform/1.21.1-20240808.144430@zip/neoform-1.21.1-20240808.144430@zip.jar")
+            .exists(),
+        "neoform zip was downloaded to the wrong (derived) path"
+    );
+    let maven_files = profile["mavenFiles"]
+        .as_array()
+        .expect("persisted profile has no mavenFiles");
+    assert!(
+        maven_files.iter().any(|f| f["downloads"]["artifact"]["path"].as_str()
+            == Some("net/neoforged/neoform/1.21.1-20240808.144430/neoform-1.21.1-20240808.144430.zip")),
+        "persisted profile does not record neoform in mavenFiles"
+    );
     let conn = launcher_storage::open(&manager.config().database_path()).unwrap();
     let files = launcher_storage::installed_files::list_for_instance(&conn, &instance.id).unwrap();
     assert!(files.iter().any(|f| f.kind == "loader_maven_file"));
@@ -1566,6 +1606,109 @@ async fn verify_forge_install_missing_installer_jar_fails() {
         .unwrap_err();
     assert!(
         err.to_string().contains("installer"),
+        "unexpected error: {err}"
+    );
+    let _ = root;
+}
+
+#[tokio::test]
+async fn verify_neoforge_install_missing_neoform_fails() {
+    let server = FixtureServer::start().await;
+    build_vanilla_fixtures(&server);
+    serve_neoforge(&server);
+    let (root, manager) = setup("neoforge-verify-no-neoform", &server).await;
+
+    let instance = manager
+        .create_instance(CreateInstanceInput {
+            name: "NeoForge Test".to_string(),
+            game_version: "1.21.1".to_string(),
+            loader: Some(launcher_core::Loader {
+                kind: LoaderType::NeoForge,
+                version: "21.1.133".to_string(),
+            }),
+            memory_min_mb: None,
+            memory_max_mb: None,
+            resolution: None,
+            java_executable: None,
+        })
+        .await
+        .unwrap();
+    install_vanilla(&manager, instance.id).await;
+    let job = manager
+        .install_loader(instance.id, LoaderType::NeoForge, "21.1.133".to_string())
+        .await
+        .unwrap();
+    let job = wait_for_job(&manager, job.id).await;
+    assert_eq!(job.state, JobState::Completed, "job error: {:?}", job.error);
+
+    // The fixture server serves over plain HTTP, but
+    // `validate_installed_profile` re-parses the persisted
+    // profile and requires HTTPS library URLs (real Meta URLs
+    // are HTTPS). Rewrite the recorded URLs to a dummy HTTPS
+    // origin so verification reaches the wrapper check — the
+    // thing under test here is the missing neoform zip, not the
+    // URL scheme. The rewrite is recursive, so it covers the
+    // `mavenFiles` entries too.
+    let mc = Path::new(&instance.game_directory).join(".minecraft");
+    let profile_path = mc
+        .join("versions")
+        .join("neoforge-21.1.133")
+        .join("neoforge-21.1.133.json");
+    let mut profile: Value =
+        serde_json::from_str(&std::fs::read_to_string(&profile_path).unwrap()).unwrap();
+    fn rewrite_urls(value: &mut Value) {
+        match value {
+            Value::Object(map) => {
+                for (key, v) in map.iter_mut() {
+                    if key == "url" {
+                        if let Value::String(url) = v {
+                            if let Some(rest) = url.strip_prefix("http://127.0.0.1:") {
+                                if let Some((_port, path)) = rest.split_once('/') {
+                                    *url = format!("https://example.invalid/{path}");
+                                }
+                            }
+                        }
+                    } else {
+                        rewrite_urls(v);
+                    }
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    rewrite_urls(item);
+                }
+            }
+            _ => {}
+        }
+    }
+    rewrite_urls(&mut profile);
+    std::fs::write(
+        &profile_path,
+        serde_json::to_string_pretty(&profile).unwrap(),
+    )
+    .unwrap();
+
+    // The live report's shape: installer jar and client jar
+    // present, but the `@zip` processor input (neoform) missing
+    // — the install that used to "pass" and only crash at launch
+    // with "Input does not exist". Verification must catch it.
+    std::fs::remove_file(mc.join(
+        "libraries/net/neoforged/neoform/1.21.1-20240808.144430/neoform-1.21.1-20240808.144430.zip",
+    ))
+    .unwrap();
+    let mut broken = manager.get_instance(instance.id).unwrap();
+    broken.loader_install_status = InstallStatus::NotInstalled;
+    broken.touch();
+    let conn = launcher_storage::open(&manager.config().database_path()).unwrap();
+    launcher_storage::instances::update(&conn, &broken).unwrap();
+    let config_path = Path::new(&instance.game_directory).join("instance.json");
+    std::fs::write(&config_path, serde_json::to_string_pretty(&broken).unwrap()).unwrap();
+    let err = manager
+        .verify_loader_install(instance.id)
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("neoform"),
         "unexpected error: {err}"
     );
     let _ = root;

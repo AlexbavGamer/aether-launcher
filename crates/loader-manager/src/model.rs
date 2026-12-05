@@ -64,11 +64,12 @@ pub struct LoaderProfile {
     /// plus the installer tooling from the Prism Meta's
     /// `mavenFiles`, downloaded to the libraries directory with
     /// the same hash/size validation as `libraries` — but **not**
-    /// part of the launch classpath and **not** persisted in the
-    /// profile JSON. The ForgeWrapper loads them from the
-    /// libraries directory at launch (see `forgewrapper`); the
-    /// installer records them in SQLite, which is the record
-    /// `verify_loader_install` checks. Empty for Fabric/Quilt.
+    /// part of the launch classpath. The ForgeWrapper loads them
+    /// from the libraries directory at launch (see
+    /// `forgewrapper`); they are persisted in the profile JSON
+    /// as well as recorded in SQLite, so `verify_loader_install`
+    /// can check them (above all the `@zip` processor inputs)
+    /// from the profile on disk. Empty for Fabric/Quilt.
     pub maven_files: Vec<Library>,
     /// Extra JVM / game arguments (appended after the Vanilla
     /// arguments at launch).
@@ -95,6 +96,13 @@ impl LoaderProfile {
             asset_index: None,
             downloads: None,
             libraries: self.libraries.clone(),
+            // Persisted with the profile (not launch classpath):
+            // `verify_loader_install` re-reads the profile from
+            // disk and checks the installer files from here, so
+            // an install left behind by the old code — whose
+            // profile has no `mavenFiles` — fails verification
+            // instead of crashing at launch.
+            maven_files: self.maven_files.clone(),
             java_version: None,
             arguments: Some(self.arguments.clone()),
             minecraft_arguments: None,

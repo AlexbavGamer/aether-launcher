@@ -43,12 +43,14 @@
 //! at launch — after the install had "succeeded". The install
 //! now downloads the `mavenFiles` and copies the Vanilla client
 //! jar to the Maven path, and [`check_wrapper_prerequisites`]
-//! verifies all three detection inputs (main class, `--fml.*`
-//! arguments, installer jar on disk, client jar on disk) before
-//! anything is promoted — and again in `verify_loader_install`
-//! against the real instance directory, so an install left
-//! behind by the old code fails verification honestly instead
-//! of crashing at launch.
+//! verifies the detection inputs (main class, `--fml.*`
+//! arguments, installer jar and client jar on disk, and every
+//! recorded installer file — above all the `@zip` processor
+//! inputs, `neoform` / `mcp_config`, at the Maven paths the
+//! installer expects) before anything is promoted — and again
+//! in `verify_loader_install` against the real instance
+//! directory, so an install left behind by the old code fails
+//! verification honestly instead of crashing at launch.
 //!
 //! Running the installer jar's code inside the wrapper at
 //! launch executes third-party Java (Forge/NeoForge's own
@@ -118,7 +120,7 @@ pub fn minecraft_client_maven_path(mc_version: &str) -> String {
 pub fn installer_library(profile: &LoaderProfile) -> Option<&metadata_parser::Library> {
     profile.maven_files.iter().find(|library| {
         crate::maven::parse_coordinates(&library.name)
-            .map(|(_, _, _, classifier)| classifier.as_deref() == Some("installer"))
+            .map(|(_, _, _, classifier, _)| classifier.as_deref() == Some("installer"))
             .unwrap_or(false)
     })
 }
@@ -201,13 +203,24 @@ fn check_forgewrapper_args(
 /// - the installer jar is present at its Maven path under
 ///   `<mc_dir>/libraries`;
 /// - the Vanilla client jar is present at its Maven path under
-///   `<mc_dir>/libraries`.
+///   `<mc_dir>/libraries`;
+/// - the profile records installer files (`maven_files`), and
+///   every one of them — in particular the `@zip` processor
+///   inputs (`neoform` for NeoForge, `mcp_config` for Forge)
+///   — is present at its Maven path under
+///   `<mc_dir>/libraries`. A missing processor input fails here
+///   instead of crashing the launch with the installer's
+///   "Input does not exist".
 ///
 /// Fabric/Quilt have no wrapper: always `Ok` for them. Any
 /// failure is a `Validation` error naming the missing piece and
 /// telling the user to reinstall the loader — the install must
 /// never be marked complete when the launch would fail with
-/// "Unable to detect the forge installer!".
+/// "Unable to detect the forge installer!". A wrapper profile
+/// with no recorded installer files at all is the shape an
+/// install left behind by the old code has (its profile JSON
+/// was written before `mavenFiles` were persisted): it fails
+/// here with that diagnosis instead of crashing at launch.
 pub fn check_wrapper_prerequisites(
     kind: LoaderType,
     profile: &LoaderProfile,
@@ -228,6 +241,18 @@ pub fn check_wrapper_prerequisites(
         )));
     }
     check_forgewrapper_args(kind, profile, mc_version, loader_version)?;
+    // No recorded installer files: the install predates the
+    // `mavenFiles` persistence (or the profile was placed by
+    // hand) — the wrapper has nothing to detect, and the
+    // installer jar / processor inputs cannot be checked below.
+    if profile.maven_files.is_empty() {
+        return Err(LoaderError::Validation(format!(
+            "the {} profile records no installer files (mavenFiles) — \
+             the ForgeWrapper needs the installer jar and its tooling to launch; \
+             install the loader again",
+            kind.as_str()
+        )));
+    }
     let Some(installer_path) = installer_maven_path(kind, mc_version, loader_version) else {
         return Err(LoaderError::Validation(format!(
             "cannot build the installer path for {} {loader_version}",
@@ -250,13 +275,33 @@ pub fn check_wrapper_prerequisites(
              the ForgeWrapper cannot locate the Minecraft jar at launch; install the loader again"
         )));
     }
+    // Every recorded installer file must be on disk at its
+    // Maven path — the installer runs its processors at first
+    // launch, and a missing input (the `@zip` processor inputs
+    // above all) fails the launch with "Input does not exist"
+    // after the install has already been marked complete.
+    for file in &profile.maven_files {
+        let Some(artifact) = file.downloads.as_ref().and_then(|d| d.artifact.as_ref()) else {
+            continue;
+        };
+        let path = mc_dir.join("libraries").join(&artifact.path);
+        if !path.is_file() {
+            return Err(LoaderError::Validation(format!(
+                "the {} installer file {} is missing at libraries/{} — \
+                 the ForgeWrapper cannot launch without it; install the loader again",
+                kind.as_str(),
+                file.name,
+                artifact.path
+            )));
+        }
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use metadata_parser::Arguments;
+    use metadata_parser::{Arguments, Artifact, Library, LibraryDownloads};
 
     fn profile_with_args(main_class: &str, game_args: &[&str]) -> LoaderProfile {
         LoaderProfile {
@@ -273,6 +318,56 @@ mod tests {
                     .collect(),
             },
         }
+    }
+
+    fn maven_file(name: &str, path: &str) -> Library {
+        Library {
+            name: name.to_string(),
+            downloads: Some(LibraryDownloads {
+                artifact: Some(Artifact {
+                    path: path.to_string(),
+                    sha1: String::new(),
+                    size: 0,
+                    url: "https://example.invalid/x".to_string(),
+                    unverified: false,
+                }),
+                classifiers: None,
+            }),
+            rules: None,
+            natives: None,
+            extract: None,
+        }
+    }
+
+    /// A NeoForge wrapper profile with the installer files the
+    /// real Meta 21.1.133 profile records: the installer jar plus
+    /// the `@zip` processor input (neoform) at its Maven path.
+    fn wrapper_profile() -> LoaderProfile {
+        let mut profile = profile_with_args(
+            FORGEWRAPPER_MAIN_CLASS,
+            &[
+                "--fml.neoForgeVersion",
+                "21.1.133",
+                "--fml.mcVersion",
+                "1.21.1",
+            ],
+        );
+        profile.maven_files = vec![
+            maven_file(
+                "net.neoforged:neoforge:21.1.133:installer",
+                "net/neoforged/neoforge/21.1.133/neoforge-21.1.133-installer.jar",
+            ),
+            maven_file(
+                "net.neoforged:neoform:1.21.1-20240808.144430@zip",
+                "net/neoforged/neoform/1.21.1-20240808.144430/neoform-1.21.1-20240808.144430.zip",
+            ),
+        ];
+        profile
+    }
+
+    fn write_file(path: &std::path::Path) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"x").unwrap();
     }
 
     #[test]
@@ -390,25 +485,14 @@ mod tests {
     fn prerequisites_accept_a_complete_wrapper_setup() {
         let dir = std::env::temp_dir().join("aether-forgewrapper-ok");
         let _ = std::fs::remove_dir_all(&dir);
-        let installer = dir.join("libraries/net/neoforged/neoforge/21.1.133");
-        std::fs::create_dir_all(&installer).unwrap();
-        std::fs::write(
-            installer.join("neoforge-21.1.133-installer.jar"),
-            b"installer",
-        )
-        .unwrap();
-        let client = dir.join("libraries/com/mojang/minecraft/1.21.1");
-        std::fs::create_dir_all(&client).unwrap();
-        std::fs::write(client.join("minecraft-1.21.1-client.jar"), b"client").unwrap();
-        let profile = profile_with_args(
-            FORGEWRAPPER_MAIN_CLASS,
-            &[
-                "--fml.neoForgeVersion",
-                "21.1.133",
-                "--fml.mcVersion",
-                "1.21.1",
-            ],
+        write_file(
+            &dir.join("libraries/net/neoforged/neoforge/21.1.133/neoforge-21.1.133-installer.jar"),
         );
+        write_file(&dir.join("libraries/com/mojang/minecraft/1.21.1/minecraft-1.21.1-client.jar"));
+        write_file(&dir.join(
+            "libraries/net/neoforged/neoform/1.21.1-20240808.144430/neoform-1.21.1-20240808.144430.zip",
+        ));
+        let profile = wrapper_profile();
         assert!(
             check_wrapper_prerequisites(LoaderType::NeoForge, &profile, &dir, "1.21.1", "21.1.133")
                 .is_ok()
@@ -445,20 +529,13 @@ mod tests {
     fn prerequisites_reject_a_missing_installer_jar() {
         let dir = std::env::temp_dir().join("aether-forgewrapper-no-installer");
         let _ = std::fs::remove_dir_all(&dir);
-        // Client jar present, installer jar missing: the exact
-        // state the old install left behind.
-        let client = dir.join("libraries/com/mojang/minecraft/1.21.1");
-        std::fs::create_dir_all(&client).unwrap();
-        std::fs::write(client.join("minecraft-1.21.1-client.jar"), b"client").unwrap();
-        let profile = profile_with_args(
-            FORGEWRAPPER_MAIN_CLASS,
-            &[
-                "--fml.neoForgeVersion",
-                "21.1.133",
-                "--fml.mcVersion",
-                "1.21.1",
-            ],
-        );
+        // Client jar and processor input present, installer jar
+        // missing: the exact state the old install left behind.
+        write_file(&dir.join("libraries/com/mojang/minecraft/1.21.1/minecraft-1.21.1-client.jar"));
+        write_file(&dir.join(
+            "libraries/net/neoforged/neoform/1.21.1-20240808.144430/neoform-1.21.1-20240808.144430.zip",
+        ));
+        let profile = wrapper_profile();
         let err =
             check_wrapper_prerequisites(LoaderType::NeoForge, &profile, &dir, "1.21.1", "21.1.133")
                 .unwrap_err();
@@ -473,13 +550,62 @@ mod tests {
     fn prerequisites_reject_a_missing_client_jar() {
         let dir = std::env::temp_dir().join("aether-forgewrapper-no-client");
         let _ = std::fs::remove_dir_all(&dir);
-        let installer = dir.join("libraries/net/neoforged/neoforge/21.1.133");
-        std::fs::create_dir_all(&installer).unwrap();
-        std::fs::write(
-            installer.join("neoforge-21.1.133-installer.jar"),
-            b"installer",
-        )
-        .unwrap();
+        write_file(
+            &dir.join("libraries/net/neoforged/neoforge/21.1.133/neoforge-21.1.133-installer.jar"),
+        );
+        write_file(&dir.join(
+            "libraries/net/neoforged/neoform/1.21.1-20240808.144430/neoform-1.21.1-20240808.144430.zip",
+        ));
+        let profile = wrapper_profile();
+        let err =
+            check_wrapper_prerequisites(LoaderType::NeoForge, &profile, &dir, "1.21.1", "21.1.133")
+                .unwrap_err();
+        assert!(err.to_string().contains("client jar is missing"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prerequisites_reject_a_missing_neoform_zip() {
+        // The regression from the live report: installer jar and
+        // client jar present, but the `@zip` processor input
+        // (neoform) missing — the installer failed at launch
+        // with "Input does not exist" after the install had
+        // "succeeded". The prerequisite check must catch it.
+        let dir = std::env::temp_dir().join("aether-forgewrapper-no-neoform");
+        let _ = std::fs::remove_dir_all(&dir);
+        write_file(
+            &dir.join("libraries/net/neoforged/neoforge/21.1.133/neoforge-21.1.133-installer.jar"),
+        );
+        write_file(&dir.join("libraries/com/mojang/minecraft/1.21.1/minecraft-1.21.1-client.jar"));
+        let profile = wrapper_profile();
+        let err =
+            check_wrapper_prerequisites(LoaderType::NeoForge, &profile, &dir, "1.21.1", "21.1.133")
+                .unwrap_err();
+        let message = err.to_string();
+        assert!(message.contains("neoform"), "{message}");
+        assert!(
+            message.contains(
+                "net/neoforged/neoform/1.21.1-20240808.144430/neoform-1.21.1-20240808.144430.zip"
+            ),
+            "{message}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prerequisites_reject_a_wrapper_profile_without_recorded_installer_files() {
+        // The shape an install left behind by the old code has:
+        // a ForgeWrapper profile whose JSON was written before
+        // `mavenFiles` were persisted — installer jar and client
+        // jar may even be on disk, but nothing records the
+        // installer files, so the wrapper cannot be trusted to
+        // launch. Fail here instead of crashing at launch.
+        let dir = std::env::temp_dir().join("aether-forgewrapper-no-maven-files");
+        let _ = std::fs::remove_dir_all(&dir);
+        write_file(
+            &dir.join("libraries/net/neoforged/neoforge/21.1.133/neoforge-21.1.133-installer.jar"),
+        );
+        write_file(&dir.join("libraries/com/mojang/minecraft/1.21.1/minecraft-1.21.1-client.jar"));
         let profile = profile_with_args(
             FORGEWRAPPER_MAIN_CLASS,
             &[
@@ -489,10 +615,14 @@ mod tests {
                 "1.21.1",
             ],
         );
+        assert!(
+            profile.maven_files.is_empty(),
+            "test setup: profile must record no installer files"
+        );
         let err =
             check_wrapper_prerequisites(LoaderType::NeoForge, &profile, &dir, "1.21.1", "21.1.133")
                 .unwrap_err();
-        assert!(err.to_string().contains("client jar is missing"), "{err}");
+        assert!(err.to_string().contains("no installer files"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

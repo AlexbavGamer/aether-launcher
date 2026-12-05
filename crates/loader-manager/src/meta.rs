@@ -189,10 +189,13 @@ struct MetaVersion {
 }
 
 /// One Meta library entry: Maven coordinates plus the
-/// `downloads.artifact` the install downloads. The Meta
-/// publishes no `path` — it is derived from the coordinates
-/// (`normalize_meta_library`) so the artifact lands where the
-/// launch classpath expects it.
+/// `downloads.artifact` the install downloads. Most artifacts
+/// publish their Maven `path` (the authoritative location the
+/// installer expects the file at — e.g. the `@zip` processor
+/// inputs `net.neoforged:neoform:…@zip`); a few (the
+/// ForgeWrapper jar, the installer jar) carry no `path`, and
+/// for those the path is derived from the coordinates
+/// (`normalize_meta_library`, `maven::maven_path`).
 #[derive(Debug, Deserialize)]
 struct MetaLibrary {
     #[serde(default)]
@@ -209,6 +212,8 @@ struct MetaLibraryDownloads {
 
 #[derive(Debug, Deserialize)]
 struct MetaArtifact {
+    #[serde(default)]
+    path: Option<String>,
     #[serde(default)]
     sha1: String,
     #[serde(default)]
@@ -469,12 +474,18 @@ fn meta_files_as_libraries(
 }
 
 /// Normalize one Meta library into the profile form
-/// `parse_loader_profile` expects. The Meta publishes no
-/// `path`, so it is derived from the Maven coordinates (the
-/// filename the Meta's own URL carries matches it in every
-/// version seen); the download URL stays the one the Meta
-/// published. SHA-1/size/HTTPS validation still happens in
-/// `parse_loader_profile`.
+/// `parse_loader_profile` expects. The artifact's published
+/// `path` wins when present — it is the authoritative Maven
+/// path the installer expects (the `@zip` processor inputs
+/// publish one, and deriving it from the coordinates would
+/// produce the wrong location: `maven_path` used to turn
+/// `net.neoforged:neoform:1.21.1-20240808.144430@zip` into
+/// `…/1.21.1-20240808.144430@zip/neoform-…@zip.jar`, so the
+/// installer failed at launch with "Input does not exist").
+/// Only artifacts without a `path` (the ForgeWrapper jar, the
+/// installer jar) fall back to the coordinates. The download
+/// URL stays the one the Meta published. SHA-1/size/HTTPS/path
+/// validation still happens in `parse_loader_profile`.
 fn normalize_meta_library(library: &MetaLibrary) -> Result<serde_json::Value> {
     let Some(downloads) = &library.downloads else {
         return Err(LoaderError::Validation(format!(
@@ -488,12 +499,19 @@ fn normalize_meta_library(library: &MetaLibrary) -> Result<serde_json::Value> {
             library.name
         )));
     };
-    let path = crate::maven::maven_path(&library.name).ok_or_else(|| {
-        LoaderError::Validation(format!(
-            "Prism Meta library {} is not a Maven coordinate",
-            library.name
-        ))
-    })?;
+    let path = artifact
+        .path
+        .as_deref()
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .map(str::to_string)
+        .or_else(|| crate::maven::maven_path(&library.name))
+        .ok_or_else(|| {
+            LoaderError::Validation(format!(
+                "Prism Meta library {} is not a Maven coordinate",
+                library.name
+            ))
+        })?;
     Ok(serde_json::json!({
         "name": library.name,
         "downloads": {"artifact": {"path": path, "sha1": artifact.sha1, "size": artifact.size, "url": artifact.url}},
@@ -687,6 +705,27 @@ mod tests {
                 file.name
             );
         }
+        // The `@zip` processor input (mcp_config) keeps the
+        // Meta's published path verbatim — the path the
+        // installer expects at launch. Deriving it from the
+        // coordinates used to land the file at
+        // `…/1.20.1-20230612.114412@zip/mcp_config-…@zip.jar`,
+        // and the MCP_DATA processor failed with "Input does
+        // not exist".
+        let mcp_config = profile
+            .maven_files
+            .iter()
+            .find(|f| f.name == "de.oceanlabs.mcp:mcp_config:1.20.1-20230612.114412@zip")
+            .expect("mcp_config missing from mavenFiles");
+        assert_eq!(
+            mcp_config
+                .downloads
+                .as_ref()
+                .and_then(|d| d.artifact.as_ref())
+                .unwrap()
+                .path,
+            "de/oceanlabs/mcp/mcp_config/1.20.1-20230612.114412/mcp_config-1.20.1-20230612.114412.zip"
+        );
         // The installer jar (mavenFiles) never leaks into the
         // libraries: nothing here is downloaded to be executed.
         assert!(
@@ -755,6 +794,32 @@ mod tests {
                 .any(|f| f.name == "net.neoforged.installertools:installertools:2.1.2"),
             "installertools missing from mavenFiles"
         );
+        // The `@zip` processor input (neoform) keeps the Meta's
+        // published path verbatim — the path the installer
+        // expects at launch. Deriving it from the coordinates
+        // used to land the file at
+        // `…/1.21.1-20240808.144430@zip/neoform-…@zip.jar`, and
+        // the MCP_DATA processor failed with "Input does not
+        // exist".
+        let neoform = profile
+            .maven_files
+            .iter()
+            .find(|f| f.name == "net.neoforged:neoform:1.21.1-20240808.144430@zip")
+            .expect("neoform missing from mavenFiles");
+        let neoform_artifact = neoform
+            .downloads
+            .as_ref()
+            .and_then(|d| d.artifact.as_ref())
+            .unwrap();
+        assert_eq!(
+            neoform_artifact.path,
+            "net/neoforged/neoform/1.21.1-20240808.144430/neoform-1.21.1-20240808.144430.zip"
+        );
+        assert_eq!(
+            neoform_artifact.sha1,
+            "811e2bd86fa2cda2812e5e8e51d718ea8bd6d3f4"
+        );
+        assert_eq!(neoform_artifact.size, 1683830);
         let installer_text =
             include_str!("../../../tests/fixtures/loaders/neoforge-version-21.1.133.json");
         let installer = crate::parse_loader_profile(installer_text, false).unwrap();
@@ -833,6 +898,7 @@ mod tests {
             name: "not-a-coordinate".to_string(),
             downloads: Some(MetaLibraryDownloads {
                 artifact: Some(MetaArtifact {
+                    path: None,
                     sha1: "a".repeat(40),
                     size: 1,
                     url: "https://example.com/a.jar".to_string(),
@@ -840,6 +906,69 @@ mod tests {
             }),
         };
         assert!(normalize_meta_library(&library).is_err());
+    }
+
+    #[test]
+    fn meta_library_uses_the_published_path_when_present() {
+        // The real NeoForge 21.1.133 entry, verbatim: the
+        // published `path` is the Maven path the installer
+        // expects, and it wins over any derivation.
+        let library = MetaLibrary {
+            name: "net.neoforged:neoform:1.21.1-20240808.144430@zip".to_string(),
+            downloads: Some(MetaLibraryDownloads {
+                artifact: Some(MetaArtifact {
+                    path: Some(
+                        "net/neoforged/neoform/1.21.1-20240808.144430/neoform-1.21.1-20240808.144430.zip"
+                            .to_string(),
+                    ),
+                    sha1: "811e2bd86fa2cda2812e5e8e51d718ea8bd6d3f4".to_string(),
+                    size: 1683830,
+                    url: "https://maven.neoforged.net/releases/net/neoforged/neoform/1.21.1-20240808.144430/neoform-1.21.1-20240808.144430.zip".to_string(),
+                }),
+            }),
+        };
+        let value = normalize_meta_library(&library).unwrap();
+        assert_eq!(
+            value["downloads"]["artifact"]["path"].as_str().unwrap(),
+            "net/neoforged/neoform/1.21.1-20240808.144430/neoform-1.21.1-20240808.144430.zip"
+        );
+        // The same entry without a published `path` falls back
+        // to the coordinates — and the `@zip` derivation must
+        // still land on the same path, not on the old
+        // `…@zip/…@zip.jar` location.
+        let library = MetaLibrary {
+            name: "net.neoforged:neoform:1.21.1-20240808.144430@zip".to_string(),
+            downloads: Some(MetaLibraryDownloads {
+                artifact: Some(MetaArtifact {
+                    path: None,
+                    sha1: "811e2bd86fa2cda2812e5e8e51d718ea8bd6d3f4".to_string(),
+                    size: 1683830,
+                    url: "https://maven.neoforged.net/releases/net/neoforged/neoform/1.21.1-20240808.144430/neoform-1.21.1-20240808.144430.zip".to_string(),
+                }),
+            }),
+        };
+        let value = normalize_meta_library(&library).unwrap();
+        assert_eq!(
+            value["downloads"]["artifact"]["path"].as_str().unwrap(),
+            "net/neoforged/neoform/1.21.1-20240808.144430/neoform-1.21.1-20240808.144430.zip"
+        );
+        // An empty published path is treated as absent.
+        let library = MetaLibrary {
+            name: "net.neoforged:neoform:1.21.1-20240808.144430@zip".to_string(),
+            downloads: Some(MetaLibraryDownloads {
+                artifact: Some(MetaArtifact {
+                    path: Some("   ".to_string()),
+                    sha1: "811e2bd86fa2cda2812e5e8e51d718ea8bd6d3f4".to_string(),
+                    size: 1683830,
+                    url: "https://maven.neoforged.net/releases/net/neoforged/neoform/1.21.1-20240808.144430/neoform-1.21.1-20240808.144430.zip".to_string(),
+                }),
+            }),
+        };
+        let value = normalize_meta_library(&library).unwrap();
+        assert_eq!(
+            value["downloads"]["artifact"]["path"].as_str().unwrap(),
+            "net/neoforged/neoform/1.21.1-20240808.144430/neoform-1.21.1-20240808.144430.zip"
+        );
     }
 
     #[test]

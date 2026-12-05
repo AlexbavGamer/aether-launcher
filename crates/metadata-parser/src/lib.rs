@@ -227,6 +227,18 @@ pub struct VersionJson {
     pub downloads: Option<VersionDownloads>,
     #[serde(default)]
     pub libraries: Vec<Library>,
+    /// Installer files (Forge/NeoForge only): the installer jar
+    /// plus the installer tooling from the Prism Meta's
+    /// `mavenFiles`. They are **not** part of the launch
+    /// classpath — the ForgeWrapper loads them from the
+    /// libraries directory at launch — but they are persisted
+    /// with the profile so `verify_loader_install` can check
+    /// them (above all the `@zip` processor inputs) instead of
+    /// trusting an install that only recorded them in SQLite.
+    /// Absent in Vanilla version JSONs and in profiles the
+    /// official installer wrote.
+    #[serde(rename = "mavenFiles", default, skip_serializing_if = "Vec::is_empty")]
+    pub maven_files: Vec<Library>,
     #[serde(rename = "javaVersion", default)]
     pub java_version: Option<JavaVersion>,
     #[serde(default)]
