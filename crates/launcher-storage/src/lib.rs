@@ -406,6 +406,65 @@ mod tests {
     }
 
     #[test]
+    fn record_all_tolerates_duplicate_rows() {
+        use crate::installed_files as files;
+        let conn = open_in_memory().unwrap();
+        let id = uuid::Uuid::new_v4();
+        // Same (kind, relative_path) twice, as produced by an asset
+        // index where two object names share one hash. Before the
+        // dedup this failed with:
+        // UNIQUE constraint failed: installed_files.instance_id,
+        // installed_files.kind, installed_files.relative_path.
+        let dup_asset = InstalledFile::new(
+            id,
+            "asset",
+            "assets/objects/aa/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            Some("a".repeat(40)),
+            Some(10),
+        );
+        files::record_all(
+            &conn,
+            &id,
+            &[
+                dup_asset.clone(),
+                dup_asset.clone(),
+                InstalledFile::new(id, "library", "libraries/a/b.jar", None, None),
+            ],
+        )
+        .unwrap();
+        let listed = files::list_for_instance(&conn, &id).unwrap();
+        assert_eq!(listed.len(), 2);
+        assert_eq!(
+            listed.iter().filter(|f| f.kind == "asset").count(),
+            1,
+            "first duplicate kept, second dropped: {listed:?}"
+        );
+        // Same tolerance in the loader/modpack variants: a profile
+        // listing one library twice, or two modpack files resolving
+        // to the same path, must not fail the import either.
+        let dup_lib = InstalledFile::new(id, "loader_library", "libraries/a/b.jar", None, None);
+        files::replace_loader_files(&conn, &id, &[dup_lib.clone(), dup_lib]).unwrap();
+        assert_eq!(
+            files::list_for_instance(&conn, &id)
+                .unwrap()
+                .iter()
+                .filter(|f| f.kind == "loader_library")
+                .count(),
+            1
+        );
+        let dup_mod = InstalledFile::new(id, "modpack_file", "mods/a.jar", None, None);
+        files::replace_modpack_files(&conn, &id, &[dup_mod.clone(), dup_mod]).unwrap();
+        assert_eq!(
+            files::list_for_instance(&conn, &id)
+                .unwrap()
+                .iter()
+                .filter(|f| f.kind == "modpack_file")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
     fn opening_twice_reuses_schema() {
         let dir = std::env::temp_dir().join("aether-storage-test");
         let _ = std::fs::remove_dir_all(&dir);

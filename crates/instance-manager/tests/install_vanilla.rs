@@ -92,11 +92,16 @@ fn natives_jar_bytes() -> Vec<u8> {
 /// manifest bytes. `client_bytes` is what the server serves at
 /// /client.jar, while the metadata carries the sha1 of
 /// `client_bytes_for_hash` — equal in the happy path, different in
-/// the failure test.
+/// the failure test. With `duplicate_asset_hash`, the asset index
+/// lists a third object sharing the first object's hash — the real
+/// 1.21.1 index does this for 23 hashes, and before the dedup fix
+/// the install failed at the end on the UNIQUE constraint in
+/// `installed_files`.
 fn build_fixtures(
     server: &FixtureServer,
     client_bytes: &[u8],
     client_bytes_for_hash: &[u8],
+    duplicate_asset_hash: bool,
 ) -> Vec<u8> {
     let base = &server.base_url;
     let logging = b"logging-jar-bytes".to_vec();
@@ -107,12 +112,22 @@ fn build_fixtures(
     let hash_a = sha1_hex(&asset_a);
     let hash_b = sha1_hex(&asset_b);
 
-    let index = json!({
-        "objects": {
-            "icons/icon_16x16.png": {"hash": hash_a, "size": asset_a.len()},
-            "minecraft/lang/en_us.json": {"hash": hash_b, "size": asset_b.len()},
-        }
-    });
+    let mut objects = serde_json::Map::new();
+    objects.insert(
+        "icons/icon_16x16.png".to_string(),
+        json!({"hash": hash_a, "size": asset_a.len()}),
+    );
+    objects.insert(
+        "minecraft/lang/en_us.json".to_string(),
+        json!({"hash": hash_b, "size": asset_b.len()}),
+    );
+    if duplicate_asset_hash {
+        objects.insert(
+            "icons/icon_32x32.png".to_string(),
+            json!({"hash": hash_a, "size": asset_a.len()}),
+        );
+    }
+    let index = json!({ "objects": objects });
     let index_bytes = serde_json::to_vec(&index).unwrap();
 
     let version = json!({
@@ -261,7 +276,7 @@ async fn create_vanilla(manager: &InstanceManager) -> launcher_core::Instance {
 async fn install_vanilla_happy_path() {
     let server = FixtureServer::start().await;
     let client = b"fake-client-jar-bytes".to_vec();
-    build_fixtures(&server, &client, &client);
+    build_fixtures(&server, &client, &client, false);
     let (root, manager) = setup("happy", &server).await;
 
     // The manifest is reachable through the manager.
@@ -331,6 +346,44 @@ async fn install_vanilla_happy_path() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// The real 1.21.1 asset index lists 23 hashes under two object
+/// names each. Before the dedup fix, the install downloaded
+/// everything and then failed at the very end with
+/// "UNIQUE constraint failed: installed_files.instance_id,
+/// installed_files.kind, installed_files.relative_path", leaving
+/// the instance NotInstalled. The same instance must install on
+/// retry after the fix — `record_all` clears the old rows first
+/// and downloads re-validate by hash.
+#[tokio::test]
+async fn install_vanilla_duplicate_asset_hash() {
+    let server = FixtureServer::start().await;
+    let client = b"fake-client-jar-bytes".to_vec();
+    build_fixtures(&server, &client, &client, true);
+    let (root, manager) = setup("dupasset", &server).await;
+
+    let instance = create_vanilla(&manager).await;
+    let job = manager.install_vanilla(instance.id).await.unwrap();
+    let job = wait_for_job(&manager, job.id).await;
+    assert_eq!(job.state, JobState::Completed, "job error: {:?}", job.error);
+
+    let installed = manager.get_instance(instance.id).unwrap();
+    assert_eq!(installed.install_status, InstallStatus::Installed);
+
+    // One file on disk per unique hash, one asset row per hash —
+    // same totals as the happy path (8 rows), no duplicate.
+    let mc = root
+        .join("instances")
+        .join("vanilla-test")
+        .join(".minecraft");
+    let asset_files: Vec<_> = walkdir(&mc.join("assets/objects"));
+    assert_eq!(asset_files.len(), 2);
+    let conn = launcher_storage::open(&manager.config().database_path()).unwrap();
+    let files = launcher_storage::installed_files::list_for_instance(&conn, &instance.id).unwrap();
+    assert_eq!(files.len(), 8, "files: {files:?}");
+    assert_eq!(files.iter().filter(|f| f.kind == "asset").count(), 2);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 fn walkdir(path: &std::path::Path) -> Vec<std::path::PathBuf> {
     let mut out = Vec::new();
     if let Ok(entries) = std::fs::read_dir(path) {
@@ -351,7 +404,7 @@ async fn install_vanilla_hash_mismatch_fails_without_promoting() {
     let server = FixtureServer::start().await;
     let served = b"tampered-client-bytes".to_vec();
     let expected = b"real-client-bytes".to_vec();
-    build_fixtures(&server, &served, &expected);
+    build_fixtures(&server, &served, &expected, false);
     let (root, manager) = setup("hashfail", &server).await;
 
     let instance = create_vanilla(&manager).await;
@@ -386,7 +439,7 @@ async fn install_vanilla_hash_mismatch_fails_without_promoting() {
 #[tokio::test]
 async fn install_vanilla_allows_loader_instances() {
     let server = FixtureServer::start().await;
-    build_fixtures(&server, b"x", b"x");
+    build_fixtures(&server, b"x", b"x", false);
     let (root, manager) = setup("loader", &server).await;
     let instance = manager
         .create_instance(CreateInstanceInput {

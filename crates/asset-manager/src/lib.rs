@@ -8,7 +8,7 @@
 //! re-downloaded. All downloads go through the download-manager, so
 //! they get resume, retry and SHA-1 validation for free.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64};
@@ -170,10 +170,24 @@ impl AssetManager {
     }
 
     /// Download plan for every object in the index.
+    ///
+    /// Several object names can share one hash (the real 1.21.1
+    /// index lists 3913 objects but only 3890 unique hashes), and
+    /// objects are content-addressed — one download per unique hash
+    /// is enough. Emitting one plan entry per name would download
+    /// the same bytes twice and, worse, record the same
+    /// `assets/objects/xx/<hash>` path twice, which violates the
+    /// `UNIQUE(instance_id, kind, relative_path)` constraint in
+    /// `installed_files` and fails the whole install at the end,
+    /// after everything was downloaded. The first name (in index
+    /// order) is kept; the file on disk is addressed by content,
+    /// so the installed content is unchanged.
     pub fn plan_objects(&self, index: &AssetIndex) -> Vec<AssetDownload> {
+        let mut seen: HashSet<&str> = HashSet::new();
         index
             .objects
             .iter()
+            .filter(|(_, object)| seen.insert(object.hash.as_str()))
             .map(|(name, object)| {
                 let prefix = &object.hash[..2];
                 AssetDownload {
@@ -333,6 +347,39 @@ mod tests {
         assert_eq!(
             first.url,
             "https://resources.download.minecraft.net/aa/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        );
+    }
+
+    #[test]
+    fn plan_objects_dedupes_shared_hashes() {
+        // The real 1.21.1 asset index lists 3913 objects but only
+        // 3890 unique hashes: 23 hashes are shared by two object
+        // names each. The plan must contain one download per unique
+        // hash, keeping the first name — otherwise the same
+        // `assets/objects/xx/<hash>` path is recorded twice and the
+        // install fails on the UNIQUE constraint in installed_files.
+        let index = parse_asset_index(
+            r#"{"objects":{
+                "a/first.png": {"hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "size": 10},
+                "b/second.png": {"hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "size": 10},
+                "c/other.png": {"hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "size": 20}
+            }}"#,
+        )
+        .unwrap();
+        let manager = AssetManager::new(
+            DownloadManager::new(),
+            std::env::temp_dir().join("aether-assets-test"),
+        );
+        let plan = manager.plan_objects(&index);
+        assert_eq!(plan.len(), 2);
+        let shared = plan
+            .iter()
+            .find(|d| d.hash == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+            .unwrap();
+        assert_eq!(shared.name, "a/first.png");
+        assert_eq!(
+            shared.relative_path,
+            "objects/aa/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         );
     }
 

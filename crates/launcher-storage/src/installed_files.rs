@@ -1,7 +1,26 @@
+use std::collections::HashSet;
+
 use chrono::{DateTime, Utc};
 use launcher_core::{LauncherError, Result};
 use rusqlite::{Connection, params};
 use uuid::Uuid;
+
+/// Deduplicate by `(kind, relative_path)`, keeping the first
+/// occurrence. The table has a `UNIQUE(instance_id, kind,
+/// relative_path)` constraint, so inserting a duplicate row aborts
+/// the whole transaction and fails the install (or loader/modpack
+/// import) at the very end, after all the downloads — e.g. the
+/// real 1.21.1 asset index lists two object names per hash for 23
+/// hashes. Upstream callers should already dedupe, but storage is
+/// the last line of defence: a duplicate record must never fail an
+/// install.
+fn dedup(files: &[InstalledFile]) -> Vec<&InstalledFile> {
+    let mut seen = HashSet::new();
+    files
+        .iter()
+        .filter(|f| seen.insert((f.kind.as_str(), f.relative_path.as_str())))
+        .collect()
+}
 
 /// One file recorded as installed for an instance. `relative_path`
 /// is relative to the instance's `.minecraft` directory (e.g.
@@ -58,7 +77,7 @@ pub fn replace_loader_files(
         params![instance_id.to_string()],
     )
     .map_err(|e| LauncherError::Storage(e.to_string()))?;
-    for file in files {
+    for file in dedup(files) {
         tx.execute(
             "INSERT INTO installed_files
                 (instance_id, kind, relative_path, sha1, size, installed_at)
@@ -109,7 +128,7 @@ pub fn replace_modpack_files(
         params![instance_id.to_string()],
     )
     .map_err(|e| LauncherError::Storage(e.to_string()))?;
-    for file in files {
+    for file in dedup(files) {
         tx.execute(
             "INSERT INTO installed_files
                 (instance_id, kind, relative_path, sha1, size, installed_at)
@@ -143,7 +162,7 @@ pub fn record_all(conn: &Connection, instance_id: &Uuid, files: &[InstalledFile]
         params![instance_id.to_string()],
     )
     .map_err(|e| LauncherError::Storage(e.to_string()))?;
-    for file in files {
+    for file in dedup(files) {
         tx.execute(
             "INSERT INTO installed_files
                 (instance_id, kind, relative_path, sha1, size, installed_at)
