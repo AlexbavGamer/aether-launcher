@@ -9,6 +9,7 @@ use instance_manager::{InstanceManager, JobManager};
 use launcher_config::AppConfig;
 use launcher_core::crash_log::{MAX_LOG_FILE_BYTES, RotatingFileWriter};
 use tauri::Manager;
+use tracing_subscriber::prelude::*;
 use tracing_subscriber::{EnvFilter, fmt};
 
 use crate::events::TauriEventSink;
@@ -271,7 +272,7 @@ fn load_config() -> AppConfig {
                     .unwrap_or(0);
                 let backup = path.with_file_name(format!("config.json.corrupt-{stamp}.bak"));
                 match std::fs::copy(&path, &backup) {
-                    Ok(()) => tracing::error!(
+                    Ok(_) => tracing::error!(
                         "could not load config at {} ({err}); the file was backed up to {} and defaults are in use — check the backup for lost settings (e.g. CurseForge API key, Microsoft client ID)",
                         path.display(),
                         backup.display()
