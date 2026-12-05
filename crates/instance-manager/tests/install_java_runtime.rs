@@ -106,7 +106,7 @@ fn build_runtime_fixtures(server: &FixtureServer) {
     let manifest = json!({
         "files": {
             "bin": {"type": "directory"},
-            "bin/java": {
+            "bin/java.exe": {
                 "type": "file", "executable": true,
                 "downloads": {"raw": {
                     "sha1": sha1_hex(&java_bytes), "size": java_bytes.len(),
@@ -117,13 +117,17 @@ fn build_runtime_fixtures(server: &FixtureServer) {
                 "downloads": {"lzma": {
                     "sha1": sha1_hex(&tool_xz), "size": tool_xz.len(),
                     "url": format!("{base}/bin-tool")}}
-            },
-            "bin/java-link": {"type": "link", "target": "java"}
+            }
         }
     });
     let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
+    let platform_key = if cfg!(target_os = "windows") {
+        "windows-x64"
+    } else {
+        "linux"
+    };
     let index = json!({
-        "linux": {
+        platform_key: {
             "java-runtime-gamma": [{
                 "availability": {"group": 1, "progress": 100},
                 "manifest": {

@@ -35,7 +35,7 @@ provider-curseforge = { workspace = true }
 provider-modrinth = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-tauri = { workspace = true, features = ["protocol-asset"] }
+tauri = { workspace = true }
 tauri-plugin-dialog = "2"
 tokio = { workspace = true }
 tracing = { workspace = true }
