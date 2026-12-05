@@ -232,8 +232,7 @@ fn build_mrpack(server: &FixtureServer, mod_bytes: &[u8]) -> Vec<u8> {
               "hashes": {{"sha1": "{}"}},
               "downloads": ["{}/jei.jar"], "fileSize": {}}}
         ],
-        "dependencies": {{"minecraft": "1.21.1"}},
-        "overrides": "overrides"
+        "dependencies": {{"minecraft": "1.21.1"}}
     }}"#,
         sha1_hex(mod_bytes),
         server.base_url,
@@ -243,7 +242,7 @@ fn build_mrpack(server: &FixtureServer, mod_bytes: &[u8]) -> Vec<u8> {
     {
         let mut zip = zip::ZipWriter::new(&mut buf);
         let options = zip::write::SimpleFileOptions::default();
-        zip.start_file("manifest.json", options).unwrap();
+        zip.start_file("modrinth.index.json", options).unwrap();
         zip.write_all(manifest.as_bytes()).unwrap();
         zip.start_file("overrides/config/pack.cfg", options)
             .unwrap();
@@ -518,11 +517,11 @@ async fn import_zip_with_traversal_is_rejected_before_creating() {
     {
         let mut zip = zip::ZipWriter::new(&mut buf);
         let options = zip::write::SimpleFileOptions::default();
-        zip.start_file("manifest.json", options).unwrap();
+        zip.start_file("modrinth.index.json", options).unwrap();
         zip.write_all(
             br#"{"formatVersion": 1, "game": "minecraft", "versionId": "1.0",
                 "name": "Evil", "files": [],
-                "dependencies": {"minecraft": "1.21.1"}, "overrides": "overrides"}"#,
+                "dependencies": {"minecraft": "1.21.1"}}"#,
         )
         .unwrap();
         zip.start_file("../evil.txt", options).unwrap();

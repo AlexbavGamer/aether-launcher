@@ -64,8 +64,8 @@ pub struct InspectedArchive {
 }
 
 /// Read and validate a modpack archive from bytes. The manifest
-/// must be present at the archive root (`manifest.json`); a
-/// `modlist.html` at the root is parsed best-effort.
+/// must be present at the archive root (`modrinth.index.json` or
+/// `manifest.json`); a `modlist.html` at the root is parsed best-effort.
 pub fn inspect_archive(bytes: &[u8]) -> Result<InspectedArchive> {
     let archive = zip::ZipArchive::new(Cursor::new(bytes))
         .map_err(|e| ModpackError::InvalidZip(format!("could not open archive as ZIP: {e}")))?;
@@ -147,16 +147,21 @@ fn inspect_archive_inner<R: Read + Seek>(
         // Read through a limiter: a header that understates the
         // real size must not let an entry grow unbounded in
         // memory (the size check above trusts the header).
-        if validated == "manifest.json" {
+        if matches!(validated.as_str(), "manifest.json" | "modrinth.index.json") {
+            if manifest_text.is_some() {
+                return Err(ModpackError::Manifest(
+                    "archive has multiple manifests at its root".to_string(),
+                ));
+            }
             let mut text = String::new();
             let mut limited = (&mut entry).take(size + 1);
             limited.read_to_string(&mut text).map_err(|e| {
-                ModpackError::Manifest(format!("manifest.json is not valid UTF-8: {e}"))
+                ModpackError::Manifest(format!("{validated} is not valid UTF-8: {e}"))
             })?;
             if text.len() as u64 > size {
-                return Err(ModpackError::InvalidZip(
-                    "archive entry 'manifest.json' expands past its declared size".to_string(),
-                ));
+                return Err(ModpackError::InvalidZip(format!(
+                    "archive entry '{validated}' expands past its declared size"
+                )));
             }
             manifest_text = Some(text);
         } else if validated == "modlist.html" {
@@ -176,7 +181,9 @@ fn inspect_archive_inner<R: Read + Seek>(
         )));
     }
     let manifest_text = manifest_text.ok_or_else(|| {
-        ModpackError::Manifest("archive has no manifest.json at its root".to_string())
+        ModpackError::Manifest(
+            "archive has no modrinth.index.json or manifest.json at its root".to_string(),
+        )
     })?;
     let mut manifest = parse_manifest(&manifest_text)?;
     if let Some(html) = modlist_text {

@@ -1,8 +1,8 @@
 //! Modpack import/export and the provider contract (Phase 6,
 //! docs/06, 07, ADR-004/006/007).
 //!
-//! - `manifest` parses Modrinth (`.mrpack`) and CurseForge
-//!   (export ZIP) manifests from their public specs.
+//! - `manifest` parses Modrinth (`.mrpack`) indexes and
+//!   CurseForge (export ZIP) manifests from their public specs.
 //! - `zip` inspects and extracts archives safely (path
 //!   traversal, entry/size/expansion limits, no execution).
 //! - `resolve` turns manifest file references into downloads

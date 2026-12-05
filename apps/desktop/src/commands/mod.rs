@@ -136,6 +136,42 @@ pub async fn delete_instance(state: State<'_, AppState>, id: String) -> CmdResul
 }
 
 #[tauri::command]
+pub async fn open_instance_folder(state: State<'_, AppState>, id: String) -> CmdResult<()> {
+    let id = parse_id(&id)?;
+    let instance = state.instances.get_instance(id).map_err(map_err)?;
+    let path = std::path::Path::new(&instance.game_directory);
+    if !path.is_dir() {
+        return Err(CommandError::new(
+            "io",
+            format!("instance directory does not exist: {}", path.display()),
+        ));
+    }
+
+    #[cfg(target_os = "windows")]
+    const FILE_MANAGER: &str = "explorer.exe";
+    #[cfg(target_os = "macos")]
+    const FILE_MANAGER: &str = "open";
+    #[cfg(all(unix, not(target_os = "macos")))]
+    const FILE_MANAGER: &str = "xdg-open";
+
+    #[cfg(any(target_os = "windows", target_os = "macos", unix))]
+    std::process::Command::new(FILE_MANAGER)
+        .arg(path)
+        .spawn()
+        .map_err(|err| {
+            CommandError::new("io", format!("could not open instance directory: {err}"))
+        })?;
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos", unix)))]
+    return Err(CommandError::new(
+        "unsupported",
+        "opening instance directories is not supported on this platform",
+    ));
+
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn get_download_jobs(state: State<'_, AppState>) -> CmdResult<Vec<JobDto>> {
     let jobs: Vec<Job> = state.jobs.list().await;
     Ok(jobs.iter().map(JobDto::from_job).collect())

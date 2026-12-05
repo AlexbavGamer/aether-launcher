@@ -2,7 +2,7 @@
 //!
 //! Two formats, matching the two import formats:
 //!
-//! - **Modrinth (`.mrpack`)** — `manifest.json` with
+//! - **Modrinth (`.mrpack`)** — `modrinth.index.json` with
 //!   `formatVersion: 1`, `dependencies` and `files[]` (path,
 //!   SHA-1, download URLs, size), plus an `overrides` directory.
 //! - **CurseForge** — `manifest.json` with
@@ -83,11 +83,10 @@ pub fn build_modrinth_export(
         "name": name,
         "files": files_json,
         "dependencies": dependencies,
-        "overrides": "overrides",
     });
     let manifest_text = serde_json::to_string_pretty(&manifest)
         .map_err(|e| crate::error::ModpackError::Manifest(e.to_string()))?;
-    let bytes = build_zip(&manifest_text, None, mc_dir)?;
+    let bytes = build_zip("modrinth.index.json", &manifest_text, None, mc_dir)?;
     Ok(ExportOutcome {
         bytes,
         file_name: format!("{}-{version}.mrpack", slugify(name)),
@@ -142,7 +141,7 @@ pub fn build_curseforge_export(
     let manifest_text = serde_json::to_string_pretty(&manifest)
         .map_err(|e| crate::error::ModpackError::Manifest(e.to_string()))?;
     let modlist = render_modlist(&record.files);
-    let bytes = build_zip(&manifest_text, Some(&modlist), mc_dir)?;
+    let bytes = build_zip("manifest.json", &manifest_text, Some(&modlist), mc_dir)?;
     Ok(ExportOutcome {
         bytes,
         file_name: format!("{}-{version}.zip", slugify(name)),
@@ -223,13 +222,18 @@ fn escape_html(value: &str) -> String {
     out
 }
 
-fn build_zip(manifest_text: &str, modlist: Option<&str>, mc_dir: &Path) -> Result<Vec<u8>> {
+fn build_zip(
+    manifest_name: &str,
+    manifest_text: &str,
+    modlist: Option<&str>,
+    mc_dir: &Path,
+) -> Result<Vec<u8>> {
     let mut buf = Cursor::new(Vec::new());
     {
         let mut zip = zip::ZipWriter::new(&mut buf);
         let options = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated);
-        zip.start_file("manifest.json", options)
+        zip.start_file(manifest_name, options)
             .map_err(|e| crate::error::ModpackError::Io(e.to_string()))?;
         zip.write_all(manifest_text.as_bytes())
             .map_err(|e| crate::error::ModpackError::Io(e.to_string()))?;
@@ -376,6 +380,12 @@ mod tests {
         assert_eq!(inspected.manifest.name, "Test Pack");
         assert_eq!(inspected.manifest.files.len(), 1);
         assert_eq!(inspected.manifest.files[0].path, "mods/jei.jar");
+        assert!(
+            inspected
+                .entries
+                .contains(&"modrinth.index.json".to_string())
+        );
+        assert!(!inspected.entries.contains(&"manifest.json".to_string()));
         assert!(
             inspected
                 .entries

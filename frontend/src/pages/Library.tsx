@@ -1,5 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight, Box, Plus, Star } from "lucide-react";
+import {
+  ArrowRight,
+  Box,
+  Copy,
+  Download,
+  FolderOpen,
+  Pencil,
+  Play,
+  Plus,
+  Star,
+  Trash2,
+} from "lucide-react";
 import { useGameVersions } from "../hooks/useGameVersions";
 import { useInstances } from "../hooks/useInstances";
 import { api, invokeErrorMessage } from "../services/tauri";
@@ -30,6 +41,12 @@ interface AutoInstallChain {
   step: "game" | "loader";
   gameStarted: boolean;
   loaderStarted: boolean;
+}
+
+interface InstanceContextMenu {
+  instance: InstanceDto;
+  x: number;
+  y: number;
 }
 
 /**
@@ -65,6 +82,18 @@ export function Library({
   const [showCreate, setShowCreate] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [playError, setPlayError] = useState<string | null>(null);
+  const [instanceContextMenu, setInstanceContextMenu] =
+    useState<InstanceContextMenu | null>(null);
+  const [instanceActionMessage, setInstanceActionMessage] = useState<
+    string | null
+  >(null);
+  const [instanceActionError, setInstanceActionError] = useState<string | null>(
+    null,
+  );
+  const [instanceActionBusy, setInstanceActionBusy] = useState(false);
+  const [instanceToDelete, setInstanceToDelete] = useState<InstanceDto | null>(
+    null,
+  );
   const [busy, setBusy] = useState(false);
   // Auto-install chains, one per instance created in the modal
   // (keyed by instance id, so creating a second instance while
@@ -409,6 +438,89 @@ export function Library({
     }
   }
 
+  function openInstanceContextMenu(instance: InstanceDto, x: number, y: number) {
+    setInstanceActionMessage(null);
+    setInstanceActionError(null);
+    setInstanceContextMenu({
+      instance,
+      x: Math.max(8, Math.min(x, window.innerWidth - 220)),
+      y: Math.max(8, Math.min(y, window.innerHeight - 250)),
+    });
+  }
+
+  async function handleOpenInstanceFolder(instance: InstanceDto) {
+    setInstanceActionBusy(true);
+    setInstanceActionMessage(null);
+    setInstanceActionError(null);
+    try {
+      await api.openInstanceFolder(instance.id);
+      setInstanceActionMessage(`Pasta de "${instance.name}" aberta.`);
+    } catch (err) {
+      setInstanceActionError(invokeErrorMessage(err));
+    } finally {
+      setInstanceActionBusy(false);
+    }
+  }
+
+  async function handleExportInstance(instance: InstanceDto) {
+    setInstanceActionBusy(true);
+    setInstanceActionMessage(null);
+    setInstanceActionError(null);
+    try {
+      const record = await api.getInstanceModpack(instance.id);
+      if (!record) {
+        setInstanceActionError(
+          "Esta instância não tem um modpack importado para exportar.",
+        );
+        return;
+      }
+      const exported = await api.exportModpack(instance.id, "modrinth");
+      setInstanceActionMessage(
+        exported.skipped.length > 0
+          ? `Modpack exportado para ${exported.path} (${exported.skipped.length} arquivo(s) não representado(s)).`
+          : `Modpack exportado para ${exported.path}.`,
+      );
+    } catch (err) {
+      setInstanceActionError(invokeErrorMessage(err));
+    } finally {
+      setInstanceActionBusy(false);
+    }
+  }
+
+  async function handleDuplicateInstance(instance: InstanceDto) {
+    setInstanceActionBusy(true);
+    setInstanceActionMessage(null);
+    setInstanceActionError(null);
+    try {
+      const duplicate = await api.duplicateInstance(instance.id);
+      await refresh();
+      onSelect(duplicate);
+      setInstanceActionMessage(`Instância "${instance.name}" duplicada.`);
+    } catch (err) {
+      setInstanceActionError(invokeErrorMessage(err));
+    } finally {
+      setInstanceActionBusy(false);
+    }
+  }
+
+  async function handleDeleteInstance() {
+    if (!instanceToDelete) return;
+    setInstanceActionBusy(true);
+    setInstanceActionMessage(null);
+    setInstanceActionError(null);
+    try {
+      await api.deleteInstance(instanceToDelete.id);
+      await refresh();
+      if (selected?.id === instanceToDelete.id) onSelect(null);
+      setInstanceActionMessage(`Instância "${instanceToDelete.name}" excluída.`);
+      setInstanceToDelete(null);
+    } catch (err) {
+      setInstanceActionError(invokeErrorMessage(err));
+    } finally {
+      setInstanceActionBusy(false);
+    }
+  }
+
   return (
     <div>
       <Hero />
@@ -494,6 +606,12 @@ export function Library({
         {playError && (
           <div className="card state-box error">Não foi possível iniciar o jogo: {playError}</div>
         )}
+        {instanceActionError && (
+          <div className="card state-box error">{instanceActionError}</div>
+        )}
+        {instanceActionMessage && (
+          <div className="card state-box">{instanceActionMessage}</div>
+        )}
         {autoInstallError && (
           <div className="card state-box error">
             Não foi possível iniciar a instalação: {autoInstallError}
@@ -505,9 +623,123 @@ export function Library({
             selectedId={selected?.id ?? null}
             runningIds={runningIds}
             onSelect={(i) => onSelect(i)}
-            onOpenMenu={(i) => onSelect(i)}
+            onOpenMenu={openInstanceContextMenu}
             onPlay={(i) => void handlePlay(i)}
           />
+        )}
+
+        {instanceContextMenu && (
+          <div
+            className="instance-context-backdrop"
+            onClick={() => setInstanceContextMenu(null)}
+            onContextMenu={(event) => {
+              event.preventDefault();
+              setInstanceContextMenu(null);
+            }}
+            role="presentation"
+          >
+            <div
+              className="instance-context-menu"
+              role="menu"
+              aria-label={`Ações de ${instanceContextMenu.instance.name}`}
+              style={{
+                left: instanceContextMenu.x,
+                top: instanceContextMenu.y,
+              }}
+              onClick={(event) => event.stopPropagation()}
+            >
+              <button
+                type="button"
+                role="menuitem"
+                className="instance-context-item"
+                disabled={
+                  instanceActionBusy ||
+                  runningIds.has(instanceContextMenu.instance.id) ||
+                  instanceContextMenu.instance.install_status !== "installed" ||
+                  (!!instanceContextMenu.instance.loader_type &&
+                    instanceContextMenu.instance.loader_install_status !==
+                      "installed")
+                }
+                onClick={() => {
+                  const { instance } = instanceContextMenu;
+                  setInstanceContextMenu(null);
+                  void handlePlay(instance);
+                }}
+              >
+                <Play size={15} /> Jogar
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="instance-context-item"
+                disabled={instanceActionBusy}
+                onClick={() => {
+                  const { instance } = instanceContextMenu;
+                  setInstanceContextMenu(null);
+                  void handleOpenInstanceFolder(instance);
+                }}
+              >
+                <FolderOpen size={15} /> Abrir pasta
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="instance-context-item"
+                disabled={instanceActionBusy}
+                onClick={() => {
+                  onSelect(instanceContextMenu.instance);
+                  setInstanceContextMenu(null);
+                }}
+              >
+                <Pencil size={15} /> Editar detalhes
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="instance-context-item"
+                disabled={instanceActionBusy}
+                onClick={() => {
+                  const { instance } = instanceContextMenu;
+                  setInstanceContextMenu(null);
+                  void handleExportInstance(instance);
+                }}
+              >
+                <Download size={15} /> Exportar modpack (.mrpack)
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="instance-context-item"
+                disabled={
+                  instanceActionBusy ||
+                  runningIds.has(instanceContextMenu.instance.id)
+                }
+                onClick={() => {
+                  const { instance } = instanceContextMenu;
+                  setInstanceContextMenu(null);
+                  void handleDuplicateInstance(instance);
+                }}
+              >
+                <Copy size={15} /> Duplicar
+              </button>
+              <div className="instance-context-separator" />
+              <button
+                type="button"
+                role="menuitem"
+                className="instance-context-item danger"
+                disabled={
+                  instanceActionBusy ||
+                  runningIds.has(instanceContextMenu.instance.id)
+                }
+                onClick={() => {
+                  setInstanceToDelete(instanceContextMenu.instance);
+                  setInstanceContextMenu(null);
+                }}
+              >
+                <Trash2 size={15} /> Excluir
+              </button>
+            </div>
+          </div>
         )}
       </section>
 
@@ -741,6 +973,38 @@ export function Library({
               }
             >
               Criar e instalar
+            </Button>
+          </div>
+        </Modal>
+      )}
+
+      {instanceToDelete && (
+        <Modal
+          title="Excluir instância?"
+          onClose={() => {
+            if (!instanceActionBusy) setInstanceToDelete(null);
+          }}
+        >
+          <p>
+            Excluir “{instanceToDelete.name}” remove o diretório da instância e
+            todos os arquivos dentro dele. Esta ação não pode ser desfeita.
+          </p>
+          {instanceActionError && (
+            <p style={{ color: "var(--error)" }}>{instanceActionError}</p>
+          )}
+          <div className="modal-actions">
+            <Button
+              onClick={() => setInstanceToDelete(null)}
+              disabled={instanceActionBusy}
+            >
+              Cancelar
+            </Button>
+            <Button
+              variant="danger"
+              onClick={() => void handleDeleteInstance()}
+              disabled={instanceActionBusy}
+            >
+              <Trash2 size={14} /> Excluir instância
             </Button>
           </div>
         </Modal>

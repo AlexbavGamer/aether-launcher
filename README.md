@@ -434,8 +434,9 @@ confirmação do CSP da skin no WebView real.
   em implementações comunitárias é indocumentado e não confirmado
   (docs/07, ADR-007); a importação de ZIP é o fallback suportado.
 - **Importação ZIP** (`modpack-manager`): Modrinth (`.mrpack` —
-  `manifest.json` com `formatVersion: 1`, `dependencies` e
-  `files[]` com URLs e SHA-1) e CurseForge (ZIP de exportação —
+  `modrinth.index.json` com `formatVersion: 1`, `versionId`,
+  `dependencies` e `files[]` com URLs, hashes e regras de ambiente)
+  e CurseForge (ZIP de exportação —
   `manifest.json` com `manifestType: "minecraftModpack"`,
   `minecraft.modLoaders` e `files[]` com `projectID`/`fileID`,
   mais `modlist.html` lido só para exibição). O arquivo é

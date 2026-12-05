@@ -120,6 +120,7 @@ pub fn run() {
             commands::create_instance,
             commands::rename_instance,
             commands::delete_instance,
+            commands::open_instance_folder,
             commands::get_download_jobs,
             commands::cancel_job,
             commands::get_game_versions,

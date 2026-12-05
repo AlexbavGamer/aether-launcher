@@ -48,7 +48,7 @@ export function MainLayout({
         j.instance_id,
     )?.instance_id ?? null;
   return (
-    <div className="layout">
+    <div className="layout" onContextMenu={(event) => event.preventDefault()}>
       <Sidebar
         page={page}
         onNavigate={onNavigate}

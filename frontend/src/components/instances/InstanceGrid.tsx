@@ -13,7 +13,7 @@ export function InstanceGrid({
   selectedId: string | null;
   runningIds: ReadonlySet<string>;
   onSelect: (instance: InstanceDto) => void;
-  onOpenMenu: (instance: InstanceDto) => void;
+  onOpenMenu: (instance: InstanceDto, x: number, y: number) => void;
   onPlay: (instance: InstanceDto) => void;
 }) {
   return (

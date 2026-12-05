@@ -14,7 +14,7 @@ export function InstanceCard({
   selected: boolean;
   running: boolean;
   onSelect: (instance: InstanceDto) => void;
-  onOpenMenu: (instance: InstanceDto) => void;
+  onOpenMenu: (instance: InstanceDto, x: number, y: number) => void;
   onPlay: (instance: InstanceDto) => void;
 }) {
   return (
@@ -27,6 +27,11 @@ export function InstanceCard({
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") onSelect(instance);
       }}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        onOpenMenu(instance, e.clientX, e.clientY);
+      }}
     >
       <button
         type="button"
@@ -34,7 +39,8 @@ export function InstanceCard({
         aria-label={`Ações de ${instance.name}`}
         onClick={(e) => {
           e.stopPropagation();
-          onOpenMenu(instance);
+          const bounds = e.currentTarget.getBoundingClientRect();
+          onOpenMenu(instance, bounds.right - 210, bounds.bottom);
         }}
       >
         <MoreVertical size={16} />

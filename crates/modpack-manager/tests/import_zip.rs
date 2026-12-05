@@ -19,15 +19,14 @@ fn build_mrpack(mod_jar_url: &str) -> Vec<u8> {
               "hashes": {{"sha1": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},
               "downloads": ["{mod_jar_url}"], "fileSize": 9}}
         ],
-        "dependencies": {{"minecraft": "1.21.1", "fabric-loader": "0.16.9"}},
-        "overrides": "overrides"
+        "dependencies": {{"minecraft": "1.21.1", "fabric-loader": "0.16.9"}}
     }}"#
     );
     let mut buf = Cursor::new(Vec::new());
     {
         let mut zip = zip::ZipWriter::new(&mut buf);
         let options = zip::write::SimpleFileOptions::default();
-        zip.start_file("manifest.json", options).unwrap();
+        zip.start_file("modrinth.index.json", options).unwrap();
         zip.write_all(manifest.as_bytes()).unwrap();
         zip.start_file("overrides/config/pack.cfg", options)
             .unwrap();
@@ -76,11 +75,11 @@ fn traversal_archive_is_rejected_before_extraction() {
     {
         let mut zip = zip::ZipWriter::new(&mut buf);
         let options = zip::write::SimpleFileOptions::default();
-        zip.start_file("manifest.json", options).unwrap();
+        zip.start_file("modrinth.index.json", options).unwrap();
         zip.write_all(
             br#"{"formatVersion": 1, "game": "minecraft", "versionId": "1.0",
                 "name": "Evil", "files": [],
-                "dependencies": {"minecraft": "1.21.1"}, "overrides": "overrides"}"#,
+                "dependencies": {"minecraft": "1.21.1"}}"#,
         )
         .unwrap();
         zip.start_file("../../evil.txt", options).unwrap();
@@ -101,11 +100,11 @@ fn archive_with_directory_entries_inspects_fine() {
         let options = zip::write::SimpleFileOptions::default();
         zip.add_directory("overrides/", options).unwrap();
         zip.add_directory("overrides/config/", options).unwrap();
-        zip.start_file("manifest.json", options).unwrap();
+        zip.start_file("modrinth.index.json", options).unwrap();
         zip.write_all(
             br#"{"formatVersion": 1, "game": "minecraft", "versionId": "1.0",
                 "name": "Dir Pack", "files": [],
-                "dependencies": {"minecraft": "1.21.1"}, "overrides": "overrides"}"#,
+                "dependencies": {"minecraft": "1.21.1"}}"#,
         )
         .unwrap();
         zip.start_file("overrides/config/pack.cfg", options)
@@ -117,7 +116,11 @@ fn archive_with_directory_entries_inspects_fine() {
     assert_eq!(inspected.manifest.name, "Dir Pack");
     assert!(inspected.entries.contains(&"overrides".to_string()));
     assert!(inspected.entries.contains(&"overrides/config".to_string()));
-    assert!(inspected.entries.contains(&"manifest.json".to_string()));
+    assert!(
+        inspected
+            .entries
+            .contains(&"modrinth.index.json".to_string())
+    );
 }
 
 #[test]
@@ -126,11 +129,11 @@ fn traversal_directory_entry_is_still_rejected() {
     {
         let mut zip = zip::ZipWriter::new(&mut buf);
         let options = zip::write::SimpleFileOptions::default();
-        zip.start_file("manifest.json", options).unwrap();
+        zip.start_file("modrinth.index.json", options).unwrap();
         zip.write_all(
             br#"{"formatVersion": 1, "game": "minecraft", "versionId": "1.0",
                 "name": "Evil", "files": [],
-                "dependencies": {"minecraft": "1.21.1"}, "overrides": "overrides"}"#,
+                "dependencies": {"minecraft": "1.21.1"}}"#,
         )
         .unwrap();
         zip.add_directory("../evil/", options).unwrap();

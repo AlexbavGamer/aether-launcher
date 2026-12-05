@@ -3,12 +3,12 @@
 //! Two formats are supported, each parsed from its own public
 //! spec — nothing is copied from another launcher:
 //!
-//! - **Modrinth (`.mrpack`)** — `manifest.json` with
-//!   `formatVersion: 1`, `dependencies` (`minecraft`,
+//! - **Modrinth (`.mrpack`)** — `modrinth.index.json` with
+//!   `formatVersion: 1`, `game: "minecraft"`, `versionId`,
+//!   `dependencies` (`minecraft`,
 //!   `fabric-loader` / `quilt-loader` / `forge` / `neoforge`),
 //!   `files[]` (`path`, `hashes.sha1`, `downloads[]`,
-//!   `fileSize`) and an `overrides` directory (default
-//!   `overrides`).
+//!   `fileSize`, `env`) and an `overrides/` directory.
 //! - **CurseForge (export ZIP)** — `manifest.json` with
 //!   `manifestType: "minecraftModpack"`, `minecraft.version`,
 //!   `minecraft.modLoaders[]` (`id` like `forge-47.2.0`),
@@ -51,8 +51,8 @@ pub struct ModpackFileRef {
     /// that way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_id: Option<u64>,
-    /// `false` for optional files the user may skip (CurseForge
-    /// `required: false`).
+    /// `false` for optional files (CurseForge `required: false`
+    /// or Modrinth `env.client: "optional"`).
     #[serde(default = "default_required")]
     pub required: bool,
     /// `true` when the file was installed without any upstream
@@ -117,16 +117,16 @@ impl ModpackFormat {
     }
 }
 
-/// Parse a `manifest.json` found at the root of a modpack ZIP.
+/// Parse a Modrinth index or CurseForge manifest from a modpack ZIP.
 /// The format is detected from the document itself: a Modrinth
-/// manifest has `formatVersion` + `dependencies`, a CurseForge
-/// one has `manifestType: "minecraftModpack"`.
+/// index has `formatVersion` + `dependencies`, a CurseForge
+/// manifest has `manifestType: "minecraftModpack"`.
 pub fn parse_manifest(text: &str) -> Result<ParsedModpack> {
     let value: serde_json::Value = serde_json::from_str(text)
-        .map_err(|e| ModpackError::Manifest(format!("manifest.json is not valid JSON: {e}")))?;
-    let obj = value
-        .as_object()
-        .ok_or_else(|| ModpackError::Manifest("manifest.json must be a JSON object".to_string()))?;
+        .map_err(|e| ModpackError::Manifest(format!("modpack manifest is not valid JSON: {e}")))?;
+    let obj = value.as_object().ok_or_else(|| {
+        ModpackError::Manifest("modpack manifest must be a JSON object".to_string())
+    })?;
     if obj
         .get("manifestType")
         .and_then(|v| v.as_str())
@@ -137,7 +137,7 @@ pub fn parse_manifest(text: &str) -> Result<ParsedModpack> {
         parse_modrinth_manifest(obj)
     } else {
         Err(ModpackError::Manifest(
-            "manifest.json is neither a Modrinth manifest (formatVersion + dependencies) \
+            "archive manifest is neither a Modrinth index (formatVersion + dependencies) \
              nor a CurseForge manifest (manifestType \"minecraftModpack\")"
                 .to_string(),
         ))
@@ -152,8 +152,10 @@ pub fn parse_manifest(text: &str) -> Result<ParsedModpack> {
 struct ModrinthManifest {
     #[serde(rename = "formatVersion")]
     format_version: u32,
-    name: String,
     #[serde(default)]
+    game: Option<String>,
+    name: String,
+    #[serde(default, rename = "versionId", alias = "version")]
     version: Option<String>,
     #[serde(default)]
     dependencies: ModrinthDependencies,
@@ -181,11 +183,27 @@ struct ModrinthDependencies {
 struct ModrinthFile {
     path: String,
     #[serde(default)]
+    env: ModrinthFileEnvironment,
+    #[serde(default)]
     hashes: ModrinthHashes,
     #[serde(default)]
     downloads: Vec<String>,
     #[serde(default, rename = "fileSize")]
     file_size: Option<u64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ModrinthFileEnvironment {
+    #[serde(default)]
+    client: Option<ModrinthEnvironment>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ModrinthEnvironment {
+    Required,
+    Optional,
+    Unsupported,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -208,17 +226,27 @@ fn parse_modrinth_manifest(
     obj: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<ParsedModpack> {
     let manifest: ModrinthManifest = serde_json::from_value(serde_json::Value::Object(obj.clone()))
-        .map_err(|e| ModpackError::Manifest(format!("invalid Modrinth manifest: {e}")))?;
+        .map_err(|e| ModpackError::Manifest(format!("invalid Modrinth index: {e}")))?;
     if manifest.format_version != 1 {
         return Err(ModpackError::Unsupported(format!(
-            "Modrinth manifest formatVersion {} is not supported (expected 1)",
+            "Modrinth index formatVersion {} is not supported (expected 1)",
             manifest.format_version
+        )));
+    }
+    if manifest
+        .game
+        .as_deref()
+        .is_some_and(|game| game != "minecraft")
+    {
+        return Err(ModpackError::Unsupported(format!(
+            "Modrinth index game '{}' is not supported (expected minecraft)",
+            manifest.game.as_deref().unwrap_or_default()
         )));
     }
     let name = manifest.name.trim().to_string();
     if name.is_empty() {
         return Err(ModpackError::Manifest(
-            "Modrinth manifest has an empty name".to_string(),
+            "Modrinth index has an empty name".to_string(),
         ));
     }
     let game_version = manifest
@@ -230,15 +258,20 @@ fn parse_modrinth_manifest(
         .to_string();
     if !is_valid_game_version(&game_version) {
         return Err(ModpackError::Manifest(format!(
-            "Modrinth manifest has no valid minecraft dependency version: '{game_version}'"
+            "Modrinth index has no valid minecraft dependency version: '{game_version}'"
         )));
     }
     let loader = modrinth_loader(&manifest.dependencies)?;
     let mut files = Vec::with_capacity(manifest.files.len());
     for file in manifest.files {
+        let required = match file.env.client.unwrap_or(ModrinthEnvironment::Required) {
+            ModrinthEnvironment::Required => true,
+            ModrinthEnvironment::Optional => false,
+            ModrinthEnvironment::Unsupported => continue,
+        };
         let path = validate_relative_path(&file.path).ok_or_else(|| {
             ModpackError::Manifest(format!(
-                "Modrinth manifest file has an unsafe path: '{}'",
+                "Modrinth index file has an unsafe path: '{}'",
                 file.path
             ))
         })?;
@@ -249,7 +282,7 @@ fn parse_modrinth_manifest(
             url: file.downloads.into_iter().next(),
             project_id: None,
             file_id: None,
-            required: true,
+            required,
             // Not installed yet: verification is decided at
             // download time (D-7).
             unverified: false,
@@ -283,7 +316,7 @@ fn modrinth_loader(deps: &ModrinthDependencies) -> Result<Option<Loader>> {
     }
     if found.len() > 1 {
         return Err(ModpackError::Manifest(
-            "Modrinth manifest lists more than one loader".to_string(),
+            "Modrinth index lists more than one loader".to_string(),
         ));
     }
     match found.into_iter().next() {
@@ -291,7 +324,7 @@ fn modrinth_loader(deps: &ModrinthDependencies) -> Result<Option<Loader>> {
             let version = version.trim().to_string();
             if version.is_empty() {
                 return Err(ModpackError::Manifest(
-                    "Modrinth manifest has an empty loader version".to_string(),
+                    "Modrinth index has an empty loader version".to_string(),
                 ));
             }
             Ok(Some(Loader { kind, version }))
@@ -522,10 +555,10 @@ mod tests {
         "summary": "A test pack",
         "files": [
             {"path": "mods/jei.jar", "hashes": {"sha1": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "sha512": "bb"}, "env": {"client": "required", "server": "optional"}, "downloads": ["https://cdn.modrinth.com/data/jei.jar"], "fileSize": 1234},
-            {"path": "mods/optional.jar", "hashes": {"sha1": "cccccccccccccccccccccccccccccccccccccccc"}, "downloads": ["https://cdn.modrinth.com/data/optional.jar"], "fileSize": 42}
+            {"path": "mods/optional.jar", "hashes": {"sha1": "cccccccccccccccccccccccccccccccccccccccc"}, "env": {"client": "optional"}, "downloads": ["https://cdn.modrinth.com/data/optional.jar"], "fileSize": 42},
+            {"path": "../server-only.jar", "env": {"client": "unsupported"}}
         ],
-        "dependencies": {"minecraft": "1.21.1", "fabric-loader": "0.16.9"},
-        "overrides": "overrides"
+        "dependencies": {"minecraft": "1.21.1", "fabric-loader": "0.16.9"}
     }"#;
 
     const CF_MANIFEST: &str = r#"{
@@ -556,12 +589,16 @@ mod tests {
             })
         );
         assert_eq!(parsed.files.len(), 2);
+        assert_eq!(parsed.version.as_deref(), Some("1.4.0"));
         assert_eq!(parsed.files[0].path, "mods/jei.jar");
+        assert!(parsed.files[0].required);
         assert_eq!(
             parsed.files[0].url.as_deref(),
             Some("https://cdn.modrinth.com/data/jei.jar")
         );
         assert_eq!(parsed.files[0].size, Some(1234));
+        assert_eq!(parsed.files[1].path, "mods/optional.jar");
+        assert!(!parsed.files[1].required);
     }
 
     #[test]

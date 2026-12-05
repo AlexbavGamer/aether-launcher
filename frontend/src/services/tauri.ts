@@ -42,6 +42,8 @@ export const api = {
   renameInstance: (id: string, newName: string) =>
     invoke<InstanceDto>("rename_instance", { input: { id, new_name: newName } }),
   deleteInstance: (id: string) => invoke<void>("delete_instance", { id }),
+  openInstanceFolder: (id: string) =>
+    invoke<void>("open_instance_folder", { id }),
   getDownloadJobs: () => invoke<JobDto[]>("get_download_jobs"),
   cancelJob: (id: string) => invoke<JobDto>("cancel_job", { id }),
   getConfig: () => invoke<AppConfigDto>("get_config"),
