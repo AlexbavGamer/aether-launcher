@@ -58,6 +58,36 @@ impl ProviderKind {
     }
 }
 
+/// What kind of project a provider search is for. Modpacks
+/// and mods share the same provider endpoints and the same
+/// summary/version shapes — only the search filter differs
+/// (Modrinth `project_type` facet, CurseForge class id) — so
+/// one parameter covers both instead of a duplicated client.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProjectKind {
+    #[default]
+    Modpack,
+    Mod,
+}
+
+impl ProjectKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Modpack => "modpack",
+            Self::Mod => "mod",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.to_ascii_lowercase().as_str() {
+            "modpack" => Some(Self::Modpack),
+            "mod" => Some(Self::Mod),
+            _ => None,
+        }
+    }
+}
+
 /// Filters for a modpack search. All fields are optional; an
 /// empty query lists the provider's most downloaded modpacks.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,6 +105,11 @@ pub struct SearchFilters {
     /// Maximum results (clamped by the provider, 1..=50).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+    /// What kind of project to search for. Defaults to
+    /// modpacks, so existing callers are unchanged; mod search
+    /// passes `Mod`.
+    #[serde(default)]
+    pub project_type: ProjectKind,
 }
 
 impl SearchFilters {

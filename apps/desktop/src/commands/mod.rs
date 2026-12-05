@@ -755,6 +755,91 @@ pub async fn import_modpack_from_code(
 }
 
 // ----------------------------------------------------------------
+// Mods de provedores (Modrinth / CurseForge).
+//
+// Same provider endpoints and DTOs as the modpack search —
+// only the project type differs — plus `install_mod`, which
+// downloads one mod JAR into an existing instance (Minecraft
+// version + loader compatibility checked, hash validated when
+// the provider supplies one). CurseForge without an API key
+// fails search/versions with `provider_not_configured`, and a
+// version whose file has no download URL (author blocked
+// distribution) fails honestly at install time.
+// ----------------------------------------------------------------
+
+/// Search mods on one provider. An empty query lists the most
+/// downloaded mods.
+#[tauri::command]
+pub async fn search_mods(
+    state: State<'_, AppState>,
+    provider: String,
+    filters: dto::SearchModpacksRequest,
+) -> CmdResult<Vec<dto::ModpackSummaryDto>> {
+    let kind = modpack_manager::ProviderKind::parse(&provider)
+        .ok_or_else(|| CommandError::validation(format!("unknown provider: {provider}")))?;
+    let filters = dto::SearchModpacksRequest::into_filters(filters).map_err(map_modpack_err)?;
+    let results = state
+        .instances
+        .search_mods(kind, &filters)
+        .await
+        .map_err(map_modpack_err)?;
+    Ok(results
+        .iter()
+        .map(dto::ModpackSummaryDto::from_summary)
+        .collect())
+}
+
+/// Versions of a mod project on one provider, newest first.
+#[tauri::command]
+pub async fn get_mod_versions(
+    state: State<'_, AppState>,
+    provider: String,
+    project_id: String,
+    game_version: Option<String>,
+    loader: Option<String>,
+) -> CmdResult<Vec<dto::ModpackVersionDto>> {
+    let kind = modpack_manager::ProviderKind::parse(&provider)
+        .ok_or_else(|| CommandError::validation(format!("unknown provider: {provider}")))?;
+    let loader =
+        match loader {
+            Some(loader) => Some(LoaderType::parse(&loader).ok_or_else(|| {
+                CommandError::validation(format!("unknown loader type: {loader}"))
+            })?),
+            None => None,
+        };
+    let versions = state
+        .instances
+        .get_mod_versions(kind, &project_id, game_version.as_deref(), loader)
+        .await
+        .map_err(map_modpack_err)?;
+    Ok(versions
+        .iter()
+        .map(dto::ModpackVersionDto::from_version)
+        .collect())
+}
+
+/// Install one mod from a provider into an existing instance.
+/// Returns the installed mod, as listed by `list_mods`.
+#[tauri::command]
+pub async fn install_mod(
+    state: State<'_, AppState>,
+    id: String,
+    provider: String,
+    project_id: String,
+    version_id: String,
+) -> CmdResult<dto::ModDto> {
+    let id = parse_id(&id)?;
+    let kind = modpack_manager::ProviderKind::parse(&provider)
+        .ok_or_else(|| CommandError::validation(format!("unknown provider: {provider}")))?;
+    let info = state
+        .instances
+        .install_mod(id, kind, &project_id, &version_id)
+        .await
+        .map_err(map_err)?;
+    Ok(dto::ModDto::from_mod(&info))
+}
+
+// ----------------------------------------------------------------
 // Fase 7 — Gestão avançada (mod-manager).
 //
 // Mods / resource packs / shaders / worlds are managed inside

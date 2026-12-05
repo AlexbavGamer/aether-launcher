@@ -129,6 +129,33 @@ export const api = {
       code,
       name: name ?? null,
     }),
+  // Mods de provedores (Modrinth / CurseForge).
+  searchMods: (provider: string, filters: SearchModpacksFilters) =>
+    invoke<ModpackSummaryDto[]>("search_mods", { provider, filters }),
+  getModVersions: (
+    provider: string,
+    projectId: string,
+    gameVersion?: string | null,
+    loader?: string | null,
+  ) =>
+    invoke<ModpackVersionDto[]>("get_mod_versions", {
+      provider,
+      projectId,
+      gameVersion: gameVersion ?? null,
+      loader: loader ?? null,
+    }),
+  installMod: (
+    id: string,
+    provider: string,
+    projectId: string,
+    versionId: string,
+  ) =>
+    invoke<ModDto>("install_mod", {
+      id,
+      provider,
+      projectId,
+      versionId,
+    }),
   // Fase 7 — Gestão avançada.
   listMods: (id: string) => invoke<ModDto[]>("list_mods", { id }),
   setModEnabled: (id: string, fileName: string, enabled: boolean) =>

@@ -1,14 +1,30 @@
+import { useEffect } from "react";
 import type { ReactNode } from "react";
 
+/**
+ * Shared modal: closes on backdrop click, on the X button and
+ * on Escape. The content scrolls inside the dialog when it is
+ * taller than the viewport.
+ */
 export function Modal({
   title,
   children,
   onClose,
+  wide,
 }: {
   title: string;
   children: ReactNode;
   onClose: () => void;
+  wide?: boolean;
 }) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
   return (
     <div
       className="modal-backdrop"
@@ -16,13 +32,24 @@ export function Modal({
       role="presentation"
     >
       <div
-        className="modal"
+        className={wide ? "modal modal-wide" : "modal"}
         role="dialog"
         aria-modal="true"
         aria-label={title}
         onClick={(e) => e.stopPropagation()}
       >
-        <h2>{title}</h2>
+        <div className="modal-header">
+          <h2>{title}</h2>
+          <button
+            type="button"
+            className="modal-close"
+            onClick={onClose}
+            aria-label="Fechar"
+            title="Fechar"
+          >
+            ×
+          </button>
+        </div>
         <div style={{ marginTop: 16 }}>{children}</div>
       </div>
     </div>

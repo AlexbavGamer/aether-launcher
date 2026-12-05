@@ -166,7 +166,6 @@ export interface AccountDto {
 export interface LoginStartDto {
   api_version: number;
   auth_url: string;
-  state: string;
 }
 
 /**
@@ -292,6 +291,14 @@ export interface SearchModpacksFilters {
   loader?: string | null;
   limit?: number | null;
 }
+
+/**
+ * Mods de provedores: os DTOs são os mesmos da busca de
+ * modpacks (mesmos endpoints e formatos) — os aliases deixam
+ * a intenção clara no código da página de Mods.
+ */
+export type ModSearchResultDto = ModpackSummaryDto;
+export type ModVersionDto = ModpackVersionDto;
 
 /** IPC DTOs — Fase 7, Gestão avançada (mirror apps/desktop/src/commands/dto.rs). */
 

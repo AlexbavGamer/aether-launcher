@@ -909,6 +909,10 @@ impl SearchModpacksRequest {
             game_version: self.game_version,
             loader,
             limit: self.limit,
+            // The modpack search always looks for modpacks; the
+            // mod search sets this to `Mod` before delegating
+            // (see `InstanceManager::search_mods`).
+            project_type: modpack_manager::ProjectKind::Modpack,
         })
     }
 }

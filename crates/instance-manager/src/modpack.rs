@@ -190,6 +190,40 @@ impl InstanceManager {
             .map_err(modpack_err)
     }
 
+    /// Search mods on one provider. Same endpoints and shapes
+    /// as the modpack search — only the project type differs
+    /// (`SearchFilters.project_type = Mod`), so the provider
+    /// asks for `project_type:mod` / class id 6 instead of the
+    /// modpack facet / class.
+    pub async fn search_mods(
+        &self,
+        kind: ProviderKind,
+        filters: &SearchFilters,
+    ) -> launcher_core::Result<Vec<ModpackSummary>> {
+        let mut filters = filters.clone();
+        filters.project_type = modpack_manager::ProjectKind::Mod;
+        self.modpack_manager
+            .search(kind, &filters)
+            .await
+            .map_err(modpack_err)
+    }
+
+    /// Versions of a mod project on one provider, newest first.
+    /// The version endpoint is the same for mods and modpacks,
+    /// so this is the modpack lookup with a mod project id.
+    pub async fn get_mod_versions(
+        &self,
+        kind: ProviderKind,
+        project_id: &str,
+        game_version: Option<&str>,
+        loader: Option<LoaderType>,
+    ) -> launcher_core::Result<Vec<ModpackVersion>> {
+        self.modpack_manager
+            .get_versions(kind, project_id, game_version, loader)
+            .await
+            .map_err(modpack_err)
+    }
+
     /// Whether each provider is usable right now (CurseForge
     /// needs an API key).
     pub fn provider_status(&self) -> Vec<ProviderStatus> {
@@ -668,6 +702,53 @@ impl ModpackInstaller {
                 ),
             )));
         }
+        Ok(path)
+    }
+
+    /// Download one file (a mod JAR) to a temporary file under
+    /// the staging directory, keeping its file name so
+    /// `mod_manager::add_mod` can install it from there. The
+    /// caller validates the name first (provider file names are
+    /// untrusted); the download itself is hash/size validated
+    /// when the provider supplies them, and a file over the mod
+    /// size cap is refused before downloading.
+    pub async fn download_file(
+        &self,
+        url: &str,
+        sha1: Option<String>,
+        size: Option<u64>,
+        file_name: &str,
+    ) -> Result<PathBuf> {
+        if let Some(size) = size
+            && size > mod_manager::MAX_MOD_BYTES
+        {
+            return Err(ModpackInstallError::Launcher(LauncherError::Operation(
+                format!(
+                    "mod file is {size} bytes, over the limit of {}",
+                    mod_manager::MAX_MOD_BYTES
+                ),
+            )));
+        }
+        let path = self
+            .config
+            .effective_data_root()
+            .join("staging")
+            .join("mod-downloads")
+            .join(format!("{}", Uuid::new_v4()))
+            .join(file_name);
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.downloads
+            .download(
+                &DownloadRequest {
+                    url: url.to_string(),
+                    destination: path.clone(),
+                    expected_sha1: sha1,
+                    expected_size: size,
+                },
+                |_| {},
+                &cancel,
+            )
+            .await?;
         Ok(path)
     }
 

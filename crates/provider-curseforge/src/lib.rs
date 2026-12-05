@@ -4,8 +4,10 @@
 //! documented at <https://docs.curseforge.com/rest-api/>:
 //!
 //! - `GET /v1/mods/search` with `gameId=432` (Minecraft) and
-//!   `classId=4471` (modpacks), optional `gameVersion` /
-//!   `modLoaderType` filters and `searchFilter` for the query.
+//!   `classId=4471` (modpacks) or `classId=6` (mods —
+//!   `SearchFilters.project_type` picks the class), optional
+//!   `gameVersion` / `modLoaderType` filters and `searchFilter`
+//!   for the query.
 //! - `GET /v1/mods/{id}` for project details.
 //! - `GET /v1/mods/{id}/files` for the pack's versions (each
 //!   file is one published version of the pack; its
@@ -41,6 +43,8 @@ pub const CURSEFORGE_API_BASE: &str = "https://api.curseforge.com";
 pub const MINECRAFT_GAME_ID: u32 = 432;
 /// Modpacks class id in the CurseForge API.
 pub const MODPACKS_CLASS_ID: u32 = 4471;
+/// Mods class id in the CurseForge API.
+pub const MODS_CLASS_ID: u32 = 6;
 
 /// Maximum size of an API response body (D-3). CurseForge
 /// answers are small JSON documents; anything larger is not a
@@ -263,8 +267,12 @@ impl ModpackProvider for CurseForgeClient {
     }
 
     async fn search(&self, filters: &SearchFilters) -> Result<Vec<ModpackSummary>> {
+        let class_id = match filters.project_type {
+            modpack_manager::ProjectKind::Modpack => MODPACKS_CLASS_ID,
+            modpack_manager::ProjectKind::Mod => MODS_CLASS_ID,
+        };
         let mut url = format!(
-            "{}/v1/mods/search?gameId={MINECRAFT_GAME_ID}&classId={MODPACKS_CLASS_ID}&pageSize={}&index=0",
+            "{}/v1/mods/search?gameId={MINECRAFT_GAME_ID}&classId={class_id}&pageSize={}&index=0",
             self.base_url,
             filters.limit_or_default()
         );
@@ -701,6 +709,73 @@ mod tests {
         assert_eq!(loader_type_id(LoaderType::NeoForge), 6);
         assert_eq!(loader_from_type_id(5), Some(LoaderType::Quilt));
         assert_eq!(loader_from_type_id(0), None);
+    }
+
+    #[tokio::test]
+    async fn search_uses_mods_class_for_mod_projects() {
+        // A mod search must ask for classId=6 (mods), not 4471
+        // (modpacks), and map the mod hit with its versions and
+        // loader.
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let seen_clone = std::sync::Arc::clone(&seen);
+        tokio::spawn(async move {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buf = [0u8; 8192];
+            let Ok(n) = socket.read(&mut buf).await else {
+                return;
+            };
+            let request = String::from_utf8_lossy(&buf[..n]).to_string();
+            *seen_clone.lock().unwrap() =
+                request.split_whitespace().nth(1).unwrap_or("/").to_string();
+            let body = serde_json::to_vec(&serde_json::json!({
+                "data": [
+                    {"id": 999, "name": "CF Cool Mod", "slug": "cf-cool-mod",
+                     "summary": "A CurseForge mod",
+                     "logo": {"url": "https://media.forgecdn.net/avatars/2.png"},
+                     "downloadCount": 555,
+                     "latestFiles": [
+                        {"id": 777, "displayName": "CF Cool Mod 1.0", "fileName": "cfcoolmod-1.0.jar",
+                         "fileLength": 4321, "downloadUrl": "https://edge.forgecdn.net/files/777/cfcoolmod-1.0.jar",
+                         "hashes": [{"value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "algo": 1}],
+                         "gameVersions": ["1.21.1", "Fabric"], "modLoaderType": 4}
+                     ]}
+                ],
+                "pagination": {"index": 0, "pageSize": 20, "resultCount": 1, "totalCount": 1}
+            }))
+            .unwrap();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+            let _ = socket.write_all(&body).await;
+        });
+        let client = CurseForgeClient::with_options(
+            format!("http://127.0.0.1:{}", addr.port()),
+            Some("test-key".to_string()),
+            true,
+        );
+        let filters = SearchFilters {
+            project_type: modpack_manager::ProjectKind::Mod,
+            query: "cool".to_string(),
+            ..Default::default()
+        };
+        let results = client.search(&filters).await.unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].name, "CF Cool Mod");
+        assert_eq!(results[0].project_id, "999");
+        assert_eq!(results[0].game_versions, vec!["1.21.1"]);
+        assert_eq!(results[0].loaders, vec![LoaderType::Fabric]);
+        let target = seen.lock().unwrap().clone();
+        assert!(target.contains("classId=6"), "{target}");
+        assert!(!target.contains("classId=4471"), "{target}");
     }
 
     #[tokio::test]

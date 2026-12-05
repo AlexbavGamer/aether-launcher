@@ -19,6 +19,8 @@ import type {
   ShareCodeDto,
 } from "../types";
 import { Button } from "../components/common/Button";
+import { Modal } from "../components/common/Modal";
+import { ModpackResultCard } from "../components/common/ModpackResultCard";
 import { PackIcon } from "../components/common/PackIcon";
 
 type Provider = "modrinth" | "curseforge";
@@ -40,71 +42,31 @@ function loaderLabel(loader: string): string {
   return LOADER_LABELS[loader] ?? loader;
 }
 
+function formatSize(bytes: number): string {
+  if (bytes >= 1_048_576) {
+    return `${(bytes / 1_048_576).toLocaleString("pt-BR", { maximumFractionDigits: 1 })} MB`;
+  }
+  return `${(bytes / 1024).toLocaleString("pt-BR", { maximumFractionDigits: 0 })} KB`;
+}
+
 /**
- * Search-result card for the Modpacks page: the pack's real art
- * (`icon_url`) as a cover banner on top (own gradient + initial
- * when there is no icon or it fails to load — never a copied
- * cover), then a compact body with the name, the description
- * verbatim clamped to 3 lines, and the metadata (downloads,
- * Minecraft versions, loaders). Uniform height comes from the
- * grid (`grid-auto-rows: 1fr`) plus the flex-column body; the
- * description keeps its original language — nothing here
- * translates or invents data.
+ * One-line label for a version in the version selector
+ * (CurseForge style): number, Minecraft versions, loaders and
+ * the archive size — all from the provider's data.
  */
-function ModpackResultCard({
-  pack,
-  onOpen,
-}: {
-  pack: ModpackSummaryDto;
-  onOpen: () => void;
-}) {
-  const [imgFailed, setImgFailed] = useState(false);
-  const showArt = !!pack.icon_url && !imgFailed;
-  return (
-    <button
-      type="button"
-      className="card modpack-result-card"
-      onClick={onOpen}
-      aria-label={`Abrir ${pack.name} na página de modpacks`}
-    >
-      <span className="modpack-result-art">
-        {showArt && (
-          <img
-            className="modpack-result-art-img"
-            src={pack.icon_url as string}
-            alt=""
-            onError={() => setImgFailed(true)}
-          />
-        )}
-        <span className="modpack-result-art-fallback" aria-hidden="true">
-          {pack.name.slice(0, 1)}
-        </span>
-      </span>
-      <span className="modpack-result-body">
-        <h3 title={pack.name}>{pack.name}</h3>
-        <p
-          className="modpack-result-desc"
-          title={pack.summary ?? undefined}
-        >
-          {pack.summary ?? "Sem descrição."}
-        </p>
-        <span className="modpack-result-meta">
-          {formatDownloads(pack.downloads)}
-          {pack.game_versions.length > 0 && (
-            <>
-              {" "}
-              · Minecraft {pack.game_versions.slice(0, 3).join(", ")}
-            </>
-          )}
-        </span>
-        {pack.loaders.length > 0 && (
-          <span className="modpack-result-meta">
-            {pack.loaders.map(loaderLabel).join(" · ")}
-          </span>
-        )}
-      </span>
-    </button>
-  );
+function versionLabel(version: ModpackVersionDto): string {
+  const parts = [version.version_number];
+  if (version.game_versions.length > 0) {
+    parts.push(`Minecraft ${version.game_versions.join(", ")}`);
+  }
+  if (version.loaders.length > 0) {
+    parts.push(version.loaders.map(loaderLabel).join(", "));
+  }
+  const size = version.files[0]?.size;
+  if (size != null) {
+    parts.push(formatSize(size));
+  }
+  return parts.join(" — ");
 }
 
 /**
@@ -128,7 +90,8 @@ export function Modpacks() {
   const [versions, setVersions] = useState<ModpackVersionDto[]>([]);
   const [versionsStatus, setVersionsStatus] = useState<ListStatus>("loading");
   const [versionsError, setVersionsError] = useState<string | null>(null);
-  const [installingVersion, setInstallingVersion] = useState<string | null>(null);
+  const [selectedVersionId, setSelectedVersionId] = useState<string | null>(null);
+  const [installing, setInstalling] = useState(false);
   const [installMessage, setInstallMessage] = useState<string | null>(null);
   const [installError, setInstallError] = useState<string | null>(null);
 
@@ -232,6 +195,7 @@ export function Modpacks() {
     setVersions([]);
     setVersionsStatus("loading");
     setVersionsError(null);
+    setSelectedVersionId(null);
     setInstallMessage(null);
     setInstallError(null);
     // T-1: full project details (icon, summary, downloads) come
@@ -259,15 +223,30 @@ export function Modpacks() {
       );
       setVersions(data);
       setVersionsStatus(data.length === 0 ? "empty" : "ready");
+      // Newest first (the provider returns them that way): the
+      // latest version is pre-selected in the version selector.
+      setSelectedVersionId(data.length > 0 ? data[0].version_id : null);
     } catch (err) {
       setVersionsError(invokeErrorMessage(err));
       setVersionsStatus("error");
     }
   }
 
-  async function handleInstall(version: ModpackVersionDto) {
-    if (!selected) return;
-    setInstallingVersion(version.version_id);
+  function handleCloseDetail() {
+    setSelected(null);
+    setVersions([]);
+    setVersionsStatus("loading");
+    setVersionsError(null);
+    setSelectedVersionId(null);
+    setInstallMessage(null);
+    setInstallError(null);
+  }
+
+  async function handleInstall() {
+    if (!selected || !selectedVersionId) return;
+    const version = versions.find((v) => v.version_id === selectedVersionId);
+    if (!version) return;
+    setInstalling(true);
     setInstallMessage(null);
     setInstallError(null);
     try {
@@ -288,7 +267,7 @@ export function Modpacks() {
     } catch (err) {
       setInstallError(invokeErrorMessage(err));
     } finally {
-      setInstallingVersion(null);
+      setInstalling(false);
     }
   }
 
@@ -536,16 +515,13 @@ export function Modpacks() {
       )}
 
       {selected && (
-        <section className="card" style={{ marginTop: 20 }}>
-          <h2>
-            <PackIcon iconUrl={selected.icon_url} name={selected.name} size={24} />{" "}
-            {selected.name}
-          </h2>
-          <p>{selected.summary ?? "Sem descrição."}</p>
+        <Modal title={selected.name} onClose={handleCloseDetail} wide>
           <p>
+            <PackIcon iconUrl={selected.icon_url} name={selected.name} size={24} />{" "}
             {selected.provider === "modrinth" ? "Modrinth" : "CurseForge"}
             {selected.downloads != null && <> · {formatDownloads(selected.downloads)}</>}
           </p>
+          <p>{selected.summary ?? "Sem descrição."}</p>
           {installMessage && <div className="card state-box">{installMessage}</div>}
           {installError && (
             <div className="card state-box error">Não foi possível importar: {installError}</div>
@@ -562,35 +538,35 @@ export function Modpacks() {
             </div>
           )}
           {versionsStatus === "ready" && (
-            <ul>
-              {versions.map((version) => (
-                <li key={version.version_id} className="toolbar">
-                  <span>
-                    <strong>{version.version_number}</strong>
-                    {version.game_versions.length > 0 && (
-                      <> — Minecraft {version.game_versions.join(", ")}</>
-                    )}
-                    {version.loaders.length > 0 && (
-                      <> — {version.loaders.map(loaderLabel).join(", ")}</>
-                    )}
-                    {version.files[0]?.size != null && (
-                      <> — {(version.files[0].size / 1_048_576).toFixed(1)} MB</>
-                    )}
-                  </span>
-                  <Button
-                    variant="primary"
-                    size="small"
-                    disabled={installingVersion === version.version_id}
-                    onClick={() => void handleInstall(version)}
-                  >
-                    <Download size={15} />{" "}
-                    {installingVersion === version.version_id ? "Iniciando…" : "Instalar em nova instância"}
-                  </Button>
-                </li>
-              ))}
-            </ul>
+            <>
+              <div className="form-field">
+                <label htmlFor="modpack-version-select">Versão</label>
+                <select
+                  id="modpack-version-select"
+                  value={selectedVersionId ?? ""}
+                  onChange={(e) => setSelectedVersionId(e.target.value)}
+                >
+                  {versions.map((version) => (
+                    <option key={version.version_id} value={version.version_id}>
+                      {versionLabel(version)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="modal-actions">
+                <Button onClick={handleCloseDetail}>Fechar</Button>
+                <Button
+                  variant="primary"
+                  disabled={installing || !selectedVersionId}
+                  onClick={() => void handleInstall()}
+                >
+                  <Download size={15} />{" "}
+                  {installing ? "Iniciando…" : "Instalar em nova instância"}
+                </Button>
+              </div>
+            </>
           )}
-        </section>
+        </Modal>
       )}
 
       <section className="card" style={{ marginTop: 20 }}>

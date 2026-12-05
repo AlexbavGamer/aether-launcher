@@ -70,6 +70,131 @@ impl super::InstanceManager {
         Ok(mod_manager::add_mod(&mc_dir, source)?)
     }
 
+    /// Install one mod from Modrinth or CurseForge into the
+    /// instance: resolve the requested version, check it
+    /// matches the instance's Minecraft version and loader,
+    /// download the mod JAR (hash-validated when the provider
+    /// supplies one) and install it through the same
+    /// `mod_manager::add_mod` path the local "add mod" button
+    /// uses — so the file is validated as a JAR, duplicates
+    /// are refused and the mod shows up in `list_mods` exactly
+    /// like a locally added one. A Vanilla instance (no loader)
+    /// cannot run mods; a version whose file has no download
+    /// URL (a CurseForge author blocked distribution) fails
+    /// honestly instead of downloading nothing. Blocked while
+    /// the game is running.
+    pub async fn install_mod(
+        &self,
+        id: Uuid,
+        kind: modpack_manager::ProviderKind,
+        project_id: &str,
+        version_id: &str,
+    ) -> Result<mod_manager::ModInfo> {
+        let instance = self.get_instance(id)?;
+        let loader = instance.loader.as_ref().ok_or_else(|| {
+            LauncherError::validation(
+                "this instance has no loader — install Fabric, Quilt, Forge or NeoForge \
+                 before adding mods",
+            )
+        })?;
+        let loader_kind = loader.kind;
+        self.require_not_running(id).await?;
+        let versions = self
+            .modpack_manager
+            .get_versions(
+                kind,
+                project_id,
+                Some(&instance.game_version),
+                Some(loader_kind),
+            )
+            .await
+            .map_err(|e| LauncherError::Operation(e.to_string()))?;
+        let version = versions
+            .iter()
+            .find(|v| v.version_id == version_id)
+            .ok_or_else(|| {
+                LauncherError::Operation(format!(
+                    "version '{version_id}' of project '{project_id}' was not found on {}",
+                    kind.display_name()
+                ))
+            })?;
+        // Compatibility: a version that declares its Minecraft
+        // versions / loaders must include this instance's; a
+        // version that declares neither is taken as-is (some
+        // providers leave them blank).
+        if !version.game_versions.is_empty()
+            && !version.game_versions.contains(&instance.game_version)
+        {
+            return Err(LauncherError::validation(format!(
+                "version {} of this mod is for Minecraft {}, not {}",
+                version.version_number,
+                version.game_versions.join(", "),
+                instance.game_version
+            )));
+        }
+        if !version.loaders.is_empty() && !version.loaders.contains(&loader_kind) {
+            return Err(LauncherError::validation(format!(
+                "version {} of this mod is for {}, not {}",
+                version.version_number,
+                version
+                    .loaders
+                    .iter()
+                    .map(|l| l.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                loader_kind.as_str()
+            )));
+        }
+        // The first file is the install candidate: Modrinth
+        // orders the author's primary file first, CurseForge
+        // versions carry exactly one file.
+        let file = version.files.first().ok_or_else(|| {
+            LauncherError::validation(format!(
+                "version {} of this mod has no file to download",
+                version.version_number
+            ))
+        })?;
+        let url = file.url.clone().ok_or_else(|| {
+            LauncherError::validation(format!(
+                "version {} of this mod cannot be downloaded — the author blocked \
+                 distribution on {}",
+                version.version_number,
+                kind.display_name()
+            ))
+        })?;
+        // D-1: the file name comes from the provider API and is
+        // untrusted; the provider already drops unsafe names,
+        // but never join one into a path without checking again.
+        let file_name =
+            modpack_manager::validate_provider_file_name(&file.path).ok_or_else(|| {
+                LauncherError::validation(format!(
+                    "version {} of this mod has an unsafe file name",
+                    version.version_number
+                ))
+            })?;
+        let mc_dir = self.minecraft_dir(id)?;
+        let mods_dir = mc_dir.join("mods");
+        if mods_dir.join(&file_name).exists()
+            || mods_dir.join(format!("{file_name}.disabled")).exists()
+        {
+            return Err(LauncherError::validation(format!(
+                "a mod named '{file_name}' is already installed in this instance"
+            )));
+        }
+        let downloaded = self
+            .modpack_installer
+            .download_file(&url, file.sha1.clone(), file.size, &file_name)
+            .await
+            .map_err(|e| match e {
+                crate::modpack::ModpackInstallError::Launcher(inner) => inner,
+                other => LauncherError::Operation(other.to_string()),
+            })?;
+        let installed = mod_manager::add_mod(&mc_dir, &downloaded);
+        let _ = std::fs::remove_file(&downloaded);
+        let _ = std::fs::remove_dir(downloaded.parent().unwrap_or(Path::new("")));
+        Ok(installed?)
+    }
+
     // ------------------------------------------------------------
     // Resource packs
     // ------------------------------------------------------------

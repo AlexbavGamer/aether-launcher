@@ -4,12 +4,17 @@
 //! exactly as documented at <https://docs.modrinth.com/>:
 //!
 //! - `GET /v2/search` with `facets=[["project_type:modpack"]]`
-//!   (plus `versions:{mc}` / `categories:{loader}` facets when
-//!   the caller filters), `index=downloads` for an empty query
-//!   (browse most popular) and `index=relevance` otherwise.
+//!   (or `project_type:mod` for a mod search —
+//!   `SearchFilters.project_type` picks the facet and the hit
+//!   filter) plus `versions:{mc}` / `categories:{loader}`
+//!   facets when the caller filters, `index=downloads` for an
+//!   empty query (browse most popular) and `index=relevance`
+//!   otherwise.
 //! - `GET /v2/project/{id}` for project details.
 //! - `GET /v2/project/{id}/version` with `game_versions` /
-//!   `loaders` JSON-array query parameters for versions.
+//!   `loaders` JSON-array query parameters for versions. The
+//!   version's files come back with the author's `primary` file
+//!   first — that is the install candidate for a mod.
 //!
 //! Rate limit is 300 requests/minute; this client sends a
 //! descriptive `User-Agent` as the docs request. `get_file` is
@@ -191,7 +196,8 @@ impl ModpackProvider for ModrinthClient {
     }
 
     async fn search(&self, filters: &SearchFilters) -> Result<Vec<ModpackSummary>> {
-        let mut facets: Vec<Vec<String>> = vec![vec!["project_type:modpack".to_string()]];
+        let project_type = filters.project_type.as_str();
+        let mut facets: Vec<Vec<String>> = vec![vec![format!("project_type:{project_type}")]];
         if let Some(game_version) = &filters.game_version {
             facets.push(vec![format!("versions:{game_version}")]);
         }
@@ -219,7 +225,7 @@ impl ModpackProvider for ModrinthClient {
         let summaries = response
             .hits
             .into_iter()
-            .filter(|hit| hit.project_type == "modpack")
+            .filter(|hit| hit.project_type == filters.project_type.as_str())
             .map(|hit| hit.into_summary())
             .collect::<Vec<_>>();
         info!(
@@ -421,6 +427,11 @@ struct VersionFile {
     filename: String,
     #[serde(default)]
     size: Option<u64>,
+    /// The file the author marked as the main download for this
+    /// version. Mods usually publish one file per loader here;
+    /// the primary one is the install candidate.
+    #[serde(default)]
+    primary: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -447,33 +458,43 @@ impl VersionResponse {
                 .iter()
                 .filter_map(|l| parse_loader(l))
                 .collect(),
-            files: self
-                .files
-                .into_iter()
-                .filter_map(|f| {
-                    // D-1: the file name comes from the API and is
-                    // untrusted. Drop any file whose name is not a
-                    // safe bare file name instead of ever joining
-                    // it into a path.
-                    if validate_provider_file_name(&f.filename).is_none() {
-                        warn!(
-                            filename = %f.filename,
-                            "Modrinth version has a file with an unsafe name; dropping the file"
-                        );
-                        return None;
-                    }
-                    Some(ModpackFile {
-                        path: f.filename,
-                        url: if f.url.trim().is_empty() {
-                            None
-                        } else {
-                            Some(f.url)
-                        },
-                        sha1: f.hashes.sha1,
-                        size: f.size,
+            files: {
+                let mut files: Vec<(bool, ModpackFile)> = self
+                    .files
+                    .into_iter()
+                    .filter_map(|f| {
+                        // D-1: the file name comes from the API and is
+                        // untrusted. Drop any file whose name is not a
+                        // safe bare file name instead of ever joining
+                        // it into a path.
+                        if validate_provider_file_name(&f.filename).is_none() {
+                            warn!(
+                                filename = %f.filename,
+                                "Modrinth version has a file with an unsafe name; dropping the file"
+                            );
+                            return None;
+                        }
+                        Some((
+                            f.primary,
+                            ModpackFile {
+                                path: f.filename,
+                                url: if f.url.trim().is_empty() {
+                                    None
+                                } else {
+                                    Some(f.url)
+                                },
+                                sha1: f.hashes.sha1,
+                                size: f.size,
+                            },
+                        ))
                     })
-                })
-                .collect(),
+                    .collect();
+                // The primary file is the install candidate, so it
+                // goes first (stable: the API order is kept among
+                // non-primary files).
+                files.sort_by_key(|(primary, _)| !primary);
+                files.into_iter().map(|(_, file)| file).collect()
+            },
         }
     }
 }
@@ -563,6 +584,87 @@ mod tests {
         assert_eq!(parse_loader("fabric"), Some(LoaderType::Fabric));
         assert_eq!(parse_loader("neoforge"), Some(LoaderType::NeoForge));
         assert_eq!(parse_loader("adventure"), None);
+    }
+
+    #[test]
+    fn version_files_put_primary_first() {
+        // The primary file is the install candidate for a mod,
+        // so it must come first even when the API lists it last.
+        let json = r#"[
+            {"id": "v1", "project_id": "mod1", "name": "Cool Mod 1.0",
+             "version_number": "1.0.0", "game_versions": ["1.21.1"], "loaders": ["fabric"],
+             "files": [
+                {"hashes": {"sha1": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+                 "url": "https://cdn.modrinth.com/data/mod1/coolmod-1.0.0-fabric.jar",
+                 "filename": "coolmod-1.0.0-fabric.jar", "primary": false, "size": 111},
+                {"hashes": {"sha1": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+                 "url": "https://cdn.modrinth.com/data/mod1/coolmod-1.0.0.jar",
+                 "filename": "coolmod-1.0.0.jar", "primary": true, "size": 222}
+             ]}
+        ]"#;
+        let versions: Vec<VersionResponse> = serde_json::from_str(json).unwrap();
+        let version = versions.into_iter().next().unwrap().into_version("mod1");
+        assert_eq!(version.files.len(), 2);
+        assert_eq!(version.files[0].path, "coolmod-1.0.0.jar");
+        assert_eq!(version.files[1].path, "coolmod-1.0.0-fabric.jar");
+    }
+
+    #[tokio::test]
+    async fn search_uses_mod_facet_for_mod_projects() {
+        // A mod search must ask for `project_type:mod` (not
+        // `modpack`) and drop modpack hits that slip through.
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let seen_clone = std::sync::Arc::clone(&seen);
+        tokio::spawn(async move {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buf = [0u8; 8192];
+            let Ok(n) = socket.read(&mut buf).await else {
+                return;
+            };
+            let request = String::from_utf8_lossy(&buf[..n]).to_string();
+            *seen_clone.lock().unwrap() =
+                request.split_whitespace().nth(1).unwrap_or("/").to_string();
+            let body = serde_json::to_vec(&serde_json::json!({
+                "hits": [
+                    {"project_id": "mod1", "slug": "cool-mod", "title": "Cool Mod",
+                     "description": "A cool mod",
+                     "downloads": 999, "project_type": "mod",
+                     "versions": ["1.21.1"], "categories": ["fabric"]},
+                    {"project_id": "pack1", "slug": "a-pack", "title": "A Pack",
+                     "project_type": "modpack", "versions": ["1.21.1"], "categories": ["fabric"]}
+                ],
+                "offset": 0, "limit": 20, "total_hits": 2
+            }))
+            .unwrap();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+            let _ = socket.write_all(&body).await;
+        });
+        let client =
+            ModrinthClient::with_options(format!("http://127.0.0.1:{}", addr.port()), true);
+        let filters = SearchFilters {
+            project_type: modpack_manager::ProjectKind::Mod,
+            query: "cool".to_string(),
+            ..Default::default()
+        };
+        let results = client.search(&filters).await.unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].name, "Cool Mod");
+        assert_eq!(results[0].game_versions, vec!["1.21.1"]);
+        assert_eq!(results[0].loaders, vec![LoaderType::Fabric]);
+        let target = seen.lock().unwrap().clone();
+        assert!(target.contains("project_type%3Amod"), "{target}");
+        assert!(!target.contains("project_type%3Amodpack"), "{target}");
     }
 
     #[tokio::test]
