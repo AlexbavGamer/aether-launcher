@@ -37,8 +37,8 @@ pub use error::{ModpackError, Result};
 pub use export::{ExportOutcome, build_curseforge_export, build_modrinth_export};
 pub use manifest::{ModpackFileRef, ModpackFormat, ParsedModpack, parse_manifest};
 pub use model::{
-    ModpackFile, ModpackProvider, ModpackSummary, ModpackVersion, ProviderKind, ProviderStatus,
-    SearchFilters,
+    ModpackFile, ModpackProvider, ModpackSummary, ModpackVersion, ProjectKind, ProviderKind,
+    ProviderStatus, SearchFilters,
 };
 pub use record::ImportedModpack;
 pub use resolve::{
