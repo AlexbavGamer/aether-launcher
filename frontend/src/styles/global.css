@@ -25,6 +25,11 @@ a {
 
 button {
   font-family: inherit;
+  /* UA buttons use the system ButtonText color, which is black
+     unless color-scheme: dark is declared — on this dark UI that
+     made button text (e.g. card titles) near-black on a dark
+     surface. Inherit the page text color instead. */
+  color: inherit;
   cursor: pointer;
 }
 

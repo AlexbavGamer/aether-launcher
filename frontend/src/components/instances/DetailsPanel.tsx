@@ -833,7 +833,7 @@ export function DetailsPanel({
           <span>
             <Folder size={15} /> Diretório
           </span>
-          <span>{instance.game_directory}</span>
+          <span title={instance.game_directory}>{instance.game_directory}</span>
         </div>
       </div>
 

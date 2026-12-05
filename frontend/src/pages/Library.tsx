@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, Box, Plus, Star } from "lucide-react";
 import { useGameVersions } from "../hooks/useGameVersions";
 import { useInstances } from "../hooks/useInstances";
@@ -16,6 +16,21 @@ import { FeaturedCard } from "../components/common/FeaturedCard";
 import { Modal } from "../components/common/Modal";
 import { Hero } from "../components/layout/Hero";
 import { InstanceGrid } from "../components/instances/InstanceGrid";
+
+/**
+ * One auto-install chain, started right after an instance is
+ * created in the modal: the game install runs first, then the
+ * loader install when the instance has a loader. The
+ * DetailsPanel already shows progress, error and cancel for both
+ * jobs, so Library only starts the steps in order.
+ */
+interface AutoInstallChain {
+  loaderType: string | null;
+  loaderVersion: string | null;
+  step: "game" | "loader";
+  gameStarted: boolean;
+  loaderStarted: boolean;
+}
 
 /**
  * Biblioteca — the mockup's home screen: hero, "Minhas Instâncias"
@@ -51,6 +66,22 @@ export function Library({
   const [formError, setFormError] = useState<string | null>(null);
   const [playError, setPlayError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Auto-install chains, one per instance created in the modal
+  // (keyed by instance id, so creating a second instance while
+  // the first installs does not drop the first chain). A chain
+  // is removed when it finishes, fails or is cancelled; the
+  // DetailsPanel shows the install/loader error, so a failed
+  // step needs no error here — except a failure to even *start*
+  // a step, which the panel never sees (autoInstallError).
+  const [autoInstalls, setAutoInstalls] = useState<
+    Record<string, AutoInstallChain>
+  >({});
+  const [autoInstallError, setAutoInstallError] = useState<string | null>(
+    null,
+  );
+  // Guards the loader invoke against React StrictMode
+  // double-invoking the chaining effect in dev.
+  const loaderSentRef = useRef<Set<string>>(new Set());
   // Real loader versions from the loader's official API, for the
   // selected game version (Phase 5). No hardcoded versions.
   const [loaderVersions, setLoaderVersions] = useState<LoaderVersionDto[]>([]);
@@ -147,12 +178,133 @@ export function Library({
       });
       await refresh();
       onSelect(created);
+      // The install starts right away: the instance is ready to
+      // play when it finishes, with no extra click. The loader
+      // step (if any) is chained by the effect below once the
+      // game install completes. Progress, error and cancel live
+      // in the details panel; a failure to even start the
+      // install is shown on this page instead.
+      setAutoInstallError(null);
+      setAutoInstalls((cur) => ({
+        ...cur,
+        [created.id]: {
+          loaderType: created.loader_type ?? null,
+          loaderVersion: created.loader_version ?? null,
+          step: "game",
+          gameStarted: false,
+          loaderStarted: false,
+        },
+      }));
+      try {
+        await api.installVanilla(created.id);
+      } catch (err) {
+        setAutoInstalls((cur) => {
+          const next = { ...cur };
+          delete next[created.id];
+          return next;
+        });
+        setAutoInstallError(invokeErrorMessage(err));
+      }
     } catch (err) {
       setFormError(invokeErrorMessage(err));
     } finally {
       setBusy(false);
     }
   }
+
+  // Auto-install chain: instance status is the backend source of
+  // truth and refreshes live on `instance-changed`. A cancelled
+  // install leaves the instance `not_installed` (backend), which
+  // stops the chain; the `*Started` flags guard the gap between
+  // the invoke returning and the backend marking the install, so
+  // a chain is never dropped before it really started.
+  useEffect(() => {
+    const ids = Object.keys(autoInstalls);
+    if (ids.length === 0) return;
+    for (const instanceId of ids) {
+      const chain = autoInstalls[instanceId];
+      const instance = instances.find((i) => i.id === instanceId);
+      const drop = () =>
+        setAutoInstalls((cur) => {
+          if (!(instanceId in cur)) return cur;
+          const next = { ...cur };
+          delete next[instanceId];
+          return next;
+        });
+      if (!instance) {
+        drop();
+        continue;
+      }
+      if (chain.step === "game") {
+        if (instance.install_status === "installing" && !chain.gameStarted) {
+          setAutoInstalls((cur) =>
+            cur[instanceId]
+              ? {
+                  ...cur,
+                  [instanceId]: { ...cur[instanceId], gameStarted: true },
+                }
+              : cur,
+          );
+          continue;
+        }
+        if (instance.install_status === "installed") {
+          if (chain.loaderType && chain.loaderVersion) {
+            setAutoInstalls((cur) =>
+              cur[instanceId]
+                ? { ...cur, [instanceId]: { ...cur[instanceId], step: "loader" } }
+                : cur,
+            );
+            if (!loaderSentRef.current.has(instanceId)) {
+              loaderSentRef.current.add(instanceId);
+              void api
+                .installLoader(
+                  instanceId,
+                  chain.loaderType,
+                  chain.loaderVersion,
+                )
+                .catch((err) => {
+                  drop();
+                  setAutoInstallError(invokeErrorMessage(err));
+                });
+            }
+          } else {
+            drop();
+          }
+          continue;
+        }
+        if (
+          instance.install_status === "failed" ||
+          (instance.install_status === "not_installed" && chain.gameStarted)
+        ) {
+          drop();
+        }
+        continue;
+      }
+      // step === "loader"
+      if (
+        instance.loader_install_status === "installing" &&
+        !chain.loaderStarted
+      ) {
+        setAutoInstalls((cur) =>
+          cur[instanceId]
+            ? {
+                ...cur,
+                [instanceId]: { ...cur[instanceId], loaderStarted: true },
+              }
+            : cur,
+        );
+        continue;
+      }
+      if (
+        instance.loader_install_status === "installed" ||
+        instance.loader_install_status === "failed" ||
+        (instance.loader_install_status === "not_installed" &&
+          chain.loaderStarted)
+      ) {
+        drop();
+      }
+    }
+  }, [instances, autoInstalls]);
 
   const loaderKind = form.loader_type ?? "";
 
@@ -341,6 +493,11 @@ export function Library({
         )}
         {playError && (
           <div className="card state-box error">Não foi possível iniciar o jogo: {playError}</div>
+        )}
+        {autoInstallError && (
+          <div className="card state-box error">
+            Não foi possível iniciar a instalação: {autoInstallError}
+          </div>
         )}
         {filtered.length > 0 && (
           <InstanceGrid
@@ -556,10 +713,11 @@ export function Library({
           </div>
           {formError && <p style={{ color: "var(--error)" }}>{formError}</p>}
           <p>
-            Criar a instância só prepara o registro e o diretório.
-            Depois, instale o jogo no painel de detalhes da
-            instância e, se escolheu um loader, instale o loader em
-            seguida.
+            Ao criar, a instalação do jogo começa automaticamente e
+            a instância fica pronta para jogar quando terminar — se
+            escolheu um loader, ele é instalado em seguida. Dá para
+            acompanhar o progresso e cancelar no painel de detalhes
+            da instância.
           </p>
           <div className="modal-actions">
             <Button onClick={() => setShowCreate(false)}>Cancelar</Button>
@@ -582,7 +740,7 @@ export function Library({
                     : undefined
               }
             >
-              Criar instância
+              Criar e instalar
             </Button>
           </div>
         </Modal>

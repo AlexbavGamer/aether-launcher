@@ -157,7 +157,7 @@ export function ContentManager({
 
   return (
     <div>
-      <div className="modal-actions" role="tablist" aria-label="Conteúdo da instância">
+      <div className="content-tabs" role="tablist" aria-label="Conteúdo da instância">
         {TABS.map(({ id, label, icon: Icon }) => (
           <Button
             key={id}
@@ -288,7 +288,7 @@ export function ContentManager({
               value={addPath}
               onChange={(e) => setAddPath(e.target.value)}
               placeholder="/caminho/do/arquivo"
-              style={{ flex: 1 }}
+              style={{ flex: 1, minWidth: 0 }}
               disabled={busy || running}
             />
             <Button
