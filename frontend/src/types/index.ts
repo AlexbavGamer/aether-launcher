@@ -166,6 +166,7 @@ export interface AccountDto {
 export interface LoginStartDto {
   api_version: number;
   auth_url: string;
+  state: string;
 }
 
 /**
