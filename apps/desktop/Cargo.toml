@@ -1,0 +1,44 @@
+[package]
+name = "aether-launcher-desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Aether Launcher desktop app (Tauri 2)"
+
+[lib]
+name = "aether_launcher_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "aether-launcher"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+anyhow = { workspace = true }
+auth-manager = { workspace = true }
+chrono = { workspace = true }
+instance-manager = { workspace = true }
+java-manager = { workspace = true }
+java-runtime = { workspace = true }
+launch-engine = { workspace = true }
+launcher-config = { workspace = true }
+launcher-core = { workspace = true }
+launcher-storage = { workspace = true }
+loader-manager = { workspace = true }
+mod-manager = { workspace = true }
+modpack-manager = { workspace = true }
+provider-curseforge = { workspace = true }
+provider-modrinth = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tauri = { workspace = true, features = ["protocol-asset"] }
+tauri-plugin-dialog = "2"
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+uuid = { workspace = true }
+version-manager = { workspace = true }

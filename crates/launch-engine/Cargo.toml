@@ -1,0 +1,22 @@
+[package]
+name = "launch-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Build the Java command line for Minecraft and run/monitor the game process"
+
+[dependencies]
+chrono = { workspace = true }
+launcher-core = { workspace = true }
+library-resolver = { workspace = true }
+md5 = { workspace = true }
+metadata-parser = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }

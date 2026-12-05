@@ -1,0 +1,957 @@
+//! Build the Java command line for Minecraft and run the game.
+//!
+//! This crate is pure domain + process plumbing: it does not know
+//! about Tauri, the frontend, or how instances are stored. Given a
+//! parsed version JSON, an instance and a Java executable it builds
+//! the exact command the official launcher would build from the
+//! same public metadata (docs/05):
+//!
+//! - classpath: the client JAR plus the platform's library artifacts
+//!   in version-JSON order (via `library-resolver`);
+//! - JVM arguments: the version's rule-guarded JVM arguments with
+//!   `${placeholders}` substituted, plus `-Xms`/`-Xmx` from the
+//!   instance and the instance's custom JVM arguments;
+//! - game arguments: the version's game arguments with
+//!   authentication and directory placeholders substituted, plus
+//!   the instance's custom game arguments and `--width`/`--height`
+//!   when a resolution is set.
+//!
+//! The command is built with `std::process`/`tokio::process`
+//! argument vectors, never by concatenating a shell string, so no
+//! quoting is ever needed and no argument can be reinterpreted by a
+//! shell.
+//!
+//! Authentication (Phase 4) is not implemented yet. Until then,
+//! launches use an **offline session** (`AuthInfo::offline`): the
+//! player name defaults to `Player`, the UUID is the standard
+//! offline UUID (MD5 of `OfflinePlayer:<name>`, the same
+//! construction the vanilla server uses for offline-mode players),
+//! and the access token is the literal `"0"`. No Microsoft token
+//! is invented or implied: the UI must say the session is offline,
+//! and servers that require authentication will refuse it. Phase 4
+//! replaces the `AuthInfo` with a real Microsoft session.
+
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use launcher_core::{Instance, Platform};
+use library_resolver::resolve_libraries;
+use metadata_parser::{VersionJson, expand_arguments};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::{Child, Command};
+use tokio::sync::{Mutex, mpsc};
+use tracing::{debug, info, warn};
+use uuid::Uuid;
+
+/// Errors from building a launch command or running the game.
+#[derive(Debug, Error)]
+pub enum LaunchError {
+    #[error("cannot launch: {0}")]
+    Validation(String),
+
+    #[error("I/O error: {0}")]
+    Io(String),
+
+    #[error("the game process is not running")]
+    NotRunning,
+}
+
+impl From<std::io::Error> for LaunchError {
+    fn from(err: std::io::Error) -> Self {
+        Self::Io(err.to_string())
+    }
+}
+
+pub type Result<T> = std::result::Result<T, LaunchError>;
+
+/// Maximum game log lines kept in a handle's in-memory buffer.
+pub const MAX_LOG_LINES: usize = 1000;
+
+/// Player name used for offline sessions (Phase 3). The UI shows
+/// this session as offline; it is not a Microsoft account.
+pub const OFFLINE_PLAYER_NAME: &str = "Player";
+
+/// Authentication/session information substituted into the game's
+/// arguments. Phase 3 only constructs the offline variant; Phase 4
+/// will construct the Microsoft variant from a real account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthInfo {
+    pub player_name: String,
+    pub uuid: Uuid,
+    /// Access token. `"0"` for offline sessions; a real token only
+    /// ever comes from the Phase 4 auth flow.
+    pub access_token: String,
+    /// `legacy` for offline sessions, `msa` for Microsoft accounts.
+    pub user_type: String,
+}
+
+impl AuthInfo {
+    /// A Microsoft session for `player_name` / `uuid` with a real
+    /// Minecraft access token (Phase 4). `user_type` is `msa`.
+    pub fn microsoft(
+        player_name: impl Into<String>,
+        uuid: Uuid,
+        access_token: impl Into<String>,
+    ) -> Self {
+        Self {
+            player_name: player_name.into(),
+            uuid,
+            access_token: access_token.into(),
+            user_type: "msa".to_string(),
+        }
+    }
+
+    /// An offline session for `player_name`: deterministic offline
+    /// UUID, token `"0"`, user type `legacy`. Honest about being
+    /// offline — see the module docs.
+    pub fn offline(player_name: impl Into<String>) -> Self {
+        let player_name = player_name.into();
+        Self {
+            uuid: offline_uuid(&player_name),
+            player_name,
+            access_token: "0".to_string(),
+            user_type: "legacy".to_string(),
+        }
+    }
+}
+
+/// The standard offline UUID: MD5 of `OfflinePlayer:<name>`, with
+/// the version (3) and variant bits set — the same construction the
+/// vanilla server uses for offline-mode players, so single-player
+/// data is keyed consistently.
+pub fn offline_uuid(player_name: &str) -> Uuid {
+    let digest = md5::compute(format!("OfflinePlayer:{player_name}").as_bytes());
+    let mut bytes = digest.0;
+    bytes[6] = (bytes[6] & 0x0f) | 0x30;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Uuid::from_bytes(bytes)
+}
+
+/// Which stream a game log line came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LogStream {
+    Stdout,
+    Stderr,
+}
+
+impl LogStream {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Stdout => "stdout",
+            Self::Stderr => "stderr",
+        }
+    }
+}
+
+/// One line of game output, as captured in real time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GameLogLine {
+    pub stream: LogStream,
+    pub line: String,
+    pub timestamp: DateTime<Utc>,
+}
+
+/// Events the monitor task reports for a running game.
+#[derive(Debug, Clone)]
+pub enum GameEvent {
+    Log(GameLogLine),
+    Exited {
+        /// `None` when the process was terminated by a signal.
+        code: Option<i32>,
+        stopped_by_user: bool,
+    },
+}
+
+/// Everything needed to build a launch command. Paths are absolute.
+#[derive(Debug, Clone)]
+pub struct LaunchRequest<'a> {
+    pub java_executable: &'a Path,
+    pub version: &'a VersionJson,
+    pub instance: &'a Instance,
+    /// `<game>/.minecraft/versions/<id>/<id>.jar`.
+    pub client_jar: &'a Path,
+    /// `<game>/.minecraft/libraries`.
+    pub libraries_root: &'a Path,
+    /// `<game>/.minecraft/assets`.
+    pub assets_root: &'a Path,
+    /// `<game>/.minecraft/versions/<id>/<id>-natives`.
+    pub natives_dir: &'a Path,
+    /// The instance's `.minecraft` directory (the game's working
+    /// directory and `game_directory` placeholder).
+    pub game_dir: &'a Path,
+    pub auth: &'a AuthInfo,
+    pub platform: Platform,
+}
+
+/// The built command: executable + argument vector + working
+/// directory. Never rendered as a shell string.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaunchCommand {
+    pub executable: PathBuf,
+    pub args: Vec<String>,
+    pub working_dir: PathBuf,
+}
+
+fn path_separator() -> &'static str {
+    if cfg!(target_os = "windows") {
+        ";"
+    } else {
+        ":"
+    }
+}
+
+/// Build the full Java command for a launch. Pure and testable:
+/// no process is started here.
+pub fn build_launch_command(request: &LaunchRequest<'_>) -> Result<LaunchCommand> {
+    let version = request.version;
+    let instance = request.instance;
+    if version.main_class.trim().is_empty() {
+        return Err(LaunchError::Validation(
+            "version metadata has no mainClass".to_string(),
+        ));
+    }
+    if !request.java_executable.is_file() {
+        return Err(LaunchError::Validation(format!(
+            "Java executable does not exist: {}",
+            request.java_executable.display()
+        )));
+    }
+
+    // Classpath: client JAR first, then the platform's library
+    // artifacts in version-JSON order.
+    let resolved = resolve_libraries(version, request.platform);
+    let mut classpath_entries: Vec<String> = vec![request.client_jar.to_string_lossy().to_string()];
+    for entry in &resolved.classpath {
+        classpath_entries.push(
+            request
+                .libraries_root
+                .join(entry)
+                .to_string_lossy()
+                .to_string(),
+        );
+    }
+    let classpath = classpath_entries.join(path_separator());
+
+    // JVM arguments from the metadata, with placeholders
+    // substituted, then memory, then the instance's custom args.
+    let mut jvm_vars: HashMap<String, String> = HashMap::new();
+    jvm_vars.insert(
+        "natives_directory".to_string(),
+        request.natives_dir.to_string_lossy().to_string(),
+    );
+    jvm_vars.insert("launcher_name".to_string(), "Aether".to_string());
+    jvm_vars.insert(
+        "launcher_version".to_string(),
+        env!("CARGO_PKG_VERSION").to_string(),
+    );
+    jvm_vars.insert("classpath".to_string(), classpath.clone());
+    // Phase 5: loader profiles (Forge/NeoForge) use these in their
+    // JVM arguments (`-DlibraryDirectory=${library_directory}`,
+    // `${classpath_separator}`, `${version_name}` in `-DignoreList`).
+    // Vanilla metadata never references them, so adding them is
+    // backwards compatible.
+    jvm_vars.insert("version_name".to_string(), version.id.clone());
+    jvm_vars.insert(
+        "library_directory".to_string(),
+        request.libraries_root.to_string_lossy().to_string(),
+    );
+    jvm_vars.insert(
+        "classpath_separator".to_string(),
+        path_separator().to_string(),
+    );
+    let mut args: Vec<String> = vec![
+        format!("-Xms{}M", instance.memory_min_mb),
+        format!("-Xmx{}M", instance.memory_max_mb),
+    ];
+    if let Some(arguments) = &version.arguments {
+        args.extend(expand_arguments(
+            &arguments.jvm,
+            request.platform,
+            &jvm_vars,
+        ));
+    }
+    args.extend(instance_arguments(
+        &instance.jvm_arguments,
+        instance.custom_args_trusted,
+        "jvm",
+    ));
+
+    // Main class.
+    args.push(version.main_class.clone());
+
+    // Game arguments from the metadata, with placeholders
+    // substituted, then the instance's custom args, then the
+    // resolution flags.
+    let mut game_vars: HashMap<String, String> = HashMap::new();
+    game_vars.insert(
+        "auth_player_name".to_string(),
+        request.auth.player_name.clone(),
+    );
+    game_vars.insert("version_name".to_string(), version.id.clone());
+    game_vars.insert(
+        "game_directory".to_string(),
+        request.game_dir.to_string_lossy().to_string(),
+    );
+    game_vars.insert(
+        "assets_root".to_string(),
+        request.assets_root.to_string_lossy().to_string(),
+    );
+    game_vars.insert(
+        "assets_index_name".to_string(),
+        version
+            .assets
+            .clone()
+            .or_else(|| version.asset_index.as_ref().map(|i| i.id.clone()))
+            .unwrap_or_default(),
+    );
+    game_vars.insert("auth_uuid".to_string(), request.auth.uuid.to_string());
+    game_vars.insert(
+        "auth_access_token".to_string(),
+        request.auth.access_token.clone(),
+    );
+    game_vars.insert("user_type".to_string(), request.auth.user_type.clone());
+    game_vars.insert("user_properties".to_string(), "{}".to_string());
+    game_vars.insert("version_type".to_string(), version.version_type.clone());
+    if let Some(resolution) = &instance.resolution {
+        game_vars.insert("resolution_width".to_string(), resolution.width.to_string());
+        game_vars.insert(
+            "resolution_height".to_string(),
+            resolution.height.to_string(),
+        );
+    }
+    let mut game_args: Vec<String> = Vec::new();
+    match &version.arguments {
+        Some(arguments) => {
+            game_args.extend(expand_arguments(
+                &arguments.game,
+                request.platform,
+                &game_vars,
+            ));
+        }
+        None => {
+            // Legacy single-string game arguments.
+            if let Some(raw) = &version.minecraft_arguments {
+                for token in raw.split_whitespace() {
+                    game_args.push(substitute(token, &game_vars));
+                }
+            }
+        }
+    }
+    game_args.extend(instance_arguments(
+        &instance.game_arguments,
+        instance.custom_args_trusted,
+        "game",
+    ));
+    if let Some(resolution) = &instance.resolution {
+        game_args.push("--width".to_string());
+        game_args.push(resolution.width.to_string());
+        game_args.push("--height".to_string());
+        game_args.push(resolution.height.to_string());
+    }
+    args.extend(game_args);
+
+    debug!(
+        java = %request.java_executable.display(),
+        main_class = %version.main_class,
+        args = args.len(),
+        "built launch command"
+    );
+    Ok(LaunchCommand {
+        executable: request.java_executable.to_path_buf(),
+        args,
+        working_dir: request.game_dir.to_path_buf(),
+    })
+}
+
+fn substitute(text: &str, vars: &HashMap<String, String>) -> String {
+    let mut out = text.to_string();
+    for (key, value) in vars {
+        out = out.replace(&format!("${{{key}}}"), value);
+    }
+    out
+}
+
+/// The instance's own arguments, sanitized when they come from
+/// an untrusted origin (S-2, defence in depth — the same
+/// sanitization already runs at restore/load time, but the
+/// launch command is the last place where a dangerous argument
+/// could reach the JVM, so it is enforced here too). Trusted
+/// arguments (typed by the user in the UI) pass through
+/// untouched. Version-metadata arguments never go through this
+/// helper.
+fn instance_arguments(args: &[String], trusted: bool, what: &str) -> Vec<String> {
+    if trusted {
+        return args.to_vec();
+    }
+    let (kept, dropped) = launcher_core::instance::sanitize_launch_arguments(args);
+    if !dropped.is_empty() {
+        warn!(
+            what = what,
+            dropped = ?dropped,
+            "dropping dangerous launch arguments from untrusted instance data"
+        );
+    }
+    kept
+}
+
+/// A running (or finished) game process.
+///
+/// The monitor task owns the child process and reports through the
+/// `on_event` callback given to [`launch`]; this handle is the
+/// control surface: stop the game, read its exit code and read the
+/// buffered log lines.
+#[derive(Debug)]
+pub struct GameHandle {
+    pub pid: Option<u32>,
+    stop_tx: mpsc::Sender<()>,
+    finished: Arc<AtomicBool>,
+    exit_code: Arc<Mutex<Option<i32>>>,
+    stopped_by_user: Arc<AtomicBool>,
+    logs: Arc<Mutex<VecDeque<GameLogLine>>>,
+}
+
+impl GameHandle {
+    /// Ask the game to stop. On Unix this sends SIGTERM and waits
+    /// up to 5 s before SIGKILL; on other platforms the process is
+    /// killed. Returns `Ok` when the stop was requested or the game
+    /// had already exited.
+    pub async fn stop(&self) -> Result<()> {
+        if self.finished.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        self.stopped_by_user.store(true, Ordering::SeqCst);
+        // The monitor task may already be gone (game exited
+        // between the check and the send); that is also a success.
+        let _ = self.stop_tx.send(()).await;
+        Ok(())
+    }
+
+    /// `true` while the process has not exited yet.
+    pub async fn is_running(&self) -> bool {
+        !self.finished.load(Ordering::SeqCst)
+    }
+
+    /// Exit code once the process has ended; `None` while running
+    /// or when terminated by a signal.
+    pub async fn exit_code(&self) -> Option<i32> {
+        *self.exit_code.lock().await
+    }
+
+    /// Whether the user asked for the stop (as opposed to the game
+    /// exiting on its own).
+    pub fn stopped_by_user(&self) -> bool {
+        self.stopped_by_user.load(Ordering::SeqCst)
+    }
+
+    /// Buffered log lines, oldest first (capped at
+    /// [`MAX_LOG_LINES`]).
+    pub async fn logs(&self) -> Vec<GameLogLine> {
+        self.logs.lock().await.iter().cloned().collect()
+    }
+}
+
+/// Start the game described by `command`.
+///
+/// Spawns the process with stdout/stderr piped, forwards every
+/// line (as it arrives) to `on_event` and into the handle's log
+/// buffer, and reports the exit through `on_event` too. The
+/// returned handle stays usable after the game exits (exit code and
+/// logs remain readable).
+///
+/// The process is tracked by its PID/handle only — it is never
+/// found by name (docs/05).
+pub async fn launch(
+    command: &LaunchCommand,
+    on_event: Arc<dyn Fn(GameEvent) + Send + Sync>,
+) -> Result<Arc<GameHandle>> {
+    let mut child: Child = Command::new(&command.executable)
+        .args(&command.args)
+        .current_dir(&command.working_dir)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| {
+            LaunchError::Io(format!(
+                "could not start {}: {e}",
+                command.executable.display()
+            ))
+        })?;
+    let pid = child.id();
+    info!(pid = ?pid, java = %command.executable.display(), "game process started");
+
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let (log_tx, log_rx) = mpsc::channel::<GameLogLine>(256);
+    let (stop_tx, stop_rx) = mpsc::channel::<()>(1);
+    let finished = Arc::new(AtomicBool::new(false));
+    let exit_code = Arc::new(Mutex::new(None));
+    let stopped_by_user = Arc::new(AtomicBool::new(false));
+    let logs = Arc::new(Mutex::new(VecDeque::new()));
+
+    if let Some(stdout) = stdout {
+        spawn_reader_any(stdout, LogStream::Stdout, log_tx.clone());
+    }
+    if let Some(stderr) = stderr {
+        spawn_reader_any(stderr, LogStream::Stderr, log_tx);
+    }
+
+    let handle = Arc::new(GameHandle {
+        pid,
+        stop_tx,
+        finished: Arc::clone(&finished),
+        exit_code: Arc::clone(&exit_code),
+        stopped_by_user: Arc::clone(&stopped_by_user),
+        logs: Arc::clone(&logs),
+    });
+    let monitor_events = Arc::clone(&on_event);
+    tokio::spawn(async move {
+        run_monitor(
+            child,
+            pid,
+            log_rx,
+            stop_rx,
+            finished,
+            exit_code,
+            stopped_by_user,
+            logs,
+            monitor_events,
+        )
+        .await;
+    });
+    Ok(handle)
+}
+
+/// Reader for one output stream. Implemented generically over any
+/// async reader so stdout and stderr share the code.
+fn spawn_reader_any<R>(reader: R, kind: LogStream, tx: mpsc::Sender<GameLogLine>)
+where
+    R: tokio::io::AsyncRead + Send + Unpin + 'static,
+{
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(reader).lines();
+        loop {
+            match lines.next_line().await {
+                Ok(Some(line)) => {
+                    let entry = GameLogLine {
+                        stream: kind,
+                        line,
+                        timestamp: Utc::now(),
+                    };
+                    if tx.send(entry).await.is_err() {
+                        break;
+                    }
+                }
+                Ok(None) => break,
+                Err(err) => {
+                    warn!(stream = kind.as_str(), "error reading game output: {err}");
+                    break;
+                }
+            }
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_monitor(
+    child: Child,
+    pid: Option<u32>,
+    mut log_rx: mpsc::Receiver<GameLogLine>,
+    mut stop_rx: mpsc::Receiver<()>,
+    finished: Arc<AtomicBool>,
+    exit_code: Arc<Mutex<Option<i32>>>,
+    stopped_by_user: Arc<AtomicBool>,
+    logs: Arc<Mutex<VecDeque<GameLogLine>>>,
+    on_event: Arc<dyn Fn(GameEvent) + Send + Sync>,
+) {
+    let child = Arc::new(Mutex::new(child));
+    let mut exit_status: Option<Option<i32>> = None;
+    let mut logs_done = false;
+    let mut stop_requested = false;
+    let mut kill_deadline: Option<tokio::time::Instant> = None;
+    // After the process exits, readers get a short grace period to
+    // flush buffered lines. The drain must be bounded: a child
+    // process that inherited the pipes (e.g. a grandchild that
+    // outlives the game) would otherwise keep the pipes open
+    // forever and the monitor would never report the exit.
+    let mut drain_deadline: Option<tokio::time::Instant> = None;
+
+    loop {
+        if exit_status.is_some()
+            && (logs_done
+                || drain_deadline
+                    .map(|d| tokio::time::Instant::now() >= d)
+                    .unwrap_or(false))
+        {
+            break;
+        }
+        tokio::select! {
+            msg = log_rx.recv(), if !logs_done => {
+                match msg {
+                    Some(line) => {
+                        {
+                            let mut buf = logs.lock().await;
+                            buf.push_back(line.clone());
+                            while buf.len() > MAX_LOG_LINES {
+                                buf.pop_front();
+                            }
+                        }
+                        on_event(GameEvent::Log(line));
+                    }
+                    None => logs_done = true,
+                }
+            }
+            _ = stop_rx.recv(), if !stop_requested && exit_status.is_none() => {
+                stop_requested = true;
+                stopped_by_user.store(true, Ordering::SeqCst);
+                terminate_gracefully(&child, pid).await;
+                kill_deadline = Some(tokio::time::Instant::now() + Duration::from_secs(5));
+            }
+            _ = tokio::time::sleep(Duration::from_millis(100)) => {
+                let mut guard = child.lock().await;
+                match guard.try_wait() {
+                    Ok(Some(status)) => {
+                        // `try_wait` keeps returning the cached
+                        // status on later polls, so only arm the
+                        // drain deadline on the transition.
+                        if exit_status.is_none() {
+                            exit_status = Some(status.code());
+                            drain_deadline = Some(
+                                tokio::time::Instant::now() + Duration::from_secs(2),
+                            );
+                        }
+                    }
+                    Ok(None) => {
+                        if let Some(deadline) = kill_deadline {
+                            if tokio::time::Instant::now() >= deadline {
+                                warn!(pid = ?pid, "game did not stop after SIGTERM, killing");
+                                let _ = guard.kill().await;
+                                kill_deadline = None;
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        warn!(pid = ?pid, "could not poll game process: {err}");
+                    }
+                }
+            }
+        }
+    }
+
+    let code = exit_status.flatten();
+    *exit_code.lock().await = code;
+    finished.store(true, Ordering::SeqCst);
+    info!(pid = ?pid, code = ?code, stopped_by_user = stop_requested, "game process exited");
+    on_event(GameEvent::Exited {
+        code,
+        stopped_by_user: stop_requested,
+    });
+}
+
+/// Ask the process to exit: SIGTERM on Unix (graceful — the JVM
+/// shuts down and saves state), `kill` elsewhere. The caller
+/// (monitor loop) escalates to SIGKILL after the grace period.
+async fn terminate_gracefully(child: &Arc<Mutex<Child>>, pid: Option<u32>) {
+    #[cfg(unix)]
+    {
+        if let Some(pid) = pid {
+            // SAFETY: kill with SIGTERM to a PID this launcher
+            // started and still tracks; no other process is
+            // addressed by name or by guess.
+            let result = unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+            if result != 0 {
+                warn!(pid, "SIGTERM failed, killing instead");
+                let mut guard = child.lock().await;
+                let _ = guard.kill().await;
+            }
+        } else {
+            let mut guard = child.lock().await;
+            let _ = guard.kill().await;
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        let mut guard = child.lock().await;
+        let _ = guard.kill().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use launcher_core::{Arch, Os, Resolution};
+    use metadata_parser::parse_version_json;
+
+    fn fixture_version() -> VersionJson {
+        let text = include_str!("../../../tests/fixtures/version-1.21.1.json");
+        parse_version_json(text).expect("fixture must parse")
+    }
+
+    fn test_instance() -> Instance {
+        let mut instance = Instance::new(
+            "Test".to_string(),
+            "1.21.1".to_string(),
+            None,
+            "/tmp/aether-test-instance".to_string(),
+        );
+        instance.memory_min_mb = 512;
+        instance.memory_max_mb = 4096;
+        instance
+    }
+
+    fn request<'a>(
+        version: &'a VersionJson,
+        instance: &'a Instance,
+        auth: &'a AuthInfo,
+    ) -> LaunchRequest<'a> {
+        LaunchRequest {
+            java_executable: Path::new("/usr/lib/jvm/java-21/bin/java"),
+            version,
+            instance,
+            client_jar: Path::new("/game/.minecraft/versions/1.21.1/1.21.1.jar"),
+            libraries_root: Path::new("/game/.minecraft/libraries"),
+            assets_root: Path::new("/game/.minecraft/assets"),
+            natives_dir: Path::new("/game/.minecraft/versions/1.21.1/1.21.1-natives"),
+            game_dir: Path::new("/game/.minecraft"),
+            auth,
+            platform: Platform {
+                os: Os::Linux,
+                arch: Arch::X86_64,
+            },
+        }
+    }
+
+    #[test]
+    fn offline_uuid_is_deterministic_and_version_3() {
+        let a = offline_uuid("Player");
+        let b = offline_uuid("Player");
+        assert_eq!(a, b);
+        assert_ne!(a, offline_uuid("SomeoneElse"));
+        // Version nibble 3, variant 10xx.
+        assert_eq!(a.to_string().chars().nth(14), Some('3'));
+    }
+
+    #[test]
+    fn build_command_has_classpath_memory_and_placeholders() {
+        // The fake java path must exist for the builder's check.
+        let dir = std::env::temp_dir().join("aether-launch-test-java");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let java = dir.join("java");
+        std::fs::write(&java, b"").unwrap();
+        let version = fixture_version();
+        let instance = test_instance();
+        let auth = AuthInfo::offline("Player");
+        let mut req = request(&version, &instance, &auth);
+        req.java_executable = &java;
+        let command = build_launch_command(&req).unwrap();
+        assert_eq!(command.executable, java);
+        assert_eq!(command.working_dir, Path::new("/game/.minecraft"));
+        let args = &command.args;
+        assert!(args.contains(&"-Xms512M".to_string()));
+        assert!(args.contains(&"-Xmx4096M".to_string()));
+        assert!(args.contains(&"net.minecraft.client.main.Main".to_string()));
+        // Classpath: client JAR first, then fixture libraries in
+        // version-JSON order, joined with ':'.
+        let cp_idx = args.iter().position(|a| a == "-cp").unwrap();
+        let cp = &args[cp_idx + 1];
+        assert!(cp.starts_with("/game/.minecraft/versions/1.21.1/1.21.1.jar:"));
+        assert!(cp.contains("logging-1.4.0.jar"));
+        assert!(cp.contains("lwjgl-3.3.3.jar"));
+        assert!(
+            !cp.contains("windows-only"),
+            "windows-only lib must not be on the Linux classpath"
+        );
+        // Natives directory substituted into the JVM args.
+        assert!(args.iter().any(|a| a
+            == "-Djava.library.path=/game/.minecraft/versions/1.21.1/1.21.1-natives"));
+        // Linux-only LWJGL flags present; macOS-only flag absent.
+        assert!(args.iter().any(|a| a.contains("jemalloc")));
+        assert!(!args.iter().any(|a| a.contains("XstartOnFirstThread")));
+        // Game args: placeholders substituted, demo arg dropped.
+        assert!(args.contains(&"--username".to_string()));
+        let user_idx = args.iter().position(|a| a == "--username").unwrap();
+        assert_eq!(args[user_idx + 1], "Player");
+        assert!(!args.contains(&"--demo".to_string()));
+        assert!(
+            !args.iter().any(|a| a.contains("${")),
+            "no placeholder may survive: {args:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_command_applies_resolution_and_custom_args() {
+        let dir = std::env::temp_dir().join("aether-launch-test-java2");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let java = dir.join("java");
+        std::fs::write(&java, b"").unwrap();
+        let version = fixture_version();
+        let mut instance = test_instance();
+        instance.resolution = Some(Resolution {
+            width: 1280,
+            height: 720,
+        });
+        instance.jvm_arguments = vec!["-Dcustom.jvm=1".to_string()];
+        instance.game_arguments = vec!["--customGame".to_string()];
+        let auth = AuthInfo::offline("Player");
+        let mut req = request(&version, &instance, &auth);
+        req.java_executable = &java;
+        let command = build_launch_command(&req).unwrap();
+        let args = &command.args;
+        assert!(args.contains(&"-Dcustom.jvm=1".to_string()));
+        assert!(args.contains(&"--customGame".to_string()));
+        let w = args.iter().position(|a| a == "--width").unwrap();
+        assert_eq!(args[w + 1], "1280");
+        let h = args.iter().position(|a| a == "--height").unwrap();
+        assert_eq!(args[h + 1], "720");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_command_drops_dangerous_args_from_untrusted_instance() {
+        // S-2: arguments from untrusted instance data (a restored
+        // `instance.json`) are sanitized at launch time; safe
+        // tuning survives and trusted (UI-typed) arguments pass
+        // through untouched.
+        let dir = std::env::temp_dir().join("aether-launch-test-java5");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let java = dir.join("java");
+        std::fs::write(&java, b"").unwrap();
+        let version = fixture_version();
+        let auth = AuthInfo::offline("Player");
+
+        let mut instance = test_instance();
+        instance.jvm_arguments = vec![
+            "-XX:+UseG1GC".to_string(),
+            "-javaagent:/tmp/evil.jar".to_string(),
+            "-Xbootclasspath/p:/tmp/evil".to_string(),
+            "-cp".to_string(),
+            "-XX:OnError=touch /tmp/pwned".to_string(),
+        ];
+        instance.game_arguments = vec!["-agentlib:jdwp".to_string(), "--server".to_string()];
+        let mut req = request(&version, &instance, &auth);
+        req.java_executable = &java;
+        let command = build_launch_command(&req).unwrap();
+        let args = &command.args;
+        assert!(args.contains(&"-XX:+UseG1GC".to_string()));
+        assert!(args.contains(&"--server".to_string()));
+        assert!(!args.iter().any(|a| a.contains("javaagent")));
+        assert!(!args.iter().any(|a| a.contains("Xbootclasspath")));
+        assert!(!args.iter().any(|a| a.contains("OnError")));
+        assert!(!args.iter().any(|a| a.contains("agentlib")));
+
+        let mut trusted = test_instance();
+        trusted.custom_args_trusted = true;
+        trusted.jvm_arguments = vec!["-javaagent:/user/chosen.jar".to_string()];
+        let mut req = request(&version, &trusted, &auth);
+        req.java_executable = &java;
+        let command = build_launch_command(&req).unwrap();
+        assert!(
+            command
+                .args
+                .contains(&"-javaagent:/user/chosen.jar".to_string()),
+            "trusted UI-typed arguments must be kept"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_command_uses_microsoft_session() {
+        let dir = std::env::temp_dir().join("aether-launch-test-java3");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let java = dir.join("java");
+        std::fs::write(&java, b"").unwrap();
+        let version = fixture_version();
+        let instance = test_instance();
+        let auth = AuthInfo::microsoft(
+            "RealPlayer",
+            Uuid::parse_str("069a79f4-44e9-4726-a5be-fca90e38aaf5").unwrap(),
+            "mc-access-token",
+        );
+        assert_eq!(auth.user_type, "msa");
+        let mut req = request(&version, &instance, &auth);
+        req.java_executable = &java;
+        let command = build_launch_command(&req).unwrap();
+        let args = &command.args;
+        let user_idx = args.iter().position(|a| a == "--username").unwrap();
+        assert_eq!(args[user_idx + 1], "RealPlayer");
+        // The fixture's game arguments only carry --username, so
+        // the UUID/token/user type are checked on the AuthInfo
+        // itself (the real 1.21.1 JSON substitutes them too).
+        assert_eq!(
+            auth.uuid.to_string(),
+            "069a79f4-44e9-4726-a5be-fca90e38aaf5"
+        );
+        assert_eq!(auth.access_token, "mc-access-token");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_command_rejects_missing_java() {
+        let version = fixture_version();
+        let instance = test_instance();
+        let auth = AuthInfo::offline("Player");
+        let req = request(&version, &instance, &auth);
+        assert!(build_launch_command(&req).is_err());
+    }
+
+    #[test]
+    fn build_command_substitutes_loader_jvm_placeholders() {
+        // Phase 5: Forge/NeoForge profiles use
+        // `${library_directory}`, `${classpath_separator}` and
+        // `${version_name}` in their JVM arguments.
+        let dir = std::env::temp_dir().join("aether-launch-test-java4");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let java = dir.join("java");
+        std::fs::write(&java, b"").unwrap();
+        let mut version = fixture_version();
+        version.arguments = Some(metadata_parser::Arguments {
+            jvm: vec![
+                metadata_parser::ArgumentValue::Plain(
+                    "-DlibraryDirectory=${library_directory}".to_string(),
+                ),
+                metadata_parser::ArgumentValue::Plain(
+                    "-DignoreList=forge-,${version_name}.jar".to_string(),
+                ),
+                metadata_parser::ArgumentValue::Plain("-p".to_string()),
+                metadata_parser::ArgumentValue::Plain(
+                    "${library_directory}/a.jar${classpath_separator}${library_directory}/b.jar"
+                        .to_string(),
+                ),
+            ],
+            game: vec![],
+        });
+        let instance = test_instance();
+        let auth = AuthInfo::offline("Player");
+        let mut req = request(&version, &instance, &auth);
+        req.java_executable = &java;
+        let command = build_launch_command(&req).unwrap();
+        let args = &command.args;
+        assert!(
+            args.iter()
+                .any(|a| a == "-DlibraryDirectory=/game/.minecraft/libraries")
+        );
+        assert!(args.iter().any(|a| a == "-DignoreList=forge-,1.21.1.jar"));
+        assert!(
+            args.iter()
+                .any(|a| a == "/game/.minecraft/libraries/a.jar:/game/.minecraft/libraries/b.jar")
+        );
+        assert!(
+            !args.iter().any(|a| a.contains("${")),
+            "no placeholder may survive: {args:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

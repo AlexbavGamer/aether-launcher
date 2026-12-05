@@ -1,0 +1,21 @@
+[package]
+name = "provider-curseforge"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "CurseForge Core API client (API key required): modpack search, files and download URLs"
+
+[dependencies]
+async-trait = { workspace = true }
+launcher-core = { workspace = true }
+modpack-manager = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }

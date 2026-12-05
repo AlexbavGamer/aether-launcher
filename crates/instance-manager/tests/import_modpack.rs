@@ -1,0 +1,545 @@
+//! End-to-end modpack import against a local fixture server:
+//! Mojang manifest + version JSON + client JAR + libraries +
+//! assets (same world as `install_vanilla.rs`) plus the pack's
+//! own files served locally — no Mojang, no Modrinth, no
+//! CurseForge, no full game download. Covers the happy path
+//! (ZIP .mrpack and provider version), the CurseForge
+//! manifest without an API key (files reported unavailable,
+//! import still succeeds), a traversal ZIP (rejected before
+//! any instance is created) and export round-trips.
+
+use std::collections::HashMap;
+use std::io::Write;
+use std::sync::Arc;
+
+use instance_manager::{
+    ImportModpackRequest, ImportSource, InstanceManager, job_manager::NoopSink,
+};
+use launcher_config::AppConfig;
+use launcher_core::{InstallStatus, JobState};
+use modpack_manager::{ModpackManager, ProviderKind};
+use serde_json::json;
+use sha1::{Digest, Sha1};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use uuid::Uuid;
+
+/// Minimal HTTP server: `GET <path>` -> bytes from the route map.
+struct FixtureServer {
+    base_url: String,
+    routes: Arc<std::sync::Mutex<HashMap<String, Vec<u8>>>>,
+}
+
+impl FixtureServer {
+    async fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let routes = Arc::new(std::sync::Mutex::new(HashMap::<String, Vec<u8>>::new()));
+        let r = routes.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
+                let r = r.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 8192];
+                    let Ok(n) = socket.read(&mut buf).await else {
+                        return;
+                    };
+                    let request = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let target = request.split_whitespace().nth(1).unwrap_or("/").to_string();
+                    let path = target.split('?').next().unwrap_or("/").to_string();
+                    let (status, body) = match r.lock().unwrap().get(&path) {
+                        Some(bytes) => ("200 OK", bytes.clone()),
+                        None => ("404 Not Found", Vec::new()),
+                    };
+                    let response = format!(
+                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                    let _ = socket.write_all(&body).await;
+                });
+            }
+        });
+        Self {
+            base_url: format!("http://127.0.0.1:{}", addr.port()),
+            routes,
+        }
+    }
+
+    fn serve(&self, path: &str, bytes: Vec<u8>) {
+        self.routes.lock().unwrap().insert(path.to_string(), bytes);
+    }
+}
+
+fn sha1_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha1::new();
+    hasher.update(bytes);
+    let digest = hasher.finalize();
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn natives_jar_bytes() -> Vec<u8> {
+    let mut buf = std::io::Cursor::new(Vec::new());
+    {
+        let mut zip = zip::ZipWriter::new(&mut buf);
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("liblwjgl.so", options).unwrap();
+        zip.write_all(b"native-bytes").unwrap();
+        zip.start_file("META-INF/MANIFEST.MF", options).unwrap();
+        zip.write_all(b"Manifest-Version: 1.0").unwrap();
+        zip.finish().unwrap();
+    }
+    buf.into_inner()
+}
+
+/// The Vanilla fixture world (manifest + version + client +
+/// libraries + assets), served from `server`.
+fn build_vanilla_fixtures(server: &FixtureServer) {
+    let base = &server.base_url;
+    let client = b"fake-client-jar-bytes".to_vec();
+    let logging = b"logging-jar-bytes".to_vec();
+    let lwjgl = b"lwjgl-jar-bytes".to_vec();
+    let natives = natives_jar_bytes();
+    let asset_a = b"asset-a-bytes".to_vec();
+    let hash_a = sha1_hex(&asset_a);
+
+    let index = json!({
+        "objects": {
+            "icons/icon_16x16.png": {"hash": hash_a, "size": asset_a.len()},
+        }
+    });
+    let index_bytes = serde_json::to_vec(&index).unwrap();
+
+    let version = json!({
+        "id": "1.21.1",
+        "type": "release",
+        "mainClass": "net.minecraft.client.main.Main",
+        "assets": "1.21",
+        "assetIndex": {
+            "id": "1.21",
+            "sha1": sha1_hex(&index_bytes),
+            "size": index_bytes.len(),
+            "totalSize": index_bytes.len(),
+            "url": format!("{base}/assets.json"),
+        },
+        "downloads": {
+            "client": {
+                "sha1": sha1_hex(&client),
+                "size": client.len(),
+                "url": format!("{base}/client.jar"),
+            },
+        },
+        "javaVersion": {"component": "java-runtime-alpha", "majorVersion": 21},
+        "libraries": [
+            {
+                "name": "com.mojang:logging:1.4.0",
+                "downloads": {"artifact": {
+                    "path": "com/mojang/logging/1.4.0/logging-1.4.0.jar",
+                    "sha1": sha1_hex(&logging), "size": logging.len(),
+                    "url": format!("{base}/logging.jar"),
+                }},
+            },
+            {
+                "name": "org.lwjgl:lwjgl:3.3.3",
+                "downloads": {
+                    "artifact": {
+                        "path": "org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3.jar",
+                        "sha1": sha1_hex(&lwjgl), "size": lwjgl.len(),
+                        "url": format!("{base}/lwjgl.jar"),
+                    },
+                    "classifiers": {
+                        "natives-linux": {
+                            "path": "org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3-natives-linux.jar",
+                            "sha1": sha1_hex(&natives), "size": natives.len(),
+                            "url": format!("{base}/lwjgl-natives.jar"),
+                        },
+                    },
+                },
+                "natives": {"linux": "natives-linux"},
+                "extract": {"exclude": ["META-INF/"]},
+            },
+        ],
+        "arguments": {"jvm": [], "game": []},
+    });
+    let version_bytes = serde_json::to_vec(&version).unwrap();
+    let manifest = json!({
+        "latest": {"release": "1.21.1", "snapshot": "1.21.1"},
+        "versions": [{
+            "id": "1.21.1", "type": "release",
+            "url": format!("{base}/1.21.1.json"),
+            "time": "2024-08-08T08:19:00+00:00",
+            "releaseTime": "2024-08-08T08:23:23+00:00",
+            "sha1": sha1_hex(&version_bytes),
+            "complianceLevel": 1,
+        }],
+    });
+    let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
+
+    server.serve("/version_manifest_v2.json", manifest_bytes);
+    server.serve("/1.21.1.json", version_bytes);
+    server.serve("/assets.json", index_bytes);
+    server.serve("/client.jar", client);
+    server.serve("/logging.jar", logging);
+    server.serve("/lwjgl.jar", lwjgl);
+    server.serve("/lwjgl-natives.jar", natives);
+    server.serve(&format!("/resources/{}/{}", &hash_a[..2], hash_a), asset_a);
+}
+
+async fn setup(name: &str, server: &FixtureServer) -> (std::path::PathBuf, InstanceManager) {
+    let root = std::env::temp_dir().join(format!("aether-import-it-{name}"));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let config = AppConfig {
+        data_root: Some(root.clone()),
+        ..AppConfig::default()
+    };
+    let jobs = instance_manager::JobManager::with_noop_sink(config.database_path()).unwrap();
+    let cache_dir = config.effective_data_root().join("cache");
+    let vm = Arc::new(version_manager::VersionManager::with_manifest_url(
+        cache_dir,
+        format!("{}/version_manifest_v2.json", server.base_url),
+        true,
+    ));
+    let manager = InstanceManager::new(config, jobs, Arc::new(NoopSink))
+        .with_version_manager(vm)
+        .with_install_overrides(true, Some(format!("{}/resources", server.base_url)));
+    (root, manager)
+}
+
+async fn wait_for_job(manager: &InstanceManager, job_id: Uuid) -> launcher_core::Job {
+    for _ in 0..600 {
+        let job = manager.jobs().get(job_id).await.unwrap();
+        if job.state.is_terminal() {
+            return job;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("job {job_id} did not finish in time");
+}
+
+/// A `.mrpack` ZIP: one mod file (served by the fixture server)
+/// plus overrides.
+fn build_mrpack(server: &FixtureServer, mod_bytes: &[u8]) -> Vec<u8> {
+    let manifest = format!(
+        r#"{{
+        "formatVersion": 1, "game": "minecraft", "versionId": "1.0.0",
+        "name": "Integration Pack",
+        "files": [
+            {{"path": "mods/jei.jar",
+              "hashes": {{"sha1": "{}"}},
+              "downloads": ["{}/jei.jar"], "fileSize": {}}}
+        ],
+        "dependencies": {{"minecraft": "1.21.1"}},
+        "overrides": "overrides"
+    }}"#,
+        sha1_hex(mod_bytes),
+        server.base_url,
+        mod_bytes.len()
+    );
+    let mut buf = std::io::Cursor::new(Vec::new());
+    {
+        let mut zip = zip::ZipWriter::new(&mut buf);
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("manifest.json", options).unwrap();
+        zip.write_all(manifest.as_bytes()).unwrap();
+        zip.start_file("overrides/config/pack.cfg", options)
+            .unwrap();
+        zip.write_all(b"pack=true").unwrap();
+        zip.start_file("overrides/options.txt", options).unwrap();
+        zip.write_all(b"lang:en_us").unwrap();
+        zip.finish().unwrap();
+    }
+    buf.into_inner()
+}
+
+fn build_cf_zip() -> Vec<u8> {
+    let manifest = r#"{
+        "minecraft": {"version": "1.21.1", "modLoaders": []},
+        "manifestType": "minecraftModpack",
+        "manifestVersion": 1,
+        "name": "CF Pack",
+        "version": "2.0.0",
+        "author": "someone",
+        "files": [
+            {"projectID": 238222, "fileID": 4122343, "required": true}
+        ],
+        "overrides": "overrides"
+    }"#;
+    let mut buf = std::io::Cursor::new(Vec::new());
+    {
+        let mut zip = zip::ZipWriter::new(&mut buf);
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("manifest.json", options).unwrap();
+        zip.write_all(manifest.as_bytes()).unwrap();
+        zip.start_file("modlist.html", options).unwrap();
+        zip.write_all(b"<ul><li><a href=\"https://example.com\">Just Enough Items</a></li></ul>")
+            .unwrap();
+        zip.start_file("overrides/config/cf.cfg", options).unwrap();
+        zip.write_all(b"cf=true").unwrap();
+        zip.finish().unwrap();
+    }
+    buf.into_inner()
+}
+
+#[tokio::test]
+async fn import_mrpack_zip_happy_path() {
+    let server = FixtureServer::start().await;
+    build_vanilla_fixtures(&server);
+    let mod_bytes = b"fake-jei-jar-bytes".to_vec();
+    server.serve("/jei.jar", mod_bytes.clone());
+    let (root, manager) = setup("mrpack", &server).await;
+
+    let zip_path = root.join("pack.mrpack");
+    std::fs::write(&zip_path, build_mrpack(&server, &mod_bytes)).unwrap();
+
+    let job = manager
+        .import_modpack(ImportModpackRequest {
+            source: ImportSource::Zip {
+                zip_path: zip_path.clone(),
+            },
+            name: None,
+        })
+        .await
+        .expect("import starts");
+    assert_eq!(job.kind, launcher_core::JobType::InstallModpack);
+    let job = wait_for_job(&manager, job.id).await;
+    assert_eq!(job.state, JobState::Completed, "job error: {:?}", job.error);
+
+    let instances = manager.list_instances().unwrap();
+    assert_eq!(instances.len(), 1);
+    let instance = &instances[0];
+    assert_eq!(instance.name, "Integration Pack");
+    assert_eq!(instance.game_version, "1.21.1");
+    assert_eq!(instance.install_status, InstallStatus::Installed);
+    assert!(instance.modpack.is_some());
+    assert_eq!(instance.modpack.as_ref().unwrap().provider, "zip");
+
+    let mc = root
+        .join("instances")
+        .join("integration-pack")
+        .join(".minecraft");
+    assert_eq!(std::fs::read(mc.join("mods/jei.jar")).unwrap(), mod_bytes);
+    assert_eq!(
+        std::fs::read_to_string(mc.join("config/pack.cfg")).unwrap(),
+        "pack=true"
+    );
+    assert!(mc.join("options.txt").exists());
+    assert!(mc.join("versions/1.21.1/1.21.1.jar").exists());
+
+    let record = manager
+        .get_instance_modpack(instance.id)
+        .unwrap()
+        .expect("modpack record");
+    assert_eq!(record.name, "Integration Pack");
+    assert_eq!(record.files.len(), 1);
+    assert_eq!(record.files[0].path, "mods/jei.jar");
+    assert!(record.unavailable.is_empty());
+
+    // The child Vanilla install ran as its own job.
+    let jobs = manager.jobs().list().await;
+    assert!(
+        jobs.iter().any(
+            |j| j.kind == launcher_core::JobType::InstallGame && j.state == JobState::Completed
+        ),
+        "jobs: {jobs:?}"
+    );
+
+    // Export round-trips: Modrinth re-emits the file reference,
+    // CurseForge cannot represent it (no project id) and reports
+    // it as skipped.
+    let outcome = manager
+        .export_modpack(instance.id, ProviderKind::Modrinth, None)
+        .await
+        .expect("modrinth export");
+    assert!(outcome.path.exists());
+    assert!(outcome.skipped.is_empty());
+    let exported = std::fs::read(&outcome.path).unwrap();
+    let inspected = modpack_manager::inspect_archive(&exported).unwrap();
+    assert_eq!(inspected.manifest.name, "Integration Pack");
+    assert_eq!(inspected.manifest.files.len(), 1);
+
+    let outcome = manager
+        .export_modpack(instance.id, ProviderKind::CurseForge, None)
+        .await
+        .expect("curseforge export");
+    assert!(outcome.path.exists());
+    assert_eq!(outcome.skipped, vec!["mods/jei.jar"]);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn import_modrinth_provider_version() {
+    let server = FixtureServer::start().await;
+    build_vanilla_fixtures(&server);
+    let mod_bytes = b"fake-jei-jar-bytes".to_vec();
+    server.serve("/jei.jar", mod_bytes.clone());
+    let pack_bytes = build_mrpack(&server, &mod_bytes);
+    let pack_len = pack_bytes.len();
+    server.serve("/pack.mrpack", pack_bytes);
+    server.serve(
+        "/v2/project/abc123",
+        br#"{"id": "abc123", "slug": "integration-pack", "title": "Integration Pack",
+            "description": "A test pack", "downloads": 42,
+            "game_versions": ["1.21.1"], "loaders": []}"#
+            .to_vec(),
+    );
+    let versions_json = format!(
+        r#"[{{"id": "v1", "project_id": "abc123", "name": "Integration Pack 1.0.0",
+         "version_number": "1.0.0", "game_versions": ["1.21.1"], "loaders": [],
+         "files": [{{"hashes": {{}}, "url": "{}/pack.mrpack",
+                    "filename": "integration-pack-1.0.0.mrpack", "primary": true, "size": {pack_len}}}]}}]"#,
+        server.base_url
+    );
+    server.serve("/v2/project/abc123/version", versions_json.into_bytes());
+
+    let (root, manager) = setup("provider", &server).await;
+    let modrinth = Arc::new(provider_modrinth::ModrinthClient::with_options(
+        server.base_url.clone(),
+        true,
+    ));
+    let registry = Arc::new(
+        ModpackManager::new()
+            .with_provider(modrinth)
+            .with_provider(Arc::new(provider_curseforge::CurseForgeClient::new(None))),
+    );
+    let manager = manager.with_modpack_manager(registry);
+
+    // Search works against the fixture server too.
+    let results = manager
+        .search_modpacks(
+            ProviderKind::Modrinth,
+            &modpack_manager::SearchFilters::default(),
+        )
+        .await;
+    assert!(
+        results.is_err(),
+        "search route is not served in this fixture"
+    );
+
+    let job = manager
+        .import_modpack(ImportModpackRequest {
+            source: ImportSource::Provider {
+                provider: ProviderKind::Modrinth,
+                project_id: "abc123".to_string(),
+                version_id: "v1".to_string(),
+            },
+            name: Some("From Modrinth".to_string()),
+        })
+        .await
+        .expect("provider import starts");
+    let job = wait_for_job(&manager, job.id).await;
+    assert_eq!(job.state, JobState::Completed, "job error: {:?}", job.error);
+
+    let instances = manager.list_instances().unwrap();
+    assert_eq!(instances.len(), 1);
+    assert_eq!(instances[0].name, "From Modrinth");
+    assert_eq!(instances[0].install_status, InstallStatus::Installed);
+    assert_eq!(instances[0].modpack.as_ref().unwrap().provider, "modrinth");
+    let mc = root
+        .join("instances")
+        .join("from-modrinth")
+        .join(".minecraft");
+    assert_eq!(std::fs::read(mc.join("mods/jei.jar")).unwrap(), mod_bytes);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn import_curseforge_zip_without_key_reports_unavailable() {
+    let server = FixtureServer::start().await;
+    build_vanilla_fixtures(&server);
+    let (root, manager) = setup("cf-nokey", &server).await;
+    // Deterministic: an explicitly unconfigured CurseForge
+    // client, regardless of the environment.
+    let registry = Arc::new(
+        ModpackManager::new()
+            .with_provider(Arc::new(provider_modrinth::ModrinthClient::new()))
+            .with_provider(Arc::new(provider_curseforge::CurseForgeClient::new(None))),
+    );
+    let manager = manager.with_modpack_manager(registry);
+    assert_eq!(
+        manager
+            .provider_status()
+            .iter()
+            .find(|s| s.provider == ProviderKind::CurseForge)
+            .map(|s| s.configured),
+        Some(false)
+    );
+
+    let zip_path = root.join("cf.zip");
+    std::fs::write(&zip_path, build_cf_zip()).unwrap();
+    let job = manager
+        .import_modpack(ImportModpackRequest {
+            source: ImportSource::Zip {
+                zip_path: zip_path.clone(),
+            },
+            name: None,
+        })
+        .await
+        .expect("import starts");
+    let job = wait_for_job(&manager, job.id).await;
+    assert_eq!(job.state, JobState::Completed, "job error: {:?}", job.error);
+
+    let instances = manager.list_instances().unwrap();
+    assert_eq!(instances.len(), 1);
+    let instance = &instances[0];
+    // Game + overrides installed; the mod file could not be
+    // resolved without a key.
+    assert_eq!(instance.install_status, InstallStatus::Installed);
+    let mc = root.join("instances").join("cf-pack").join(".minecraft");
+    assert!(!mc.join("mods").exists());
+    assert_eq!(
+        std::fs::read_to_string(mc.join("config/cf.cfg")).unwrap(),
+        "cf=true"
+    );
+    let record = manager
+        .get_instance_modpack(instance.id)
+        .unwrap()
+        .expect("modpack record");
+    assert_eq!(record.unavailable.len(), 1);
+    assert_eq!(
+        record.unavailable[0].description,
+        "CurseForge project 238222 file 4122343"
+    );
+    assert!(record.unavailable[0].reason.contains("API key"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn import_zip_with_traversal_is_rejected_before_creating() {
+    let server = FixtureServer::start().await;
+    build_vanilla_fixtures(&server);
+    let (root, manager) = setup("traversal", &server).await;
+
+    let mut buf = std::io::Cursor::new(Vec::new());
+    {
+        let mut zip = zip::ZipWriter::new(&mut buf);
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("manifest.json", options).unwrap();
+        zip.write_all(
+            br#"{"formatVersion": 1, "game": "minecraft", "versionId": "1.0",
+                "name": "Evil", "files": [],
+                "dependencies": {"minecraft": "1.21.1"}, "overrides": "overrides"}"#,
+        )
+        .unwrap();
+        zip.start_file("../evil.txt", options).unwrap();
+        zip.write_all(b"evil").unwrap();
+        zip.finish().unwrap();
+    }
+    let zip_path = root.join("evil.zip");
+    std::fs::write(&zip_path, buf.into_inner()).unwrap();
+    let result = manager
+        .import_modpack(ImportModpackRequest {
+            source: ImportSource::Zip {
+                zip_path: zip_path.clone(),
+            },
+            name: None,
+        })
+        .await;
+    assert!(result.is_err(), "traversal ZIP must be rejected");
+    assert!(manager.list_instances().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&root);
+}

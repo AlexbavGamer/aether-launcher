@@ -1,0 +1,88 @@
+[workspace]
+resolver = "2"
+members = [
+    "apps/desktop",
+    "crates/launcher-core",
+    "crates/launcher-config",
+    "crates/launcher-storage",
+    "crates/instance-manager",
+    "crates/version-manager",
+    "crates/metadata-parser",
+    "crates/download-manager",
+    "crates/java-manager",
+    "crates/java-runtime",
+    "crates/launch-engine",
+    "crates/library-resolver",
+    "crates/asset-manager",
+    "crates/auth-manager",
+    "crates/loader-manager",
+    "crates/mod-manager",
+    "crates/modpack-manager",
+    "crates/provider-curseforge",
+    "crates/provider-modrinth",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+
+[workspace.dependencies]
+anyhow = "1"
+async-trait = "0.1"
+chrono = { version = "0.4", features = ["serde", "clock"] }
+dirs = "6"
+download-manager = { path = "crates/download-manager" }
+asset-manager = { path = "crates/asset-manager" }
+auth-manager = { path = "crates/auth-manager" }
+launcher-core = { path = "crates/launcher-core" }
+launcher-config = { path = "crates/launcher-config" }
+launcher-storage = { path = "crates/launcher-storage" }
+library-resolver = { path = "crates/library-resolver" }
+loader-manager = { path = "crates/loader-manager" }
+md5 = "0.8"
+metadata-parser = { path = "crates/metadata-parser" }
+mod-manager = { path = "crates/mod-manager" }
+modpack-manager = { path = "crates/modpack-manager" }
+provider-curseforge = { path = "crates/provider-curseforge" }
+provider-modrinth = { path = "crates/provider-modrinth" }
+instance-manager = { path = "crates/instance-manager" }
+java-manager = { path = "crates/java-manager" }
+java-runtime = { path = "crates/java-runtime" }
+launch-engine = { path = "crates/launch-engine" }
+libc = "0.2"
+liblzma = "0.4"
+version-manager = { path = "crates/version-manager" }
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "fs", "time", "process", "io-util"] }
+tracing = "0.1"
+reqwest = { version = "0.13", features = ["json", "stream", "rustls"] }
+sha1 = "0.10"
+zip = "4"
+futures-util = "0.3"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v4", "v3", "serde"] }
+keyring = { version = "3", features = [
+    "linux-native-sync-persistent",
+    "crypto-rust",
+    "vendored",
+] }
+rand = "0.10"
+sha2 = "0.11"
+base64 = "0.23"
+flate2 = "1"
+url = "2"
+
+[profile.dev]
+# Keep dev builds light on this machine; release profile is used for
+# the shipped binary. Incremental compilation stays on by default.
+debug = true
+
+[profile.release]
+lto = false
+codegen-units = 16

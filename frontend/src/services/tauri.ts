@@ -1,0 +1,222 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type {
+  AccountDto,
+  AppConfigDto,
+  BackupSelection,
+  CreateInstanceRequest,
+  ExportModpackDto,
+  FileOutputDto,
+  GameLogDto,
+  GameVersionDto,
+  ImportModpackInput,
+  InstanceDto,
+  JavaInstallationDto,
+  JavaRuntimeDto,
+  JobDto,
+  LaunchStatusDto,
+  LoaderVersionDto,
+  LoginStartDto,
+  ModDto,
+  ModpackRecordDto,
+  ModpackSummaryDto,
+  ModpackVersionDto,
+  ProviderStatusDto,
+  ResourcePackDto,
+  SearchModpacksFilters,
+  ShaderDto,
+  ShareCodeDto,
+  UpdateAppConfigRequest,
+  WorldDto,
+} from "../types";
+
+/**
+ * Typed IPC client. Every call goes to a real Tauri command; there
+ * is no mock/fallback data — if the backend is not reachable the
+ * call rejects and the page shows its error state.
+ */
+export const api = {
+  getInstances: () => invoke<InstanceDto[]>("get_instances"),
+  createInstance: (input: CreateInstanceRequest) =>
+    invoke<InstanceDto>("create_instance", { input }),
+  renameInstance: (id: string, newName: string) =>
+    invoke<InstanceDto>("rename_instance", { input: { id, new_name: newName } }),
+  deleteInstance: (id: string) => invoke<void>("delete_instance", { id }),
+  getDownloadJobs: () => invoke<JobDto[]>("get_download_jobs"),
+  cancelJob: (id: string) => invoke<JobDto>("cancel_job", { id }),
+  getConfig: () => invoke<AppConfigDto>("get_config"),
+  updateConfig: (input: UpdateAppConfigRequest) =>
+    invoke<AppConfigDto>("update_config", { input }),
+  getGameVersions: () => invoke<GameVersionDto[]>("get_game_versions"),
+  installVanilla: (id: string) => invoke<JobDto>("install_vanilla", { id }),
+  getLoaderVersions: (loaderType: string, gameVersion: string) =>
+    invoke<LoaderVersionDto[]>("get_loader_versions", {
+      loader_type: loaderType,
+      game_version: gameVersion,
+    }),
+  installLoader: (id: string, loaderType: string, loaderVersion: string) =>
+    invoke<JobDto>("install_loader", {
+      id,
+      loader_type: loaderType,
+      loader_version: loaderVersion,
+    }),
+  verifyLoaderInstall: (id: string) =>
+    invoke<InstanceDto>("verify_loader_install", { id }),
+  removeLoader: (id: string) => invoke<InstanceDto>("remove_loader", { id }),
+  getJavaInstallations: () =>
+    invoke<JavaInstallationDto[]>("get_java_installations"),
+  listJavaRuntimes: () => invoke<JavaRuntimeDto[]>("list_java_runtimes"),
+  installJavaRuntime: (component: string) =>
+    invoke<JavaRuntimeDto>("install_java_runtime", { component }),
+  installJavaRuntimeForInstance: (id: string) =>
+    invoke<JavaRuntimeDto>("install_java_runtime_for_instance", { id }),
+  setInstanceJava: (id: string, javaExecutable: string | null) =>
+    invoke<InstanceDto>("set_instance_java", {
+      id,
+      java_executable: javaExecutable,
+    }),
+  launchInstance: (id: string) => invoke<JobDto>("launch_instance", { id }),
+  stopInstance: (id: string) => invoke<void>("stop_instance", { id }),
+  getLaunchStatus: (id: string) =>
+    invoke<LaunchStatusDto>("get_launch_status", { id }),
+  getGameLogs: (id: string) => invoke<GameLogDto[]>("get_game_logs", { id }),
+  beginAccountLogin: () => invoke<LoginStartDto>("begin_account_login"),
+  completeAccountLogin: (codeOrUrl: string) =>
+    invoke<AccountDto>("complete_account_login", { code_or_url: codeOrUrl }),
+  listAccounts: () => invoke<AccountDto[]>("list_accounts"),
+  getDefaultAccount: () => invoke<AccountDto | null>("get_default_account"),
+  setDefaultAccount: (id: string) =>
+    invoke<AccountDto>("set_default_account", { id }),
+  removeAccount: (id: string) => invoke<void>("remove_account", { id }),
+  refreshAccount: (id: string) => invoke<AccountDto>("refresh_account", { id }),
+  getProviderStatus: () =>
+    invoke<ProviderStatusDto[]>("get_provider_status"),
+  searchModpacks: (provider: string, filters: SearchModpacksFilters) =>
+    invoke<ModpackSummaryDto[]>("search_modpacks", { provider, filters }),
+  getModpackProject: (provider: string, projectId: string) =>
+    invoke<ModpackSummaryDto>("get_modpack_project", {
+      provider,
+      project_id: projectId,
+    }),
+  getModpackVersions: (
+    provider: string,
+    projectId: string,
+    gameVersion?: string | null,
+    loader?: string | null,
+  ) =>
+    invoke<ModpackVersionDto[]>("get_modpack_versions", {
+      provider,
+      project_id: projectId,
+      game_version: gameVersion ?? null,
+      loader: loader ?? null,
+    }),
+  importModpack: (input: ImportModpackInput) =>
+    invoke<JobDto>("import_modpack", { input }),
+  exportModpack: (id: string, provider: string, outputPath?: string | null) =>
+    invoke<ExportModpackDto>("export_modpack", {
+      id,
+      provider,
+      output_path: outputPath ?? null,
+    }),
+  getInstanceModpack: (id: string) =>
+    invoke<ModpackRecordDto | null>("get_instance_modpack", { id }),
+  generateModpackShareCode: (id: string) =>
+    invoke<ShareCodeDto>("generate_modpack_share_code", { id }),
+  importModpackFromCode: (code: string, name?: string | null) =>
+    invoke<JobDto>("import_modpack_from_code", {
+      code,
+      name: name ?? null,
+    }),
+  // Fase 7 — Gestão avançada.
+  listMods: (id: string) => invoke<ModDto[]>("list_mods", { id }),
+  setModEnabled: (id: string, fileName: string, enabled: boolean) =>
+    invoke<ModDto>("set_mod_enabled", {
+      id,
+      file_name: fileName,
+      enabled,
+    }),
+  removeMod: (id: string, fileName: string) =>
+    invoke<void>("remove_mod", { id, file_name: fileName }),
+  addMod: (id: string, sourcePath: string) =>
+    invoke<ModDto>("add_mod", { id, source_path: sourcePath }),
+  listResourcePacks: (id: string) =>
+    invoke<ResourcePackDto[]>("list_resource_packs", { id }),
+  setResourcePackEnabled: (id: string, fileName: string, enabled: boolean) =>
+    invoke<ResourcePackDto>("set_resource_pack_enabled", {
+      id,
+      file_name: fileName,
+      enabled,
+    }),
+  removeResourcePack: (id: string, fileName: string) =>
+    invoke<void>("remove_resource_pack", { id, file_name: fileName }),
+  addResourcePack: (id: string, sourcePath: string) =>
+    invoke<ResourcePackDto>("add_resource_pack", {
+      id,
+      source_path: sourcePath,
+    }),
+  listShaders: (id: string) => invoke<ShaderDto[]>("list_shaders", { id }),
+  setShaderEnabled: (id: string, fileName: string, enabled: boolean) =>
+    invoke<ShaderDto>("set_shader_enabled", {
+      id,
+      file_name: fileName,
+      enabled,
+    }),
+  removeShader: (id: string, fileName: string) =>
+    invoke<void>("remove_shader", { id, file_name: fileName }),
+  addShader: (id: string, sourcePath: string) =>
+    invoke<ShaderDto>("add_shader", { id, source_path: sourcePath }),
+  listWorlds: (id: string) => invoke<WorldDto[]>("list_worlds", { id }),
+  removeWorld: (id: string, fileName: string) =>
+    invoke<void>("remove_world", { id, file_name: fileName }),
+  addWorld: (id: string, sourcePath: string) =>
+    invoke<WorldDto>("add_world", { id, source_path: sourcePath }),
+  duplicateInstance: (id: string) =>
+    invoke<InstanceDto>("duplicate_instance", { id }),
+  backupInstance: (
+    id: string,
+    selection?: BackupSelection | null,
+    outputPath?: string | null,
+  ) =>
+    invoke<FileOutputDto>("backup_instance", {
+      id,
+      selection: selection ?? null,
+      output_path: outputPath ?? null,
+    }),
+  restoreInstance: (zipPath: string, name?: string | null) =>
+    invoke<InstanceDto>("restore_instance", {
+      zip_path: zipPath,
+      name: name ?? null,
+    }),
+  exportDiagnostics: () => invoke<FileOutputDto>("export_diagnostics"),
+};
+
+export function onAetherEvent(
+  event: string,
+  handler: (payload: unknown) => void,
+): Promise<UnlistenFn> {
+  return listen<unknown>(event, (e) => handler(e.payload));
+}
+
+/**
+ * Human-readable message for an invoke() rejection. Commands
+ * reject with a structured `{code, message}` object (T-4);
+ * older plain-string rejections are still handled.
+ */
+export function invokeErrorMessage(err: unknown): string {
+  if (typeof err === "string") return err;
+  if (err instanceof Error) return err.message;
+  if (typeof err === "object" && err !== null && "message" in err) {
+    const message = (err as { message?: unknown }).message;
+    if (typeof message === "string" && message.length > 0) return message;
+  }
+  return "Falha ao comunicar com o backend.";
+}
+
+/** Structured error code of an invoke() rejection, if any. */
+export function invokeErrorCode(err: unknown): string | null {
+  if (typeof err === "object" && err !== null && "code" in err) {
+    const code = (err as { code?: unknown }).code;
+    return typeof code === "string" ? code : null;
+  }
+  return null;
+}

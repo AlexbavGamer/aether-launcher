@@ -1,0 +1,43 @@
+[package]
+name = "instance-manager"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Instance lifecycle and job management for Aether Launcher"
+
+[dependencies]
+asset-manager = { workspace = true }
+auth-manager = { workspace = true }
+chrono = { workspace = true }
+dirs = { workspace = true }
+download-manager = { workspace = true }
+java-manager = { workspace = true }
+java-runtime = { workspace = true }
+launch-engine = { workspace = true }
+launcher-core = { workspace = true }
+launcher-config = { workspace = true }
+launcher-storage = { workspace = true }
+library-resolver = { workspace = true }
+loader-manager = { workspace = true }
+metadata-parser = { workspace = true }
+modpack-manager = { workspace = true }
+mod-manager = { workspace = true }
+provider-curseforge = { workspace = true }
+provider-modrinth = { workspace = true }
+rusqlite = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha1 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
+version-manager = { workspace = true }
+
+[dev-dependencies]
+launcher-storage = { workspace = true }
+liblzma = { workspace = true }
+serde_json = { workspace = true }
+sha1 = { workspace = true }
+zip = { workspace = true }

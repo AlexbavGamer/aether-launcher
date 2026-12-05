@@ -1,0 +1,83 @@
+import { api, invokeErrorMessage } from "../../services/tauri";
+import type { JobDto } from "../../types";
+import { Button } from "../common/Button";
+import { ProgressBar } from "../common/ProgressBar";
+import { formatBytes } from "./DownloadBar";
+
+const STATE_LABEL: Record<string, string> = {
+  queued: "Na fila",
+  running: "Em execução",
+  cancelling: "Cancelando",
+  completed: "Concluído",
+  failed: "Falhou",
+  cancelled: "Cancelado",
+};
+
+const STATE_BADGE: Record<string, string> = {
+  completed: "success",
+  failed: "error",
+  cancelled: "warning",
+};
+
+export function DownloadCard({
+  job,
+  onChanged,
+}: {
+  job: JobDto;
+  onChanged: () => void;
+}) {
+  const cancellable = job.state === "queued" || job.state === "running";
+  return (
+    <article className="card">
+      <h2>{job.label ?? job.job_type}</h2>
+      <p>
+        <span className={`badge ${STATE_BADGE[job.state] ?? ""}`}>
+          {STATE_LABEL[job.state] ?? job.state}
+        </span>{" "}
+        {job.stage ? `· ${job.stage}` : ""}
+      </p>
+      <div style={{ margin: "12px 0" }}>
+        <ProgressBar percent={job.progress_percent ?? null} />
+      </div>
+      {job.progress_unit === "bytes" && job.progress_current != null && (
+        <p>
+          {formatBytes(job.progress_current)}
+          {job.progress_total != null && ` / ${formatBytes(job.progress_total)}`}
+        </p>
+      )}
+      {job.progress_unit != null &&
+        job.progress_unit !== "bytes" &&
+        job.progress_current != null && (
+          <p>
+            {job.progress_current}
+            {job.progress_total != null && ` / ${job.progress_total}`}{" "}
+            {job.progress_unit}
+          </p>
+        )}
+      {job.error_message && (
+        <p style={{ color: "var(--error)" }}>
+          {job.error_code ? `${job.error_code}: ` : ""}
+          {job.error_message}
+        </p>
+      )}
+      <p>
+        Criado em {new Date(job.created_at).toLocaleString()}
+      </p>
+      {cancellable && (
+        <div className="toolbar">
+          <Button
+            size="small"
+            onClick={() =>
+              api
+                .cancelJob(job.id)
+                .then(onChanged)
+                .catch((err: unknown) => alert(invokeErrorMessage(err)))
+            }
+          >
+            Cancelar
+          </Button>
+        </div>
+      )}
+    </article>
+  );
+}

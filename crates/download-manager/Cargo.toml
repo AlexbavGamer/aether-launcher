@@ -1,0 +1,16 @@
+[package]
+name = "download-manager"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Resumable, hash-verified downloads with retry and progress"
+
+[dependencies]
+futures-util = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+sha1 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }

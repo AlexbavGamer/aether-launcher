@@ -1,0 +1,241 @@
+pub mod commands;
+pub mod events;
+pub mod state;
+
+use std::sync::Arc;
+
+use auth_manager::{AccountManager, AuthConfig, KeyringTokenStore};
+use instance_manager::{InstanceManager, JobManager};
+use launcher_config::AppConfig;
+use tracing_subscriber::{EnvFilter, fmt};
+
+use crate::events::TauriEventSink;
+use crate::state::AppState;
+
+/// Build the Tauri application. Kept in `lib.rs` (not `main.rs`) so
+/// tests can construct the app without launching a window.
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    init_logging();
+
+    // Data root can be overridden for development / tests:
+    // `AETHER_DATA_DIR=/tmp/aether-dev`
+    let config = load_config();
+    if let Err(err) = config.validate() {
+        tracing::error!("invalid configuration: {err}");
+    }
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .setup(move |app| {
+            let sink = TauriEventSink::new(app.handle().clone()).into_arc();
+            let jobs = match JobManager::new(config.database_path(), Arc::clone(&sink)) {
+                Ok(jobs) => jobs,
+                Err(err) => {
+                    tracing::error!("failed to open job database: {err}");
+                    return Err(Box::new(err) as Box<dyn std::error::Error>);
+                }
+            };
+            let instances = InstanceManager::new(config.clone(), jobs.clone(), sink);
+            // P-1/P-5: reconcile `instance.json` on disk with the
+            // SQLite index (re-index what the index lost, report
+            // orphans) and reset installs interrupted by a crash
+            // from `Installing` to `Failed`. Best-effort: a
+            // reconciliation failure is logged, it must not stop
+            // the app from opening.
+            match instances.reconcile_on_startup() {
+                Ok(report) => {
+                    if !report.is_empty() {
+                        tracing::info!(
+                            reindexed = report.reindexed.len(),
+                            repaired_rows = report.repaired_rows.len(),
+                            orphan_rows = report.orphan_rows.len(),
+                            orphan_dirs = report.orphan_dirs.len(),
+                            reset_installing = report.reset_installing.len(),
+                            reset_loader_installing = report.reset_loader_installing.len(),
+                            "startup reconciliation finished"
+                        );
+                    }
+                }
+                Err(err) => {
+                    tracing::error!("startup reconciliation failed: {err}");
+                }
+            }
+            // Fase 4: accounts. Refresh tokens go to the OS
+            // keyring; on a machine without one (no Secret
+            // Service / Keychain / Credential Manager) the login
+            // fails honestly instead of falling back to plaintext.
+            let mut auth_config = AuthConfig::default();
+            if let Some(client_id) = &config.auth.microsoft_client_id {
+                auth_config.client_id = client_id.clone();
+            }
+            let accounts = Arc::new(AccountManager::with_config(
+                &config.effective_data_root(),
+                Arc::new(KeyringTokenStore),
+                auth_config,
+            ));
+            let instances = instances.with_auth_manager(Arc::clone(&accounts));
+            // Fase 6: CurseForge API key from the app config
+            // (`providers.curseforge_api_key`), unless the
+            // environment already provides one
+            // (`CURSEFORGE_API_KEY`, which wins). Without a key
+            // the CurseForge provider reports "not configured"
+            // and ZIP import keeps working.
+            let instances = if std::env::var(provider_curseforge::CURSEFORGE_API_KEY_ENV).is_err() {
+                match &config.providers.curseforge_api_key {
+                    Some(key) if !key.trim().is_empty() => {
+                        let registry = modpack_manager::ModpackManager::new()
+                            .with_provider(Arc::new(provider_modrinth::ModrinthClient::new()))
+                            .with_provider(Arc::new(provider_curseforge::CurseForgeClient::new(
+                                Some(key.clone()),
+                            )));
+                        instances.with_modpack_manager(Arc::new(registry))
+                    }
+                    _ => instances,
+                }
+            } else {
+                instances
+            };
+            app.manage(AppState::load(config, jobs, instances, accounts));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_instances,
+            commands::create_instance,
+            commands::rename_instance,
+            commands::delete_instance,
+            commands::get_download_jobs,
+            commands::cancel_job,
+            commands::get_game_versions,
+            commands::install_vanilla,
+            commands::get_loader_versions,
+            commands::install_loader,
+            commands::verify_loader_install,
+            commands::remove_loader,
+            commands::get_java_installations,
+            commands::set_instance_java,
+            commands::launch_instance,
+            commands::stop_instance,
+            commands::get_launch_status,
+            commands::get_game_logs,
+            commands::begin_account_login,
+            commands::complete_account_login,
+            commands::list_accounts,
+            commands::get_default_account,
+            commands::set_default_account,
+            commands::remove_account,
+            commands::refresh_account,
+            commands::get_provider_status,
+            commands::search_modpacks,
+            commands::get_modpack_project,
+            commands::get_modpack_versions,
+            commands::import_modpack,
+            commands::export_modpack,
+            commands::get_instance_modpack,
+            commands::generate_modpack_share_code,
+            commands::import_modpack_from_code,
+            commands::list_mods,
+            commands::set_mod_enabled,
+            commands::remove_mod,
+            commands::add_mod,
+            commands::list_resource_packs,
+            commands::set_resource_pack_enabled,
+            commands::remove_resource_pack,
+            commands::add_resource_pack,
+            commands::list_shaders,
+            commands::set_shader_enabled,
+            commands::remove_shader,
+            commands::add_shader,
+            commands::list_worlds,
+            commands::remove_world,
+            commands::add_world,
+            commands::duplicate_instance,
+            commands::backup_instance,
+            commands::restore_instance,
+            commands::export_diagnostics,
+            commands::get_config,
+            commands::update_config,
+            commands::list_java_runtimes,
+            commands::install_java_runtime,
+            commands::install_java_runtime_for_instance,
+        ])
+        .run(tauri::generate_context!())
+        .unwrap_or_else(|err| {
+            tracing::error!("Tauri failed to start: {err}");
+            std::process::exit(1);
+        });
+}
+
+fn init_logging() {
+    let _ = fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+        )
+        .try_init();
+}
+
+fn load_config() -> AppConfig {
+    let data_root = std::env::var("AETHER_DATA_DIR")
+        .ok()
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(AppConfig::default_data_root);
+    let path = AppConfig::default_path(&data_root);
+    let mut config = match AppConfig::load_from(&path) {
+        Ok(config) => config,
+        Err(err) => {
+            // P-7: a config file the user may have edited by hand
+            // (CurseForge API key, custom Microsoft client ID)
+            // must never be silently replaced by defaults. Back
+            // it up first, and log an error — the backup path is
+            // the visible warning until the Settings UI can show
+            // one (the file is kept, so nothing is lost).
+            if path.exists() {
+                let stamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let backup = path.with_file_name(format!("config.json.corrupt-{stamp}.bak"));
+                match std::fs::copy(&path, &backup) {
+                    Ok(()) => tracing::error!(
+                        "could not load config at {} ({err}); the file was backed up to {} and defaults are in use — check the backup for lost settings (e.g. CurseForge API key, Microsoft client ID)",
+                        path.display(),
+                        backup.display()
+                    ),
+                    Err(copy_err) => tracing::error!(
+                        "could not load config at {} ({err}) and could not back it up ({copy_err}); defaults are in use",
+                        path.display()
+                    ),
+                }
+            } else {
+                tracing::warn!("could not load config, using defaults: {err}");
+            }
+            AppConfig::default()
+        }
+    };
+    // The override wins over the file, so a dev run never touches
+    // the user's real data directory by accident.
+    if std::env::var("AETHER_DATA_DIR").is_ok() {
+        config.data_root = Some(data_root);
+    }
+    // P-12: only rewrite the file when something actually
+    // changed (a migration stamped a new schema version, the
+    // data-root override, or a corrupt file was replaced by
+    // defaults). A plain startup must not re-stamp it.
+    let save_path = AppConfig::default_path(&config.effective_data_root());
+    let changed = match std::fs::read_to_string(&save_path) {
+        Ok(text) => {
+            let on_disk: serde_json::Value =
+                serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
+            let current: serde_json::Value =
+                serde_json::to_value(&config).unwrap_or(serde_json::Value::Null);
+            on_disk != current
+        }
+        Err(_) => true, // No file yet: write the defaults.
+    };
+    if changed {
+        if let Err(err) = config.save_to(&save_path) {
+            tracing::warn!("could not persist config: {err}");
+        }
+    }
+    config
+}

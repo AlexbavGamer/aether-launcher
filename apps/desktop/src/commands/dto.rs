@@ -1,0 +1,1080 @@
+//! Versioned IPC data-transfer objects.
+//!
+//! The frontend only ever sees these shapes. `api_version` is 1
+//! for Phase 1; if a field changes, the version bumps and the old
+//! shape keeps being served alongside it instead of silently
+//! changing under the frontend.
+
+use instance_manager::CreateInstanceInput;
+use launcher_core::{Instance, Job, LauncherError, Loader, LoaderType, Resolution, Result};
+use modpack_manager::{
+    ImportedModpack, ModpackSummary, ModpackVersion, ProviderKind, ProviderStatus, SearchFilters,
+};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+pub const API_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstanceDto {
+    pub api_version: u32,
+    pub id: String,
+    pub name: String,
+    pub game_version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub loader_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub loader_version: Option<String>,
+    pub loader_label: String,
+    pub game_directory: String,
+    /// Name of the modpack this instance was imported from, if
+    /// any — lets the UI offer sharing only for modpack
+    /// instances.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub modpack_name: Option<String>,
+    /// Where the instance's modpack came from (`modrinth`,
+    /// `curseforge`, `zip` or `share-code`), if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub modpack_provider: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub java_executable: Option<String>,
+    pub memory_min_mb: u32,
+    pub memory_max_mb: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<Resolution>,
+    pub jvm_arguments: Vec<String>,
+    pub game_arguments: Vec<String>,
+    /// `not_installed` / `installing` / `installed` / `failed`.
+    pub install_status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub install_error: Option<String>,
+    /// Loader install state (`not_installed` / `installing` /
+    /// `installed` / `failed`). Only meaningful when a loader is
+    /// selected (`loader_type` is set); Vanilla instances always
+    /// report `not_installed` here.
+    pub loader_install_status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub loader_install_error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub installed_at: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub schema_version: u32,
+}
+
+impl InstanceDto {
+    pub fn from_instance(instance: &Instance) -> Self {
+        Self {
+            api_version: API_VERSION,
+            id: instance.id.to_string(),
+            name: instance.name.clone(),
+            game_version: instance.game_version.clone(),
+            loader_type: instance
+                .loader
+                .as_ref()
+                .map(|l| l.kind.as_str().to_string()),
+            loader_version: instance.loader.as_ref().map(|l| l.version.clone()),
+            loader_label: instance.loader_label(),
+            game_directory: instance.game_directory.clone(),
+            modpack_name: instance.modpack.as_ref().map(|m| m.name.clone()),
+            modpack_provider: instance.modpack.as_ref().map(|m| m.provider.clone()),
+            java_executable: instance.java_executable.clone(),
+            memory_min_mb: instance.memory_min_mb,
+            memory_max_mb: instance.memory_max_mb,
+            resolution: instance.resolution,
+            jvm_arguments: instance.jvm_arguments.clone(),
+            game_arguments: instance.game_arguments.clone(),
+            install_status: instance.install_status.as_str().to_string(),
+            install_error: instance.install_error.clone(),
+            loader_install_status: instance.loader_install_status.as_str().to_string(),
+            loader_install_error: instance.loader_install_error.clone(),
+            installed_at: instance.installed_at.map(|dt| dt.to_rfc3339()),
+            created_at: instance.created_at.to_rfc3339(),
+            updated_at: instance.updated_at.to_rfc3339(),
+            schema_version: instance.schema_version,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JobDto {
+    pub api_version: u32,
+    pub id: String,
+    pub job_type: String,
+    pub state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress_percent: Option<f64>,
+    /// Bytes/files done so far, in the unit named by
+    /// `progress_unit` (only when the backend reports progress).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress_current: Option<u64>,
+    /// Total in the same unit, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress_total: Option<u64>,
+    /// Unit of `progress_current`/`progress_total`
+    /// (`"bytes"`, `"files"`, …), when the backend reports one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress_unit: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_message: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+impl JobDto {
+    pub fn from_job(job: &Job) -> Self {
+        Self {
+            api_version: API_VERSION,
+            id: job.id.to_string(),
+            job_type: job.kind.as_str().to_string(),
+            // Explicit mapping (T-5): never `format!("{:?}")` —
+            // a renamed `JobState` variant must fail to compile
+            // here instead of silently changing the IPC string.
+            state: match job.state {
+                launcher_core::JobState::Queued => "queued",
+                launcher_core::JobState::Running => "running",
+                launcher_core::JobState::Cancelling => "cancelling",
+                launcher_core::JobState::Completed => "completed",
+                launcher_core::JobState::Failed => "failed",
+                launcher_core::JobState::Cancelled => "cancelled",
+            }
+            .to_string(),
+            instance_id: job.instance_id.map(|id| id.to_string()),
+            label: job.label.clone(),
+            progress_percent: job.progress.as_ref().and_then(|p| p.percent()),
+            progress_current: job.progress.as_ref().map(|p| p.current),
+            progress_total: job.progress.as_ref().and_then(|p| p.total),
+            progress_unit: job.progress.as_ref().and_then(|p| p.unit.clone()),
+            stage: job.progress.as_ref().and_then(|p| p.stage.clone()),
+            error_code: job.error.as_ref().map(|e| e.code.clone()),
+            error_message: job.error.as_ref().map(|e| e.message.clone()),
+            created_at: job.created_at.to_rfc3339(),
+            updated_at: job.updated_at.to_rfc3339(),
+        }
+    }
+}
+
+/// Input for `create_instance`.
+///
+/// NOTE (T-6, intentional): there is deliberately no
+/// `jvm_arguments` / `game_arguments` field here. Those args are
+/// stored on `Instance` and only ever run through the launcher
+/// when `custom_args_trusted` is set — args loaded from disk
+/// (e.g. a restored backup) are distrusted by default, because
+/// an untrusted `instance.json` could inject `-javaagent` /
+/// `-agentlib` (see S-2). Adding arg editing to instance
+/// creation would need the UI to mark the origin as
+/// user-typed/trusted at the same time; until that is built,
+/// args are not editable at creation, and the backend defaults
+/// them to empty.
+#[derive(Debug, Clone, Deserialize)]
+pub struct CreateInstanceRequest {
+    pub name: String,
+    pub game_version: String,
+    #[serde(default)]
+    pub loader_type: Option<String>,
+    #[serde(default)]
+    pub loader_version: Option<String>,
+    #[serde(default)]
+    pub memory_min_mb: Option<u32>,
+    #[serde(default)]
+    pub memory_max_mb: Option<u32>,
+    #[serde(default)]
+    pub resolution: Option<Resolution>,
+    #[serde(default)]
+    pub java_executable: Option<String>,
+}
+
+impl TryFrom<CreateInstanceRequest> for CreateInstanceInput {
+    type Error = LauncherError;
+
+    fn try_from(req: CreateInstanceRequest) -> Result<CreateInstanceInput> {
+        let loader = match (req.loader_type, req.loader_version) {
+            (Some(kind), Some(version)) => {
+                let kind = LoaderType::parse(&kind).ok_or_else(|| {
+                    LauncherError::validation(format!("unknown loader type: {kind}"))
+                })?;
+                Some(Loader { kind, version })
+            }
+            (Some(_), None) => {
+                return Err(LauncherError::validation(
+                    "loader_version is required when loader_type is set",
+                ));
+            }
+            (None, Some(_)) => {
+                return Err(LauncherError::validation(
+                    "loader_type is required when loader_version is set",
+                ));
+            }
+            (None, None) => None,
+        };
+        Ok(CreateInstanceInput {
+            name: req.name,
+            game_version: req.game_version,
+            loader,
+            memory_min_mb: req.memory_min_mb,
+            memory_max_mb: req.memory_max_mb,
+            resolution: req.resolution,
+            java_executable: req.java_executable,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RenameInstanceRequest {
+    pub id: String,
+    pub new_name: String,
+}
+
+/// One loader version available for a Minecraft version (see
+/// `get_loader_versions`). `version` is the loader version as
+/// published (`0.16.9` for Fabric, `47.2.0` for Forge,
+/// `21.1.133` for NeoForge).
+#[derive(Debug, Clone, Serialize)]
+pub struct LoaderVersionDto {
+    pub api_version: u32,
+    pub version: String,
+    pub stable: bool,
+    pub recommended: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_java_version: Option<u32>,
+}
+
+impl LoaderVersionDto {
+    pub fn from_version(version: &loader_manager::LoaderVersion) -> Self {
+        Self {
+            api_version: API_VERSION,
+            version: version.version.clone(),
+            stable: version.stable,
+            recommended: version.recommended,
+            min_java_version: version.min_java_version,
+        }
+    }
+}
+
+/// One entry of the Mojang version manifest, as the Library's
+/// create-instance form lists it. `version_type` is `release` or
+/// `snapshot` (older types are possible in the manifest).
+#[derive(Debug, Clone, Serialize)]
+pub struct GameVersionDto {
+    pub api_version: u32,
+    pub id: String,
+    pub version_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub release_time: Option<String>,
+}
+
+impl GameVersionDto {
+    pub fn from_summary(summary: &version_manager::GameVersionSummary) -> Self {
+        Self {
+            api_version: API_VERSION,
+            id: summary.id.clone(),
+            version_type: summary.version_type.as_str().to_string(),
+            release_time: summary.release_time.clone(),
+        }
+    }
+}
+
+/// One detected Java installation (see `get_java_installations`).
+#[derive(Debug, Clone, Serialize)]
+pub struct JavaInstallationDto {
+    pub api_version: u32,
+    /// Absolute path of the `java` executable.
+    pub executable: String,
+    /// Major version, e.g. `21`.
+    pub version_major: u32,
+    /// Full version string as reported, e.g. `21.0.2`.
+    pub version: String,
+    /// Human-readable vendor label, e.g. `Eclipse Temurin`.
+    pub vendor: String,
+    /// `x64` / `arm64` / `x86` (Mojang naming).
+    pub arch: String,
+    /// `path` / `java_home` / `common_directory` / `manual` / `managed`.
+    pub source: String,
+}
+
+impl JavaInstallationDto {
+    pub fn from_installation(installation: &java_manager::JavaInstallation) -> Self {
+        Self {
+            api_version: API_VERSION,
+            executable: installation.executable.to_string_lossy().to_string(),
+            version_major: installation.version_major,
+            version: installation.version.clone(),
+            vendor: installation.vendor.label(),
+            arch: installation.arch.mojang_name().to_string(),
+            source: match installation.source {
+                java_manager::JavaSource::Path => "path",
+                java_manager::JavaSource::JavaHome => "java_home",
+                java_manager::JavaSource::CommonDirectory => "common_directory",
+                java_manager::JavaSource::Manual => "manual",
+                // New variant from the Java runtime download work
+                // (D-8): the match is exhaustive, so a managed
+                // runtime needs its own label.
+                java_manager::JavaSource::Managed => "managed",
+            }
+            .to_string(),
+        }
+    }
+}
+
+/// One Mojang Java runtime downloaded by Aether into
+/// `<data-root>/java/<component>/<version>/` (see
+/// `install_java_runtime` / `list_java_runtimes`).
+#[derive(Debug, Clone, Serialize)]
+pub struct JavaRuntimeDto {
+    pub api_version: u32,
+    /// e.g. `"java-runtime-gamma"`.
+    pub component: String,
+    /// e.g. `"17.0.2"`. The directory name under the component.
+    pub version: String,
+    /// Java major version parsed from `version`, when it parses.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version_major: Option<u32>,
+    /// Release date of this runtime version, when known.
+    pub released: String,
+    /// `<data-root>/java/<component>/<version>`.
+    pub path: String,
+    /// `<path>/bin/java` (`java.exe` on Windows).
+    pub java_executable: String,
+}
+
+impl JavaRuntimeDto {
+    pub fn from_runtime(runtime: &java_runtime::InstalledRuntime) -> Self {
+        Self {
+            api_version: API_VERSION,
+            component: runtime.component.clone(),
+            version: runtime.version.clone(),
+            version_major: runtime.version_major(),
+            released: runtime.released.clone(),
+            path: runtime.path.to_string_lossy().to_string(),
+            java_executable: runtime.java_executable.to_string_lossy().to_string(),
+        }
+    }
+}
+
+/// Global launcher configuration (P-13), as the Settings page
+/// reads and edits it. `data_root` / `instances_root` are
+/// read-only here: the managers are built from them at startup,
+/// so changing them only takes effect after a restart (and is
+/// deliberately not offered in the UI). The same restart caveat
+/// applies to `microsoft_client_id` and `curseforge_api_key`,
+/// which are baked into the auth / provider clients at startup.
+#[derive(Debug, Clone, Serialize)]
+pub struct AppConfigDto {
+    pub api_version: u32,
+    pub schema_version: u32,
+    pub language: String,
+    pub theme: launcher_config::Theme,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data_root: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instances_root: Option<String>,
+    pub memory_min_mb: u32,
+    pub memory_max_mb: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_java_executable: Option<String>,
+    pub concurrent_downloads: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speed_limit_kbps: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub microsoft_client_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub curseforge_api_key: Option<String>,
+}
+
+impl AppConfigDto {
+    pub fn from_config(config: &launcher_config::AppConfig) -> Self {
+        Self {
+            api_version: API_VERSION,
+            schema_version: config.schema_version,
+            language: config.language.clone(),
+            theme: config.theme,
+            data_root: config
+                .data_root
+                .as_ref()
+                .map(|p| p.to_string_lossy().to_string()),
+            instances_root: config
+                .instances_root
+                .as_ref()
+                .map(|p| p.to_string_lossy().to_string()),
+            memory_min_mb: config.minecraft.memory_min_mb,
+            memory_max_mb: config.minecraft.memory_max_mb,
+            default_java_executable: config.minecraft.default_java_executable.clone(),
+            concurrent_downloads: config.downloads.concurrent_downloads,
+            speed_limit_kbps: config.downloads.speed_limit_kbps,
+            microsoft_client_id: config.auth.microsoft_client_id.clone(),
+            curseforge_api_key: config.providers.curseforge_api_key.clone(),
+        }
+    }
+}
+
+/// Partial update for `update_config`: only the fields present
+/// are changed; everything else keeps its current value. Empty
+/// strings clear the optional secrets/paths they belong to
+/// (`microsoft_client_id`, `curseforge_api_key`,
+/// `default_java_executable`); `speed_limit_kbps: null` clears
+/// the limit. Validation runs through `AppConfig::validate`
+/// before anything is written.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct UpdateAppConfigRequest {
+    #[serde(default)]
+    pub language: Option<String>,
+    #[serde(default)]
+    pub theme: Option<launcher_config::Theme>,
+    #[serde(default)]
+    pub memory_min_mb: Option<u32>,
+    #[serde(default)]
+    pub memory_max_mb: Option<u32>,
+    #[serde(default)]
+    pub default_java_executable: Option<String>,
+    #[serde(default)]
+    pub concurrent_downloads: Option<u32>,
+    /// `Some(Some(n))` sets the limit, `Some(None)` (JSON
+    /// `null`) clears it, `None` (field absent) keeps it.
+    #[serde(default)]
+    pub speed_limit_kbps: Option<Option<u64>>,
+    #[serde(default)]
+    pub microsoft_client_id: Option<String>,
+    #[serde(default)]
+    pub curseforge_api_key: Option<String>,
+}
+
+impl UpdateAppConfigRequest {
+    pub fn apply_to(self, config: &mut launcher_config::AppConfig) {
+        if let Some(language) = self.language {
+            config.language = language;
+        }
+        if let Some(theme) = self.theme {
+            config.theme = theme;
+        }
+        if let Some(min) = self.memory_min_mb {
+            config.minecraft.memory_min_mb = min;
+        }
+        if let Some(max) = self.memory_max_mb {
+            config.minecraft.memory_max_mb = max;
+        }
+        if let Some(java) = self.default_java_executable {
+            config.minecraft.default_java_executable = if java.trim().is_empty() {
+                None
+            } else {
+                Some(java)
+            };
+        }
+        if let Some(concurrent) = self.concurrent_downloads {
+            config.downloads.concurrent_downloads = concurrent;
+        }
+        if let Some(limit) = self.speed_limit_kbps {
+            config.downloads.speed_limit_kbps = limit;
+        }
+        if let Some(client_id) = self.microsoft_client_id {
+            config.auth.microsoft_client_id = if client_id.trim().is_empty() {
+                None
+            } else {
+                Some(client_id)
+            };
+        }
+        if let Some(key) = self.curseforge_api_key {
+            config.providers.curseforge_api_key = if key.trim().is_empty() {
+                None
+            } else {
+                Some(key)
+            };
+        }
+    }
+}
+
+/// Launch state of an instance (see `get_launch_status`).
+#[derive(Debug, Clone, Serialize)]
+pub struct LaunchStatusDto {
+    pub api_version: u32,
+    pub instance_id: String,
+    pub running: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub required_java_major: Option<u32>,
+}
+
+impl LaunchStatusDto {
+    pub fn from_status(instance_id: Uuid, status: &instance_manager::LaunchStatus) -> Self {
+        Self {
+            api_version: API_VERSION,
+            instance_id: instance_id.to_string(),
+            running: status.running,
+            exit_code: status.exit_code,
+            required_java_major: status.required_java_major,
+        }
+    }
+}
+
+/// One buffered game log line (see `get_game_logs`); live lines
+/// arrive through the `game-log` event with the same shape.
+#[derive(Debug, Clone, Serialize)]
+pub struct GameLogDto {
+    pub api_version: u32,
+    /// `stdout` or `stderr`.
+    pub stream: String,
+    pub line: String,
+    pub timestamp: String,
+}
+
+impl GameLogDto {
+    pub fn from_line(line: &launch_engine::GameLogLine) -> Self {
+        Self {
+            api_version: API_VERSION,
+            stream: line.stream.as_str().to_string(),
+            line: line.line.clone(),
+            timestamp: line.timestamp.to_rfc3339(),
+        }
+    }
+}
+
+/// A Microsoft account (Fase 4). Never carries a token: the
+/// frontend only ever sees public profile data.
+#[derive(Debug, Clone, Serialize)]
+pub struct AccountDto {
+    pub api_version: u32,
+    pub id: String,
+    pub minecraft_uuid: String,
+    pub minecraft_name: String,
+    /// Always `"microsoft"` in Phase 4.
+    pub account_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skin_url: Option<String>,
+    /// `active` | `refresh_failed`.
+    pub status: String,
+    pub is_default: bool,
+    pub created_at: String,
+    pub updated_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_refreshed_at: Option<String>,
+}
+
+impl AccountDto {
+    pub fn from_account(account: &auth_manager::Account, is_default: bool) -> Self {
+        Self {
+            api_version: API_VERSION,
+            id: account.id.to_string(),
+            minecraft_uuid: account.minecraft_uuid.to_string(),
+            minecraft_name: account.minecraft_name.clone(),
+            account_type: account.account_type.clone(),
+            skin_url: account.skin_url.clone(),
+            status: account.status.as_str().to_string(),
+            is_default,
+            created_at: account.created_at.to_rfc3339(),
+            updated_at: account.updated_at.to_rfc3339(),
+            last_refreshed_at: account.last_refreshed_at.map(|dt| dt.to_rfc3339()),
+        }
+    }
+}
+
+/// What `begin_account_login` returns: the authorization URL
+/// (already opened in the system browser when possible) for the
+/// user to complete in the browser, then paste the full redirect
+/// URL back via `complete_account_login` (a bare code is not
+/// accepted — see `state`).
+#[derive(Debug, Clone, Serialize)]
+pub struct LoginStartDto {
+    pub api_version: u32,
+    pub auth_url: String,
+    /// The CSRF `state` for this login attempt. The Accounts
+    /// screen shows it, and the redirect URL the user pastes must
+    /// carry the same value — `complete_login` rejects a URL
+    /// without it or with a different one.
+    pub state: String,
+}
+
+impl LoginStartDto {
+    pub fn from_start(start: &auth_manager::LoginStart) -> Self {
+        Self {
+            api_version: API_VERSION,
+            auth_url: start.auth_url.clone(),
+            state: start.state.clone(),
+        }
+    }
+}
+
+// ----------------------------------------------------------------
+// Fase 6 — Modpacks (modpack-manager / providers).
+// ----------------------------------------------------------------
+
+/// One modpack in a search result.
+#[derive(Debug, Clone, Serialize)]
+pub struct ModpackSummaryDto {
+    pub api_version: u32,
+    pub provider: String,
+    pub project_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slug: Option<String>,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub downloads: Option<u64>,
+    pub game_versions: Vec<String>,
+    pub loaders: Vec<String>,
+}
+
+impl ModpackSummaryDto {
+    pub fn from_summary(summary: &ModpackSummary) -> Self {
+        Self {
+            api_version: API_VERSION,
+            provider: summary.provider.as_str().to_string(),
+            project_id: summary.project_id.clone(),
+            slug: summary.slug.clone(),
+            name: summary.name.clone(),
+            summary: summary.summary.clone(),
+            icon_url: summary.icon_url.clone(),
+            downloads: summary.downloads,
+            game_versions: summary.game_versions.clone(),
+            loaders: summary
+                .loaders
+                .iter()
+                .map(|l| l.as_str().to_string())
+                .collect(),
+        }
+    }
+}
+
+/// One downloadable file of a modpack version (the pack archive
+/// itself, e.g. a `.mrpack` / `.zip`).
+#[derive(Debug, Clone, Serialize)]
+pub struct ModpackFileDto {
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha1: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+}
+
+/// One version of a modpack on a provider.
+#[derive(Debug, Clone, Serialize)]
+pub struct ModpackVersionDto {
+    pub api_version: u32,
+    pub provider: String,
+    pub project_id: String,
+    pub version_id: String,
+    pub version_number: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub game_versions: Vec<String>,
+    pub loaders: Vec<String>,
+    pub files: Vec<ModpackFileDto>,
+}
+
+impl ModpackVersionDto {
+    pub fn from_version(version: &ModpackVersion) -> Self {
+        Self {
+            api_version: API_VERSION,
+            provider: version.provider.as_str().to_string(),
+            project_id: version.project_id.clone(),
+            version_id: version.version_id.clone(),
+            version_number: version.version_number.clone(),
+            name: version.name.clone(),
+            game_versions: version.game_versions.clone(),
+            loaders: version
+                .loaders
+                .iter()
+                .map(|l| l.as_str().to_string())
+                .collect(),
+            files: version
+                .files
+                .iter()
+                .map(|f| ModpackFileDto {
+                    path: f.path.clone(),
+                    url: f.url.clone(),
+                    sha1: f.sha1.clone(),
+                    size: f.size,
+                })
+                .collect(),
+        }
+    }
+}
+
+/// Whether a provider is usable right now.
+#[derive(Debug, Clone, Serialize)]
+pub struct ProviderStatusDto {
+    pub api_version: u32,
+    pub provider: String,
+    pub configured: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+impl ProviderStatusDto {
+    pub fn from_status(status: &ProviderStatus) -> Self {
+        Self {
+            api_version: API_VERSION,
+            provider: status.provider.as_str().to_string(),
+            configured: status.configured,
+            reason: status.reason.clone(),
+        }
+    }
+}
+
+/// One file that could not be resolved at import time.
+#[derive(Debug, Clone, Serialize)]
+pub struct UnavailableFileDto {
+    pub description: String,
+    pub reason: String,
+    pub required: bool,
+}
+
+/// The import record of an instance (`<instance>/modpack.json`).
+#[derive(Debug, Clone, Serialize)]
+pub struct ModpackRecordDto {
+    pub api_version: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    pub format: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version_id: Option<String>,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    pub game_version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub loader_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub loader_version: Option<String>,
+    pub files: Vec<ModpackFileDto>,
+    pub unavailable: Vec<UnavailableFileDto>,
+}
+
+impl ModpackRecordDto {
+    pub fn from_record(record: &ImportedModpack) -> Self {
+        Self {
+            api_version: API_VERSION,
+            provider: record.provider.map(|p| p.as_str().to_string()),
+            format: record.format.as_str().to_string(),
+            project_id: record.project_id.clone(),
+            version_id: record.version_id.clone(),
+            name: record.name.clone(),
+            version: record.version.clone(),
+            game_version: record.game_version.clone(),
+            loader_type: record.loader.as_ref().map(|l| l.kind.as_str().to_string()),
+            loader_version: record.loader.as_ref().map(|l| l.version.clone()),
+            files: record
+                .files
+                .iter()
+                .map(|f| ModpackFileDto {
+                    path: f.path.clone(),
+                    url: f.url.clone(),
+                    sha1: f.sha1.clone(),
+                    size: f.size,
+                })
+                .collect(),
+            unavailable: record
+                .unavailable
+                .iter()
+                .map(|u| UnavailableFileDto {
+                    description: u.description.clone(),
+                    reason: u.reason.clone(),
+                    required: u.required,
+                })
+                .collect(),
+        }
+    }
+}
+
+/// What `export_modpack` produced.
+#[derive(Debug, Clone, Serialize)]
+pub struct ExportModpackDto {
+    pub api_version: u32,
+    pub path: String,
+    pub skipped: Vec<String>,
+}
+
+/// What `generate_modpack_share_code` produced: the code, the
+/// `aether://` link, how many files the code carries, files
+/// that could not be represented in a code, and the warnings
+/// the UI must show (the code never includes overrides).
+#[derive(Debug, Clone, Serialize)]
+pub struct ShareCodeDto {
+    pub api_version: u32,
+    pub code: String,
+    pub link: String,
+    pub file_count: usize,
+    pub skipped: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+impl ShareCodeDto {
+    pub fn from_outcome(outcome: &instance_manager::ShareCodeOutcome) -> Self {
+        Self {
+            api_version: API_VERSION,
+            code: outcome.code.clone(),
+            link: outcome.link.clone(),
+            file_count: outcome.file_count,
+            skipped: outcome.skipped.clone(),
+            warnings: outcome.warnings.clone(),
+        }
+    }
+}
+
+/// Input for `import_modpack`. The source is either a ZIP on
+/// disk or a provider version:
+///
+/// ```json
+/// {"source": {"type": "zip", "zip_path": "/tmp/pack.mrpack"}}
+/// {"source": {"type": "provider", "provider": "modrinth", "project_id": "abc", "version_id": "v1"}}
+/// ```
+#[derive(Debug, Clone, Deserialize)]
+pub struct ImportModpackRequest {
+    pub source: ImportSourceDto,
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ImportSourceDto {
+    Zip {
+        zip_path: String,
+    },
+    Provider {
+        provider: String,
+        project_id: String,
+        version_id: String,
+    },
+}
+
+impl TryFrom<ImportModpackRequest> for instance_manager::ImportModpackRequest {
+    type Error = LauncherError;
+
+    fn try_from(req: ImportModpackRequest) -> Result<instance_manager::ImportModpackRequest> {
+        let source = match req.source {
+            ImportSourceDto::Zip { zip_path } => instance_manager::ImportSource::Zip {
+                zip_path: std::path::PathBuf::from(zip_path),
+            },
+            ImportSourceDto::Provider {
+                provider,
+                project_id,
+                version_id,
+            } => {
+                let provider = ProviderKind::parse(&provider).ok_or_else(|| {
+                    LauncherError::validation(format!("unknown provider: {provider}"))
+                })?;
+                instance_manager::ImportSource::Provider {
+                    provider,
+                    project_id,
+                    version_id,
+                }
+            }
+        };
+        Ok(instance_manager::ImportModpackRequest {
+            source,
+            name: req.name,
+        })
+    }
+}
+
+/// Filters for `search_modpacks`, as the frontend sends them.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct SearchModpacksRequest {
+    #[serde(default)]
+    pub query: String,
+    #[serde(default)]
+    pub game_version: Option<String>,
+    #[serde(default)]
+    pub loader: Option<String>,
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+impl SearchModpacksRequest {
+    pub fn into_filters(self) -> Result<SearchFilters> {
+        let loader = match self.loader {
+            Some(loader) => Some(LoaderType::parse(&loader).ok_or_else(|| {
+                LauncherError::validation(format!("unknown loader type: {loader}"))
+            })?),
+            None => None,
+        };
+        Ok(SearchFilters {
+            query: self.query,
+            game_version: self.game_version,
+            loader,
+            limit: self.limit,
+        })
+    }
+}
+
+// ----------------------------------------------------------------
+// Fase 7 — Gestão avançada (mod-manager).
+//
+// Mods, resource packs, shaders and worlds are listed with their
+// real on-disk state; a mod is enabled as a `.jar` and disabled
+// as `.jar.disabled`, resource packs and shaders are toggled
+// through `options.txt`, worlds have no toggle (Minecraft picks
+// them in-game). Backups are ZIPs with user data only — game
+// files are re-downloaded after a restore.
+// ----------------------------------------------------------------
+
+/// One installed mod (see `list_mods`).
+#[derive(Debug, Clone, Serialize)]
+pub struct ModDto {
+    pub api_version: u32,
+    pub file_name: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    pub authors: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// `fabric` / `quilt` / `forge` / `none`.
+    pub source: String,
+    pub enabled: bool,
+    pub size_bytes: u64,
+}
+
+impl ModDto {
+    pub fn from_mod(info: &mod_manager::ModInfo) -> Self {
+        Self {
+            api_version: API_VERSION,
+            file_name: info.file_name.clone(),
+            name: info.name.clone(),
+            version: info.version.clone(),
+            authors: info.authors.clone(),
+            description: info.description.clone(),
+            source: info.source.clone(),
+            enabled: info.enabled,
+            size_bytes: info.size_bytes,
+        }
+    }
+}
+
+/// One resource pack (see `list_resource_packs`).
+#[derive(Debug, Clone, Serialize)]
+pub struct ResourcePackDto {
+    pub api_version: u32,
+    pub file_name: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// `zip` or `folder`.
+    pub kind: String,
+    pub enabled: bool,
+    pub size_bytes: u64,
+}
+
+impl ResourcePackDto {
+    pub fn from_pack(pack: &mod_manager::ResourcePackInfo) -> Self {
+        Self {
+            api_version: API_VERSION,
+            file_name: pack.file_name.clone(),
+            name: pack.name.clone(),
+            description: pack.description.clone(),
+            kind: pack.kind.clone(),
+            enabled: pack.enabled,
+            size_bytes: pack.size_bytes,
+        }
+    }
+}
+
+/// One shader pack (see `list_shaders`).
+#[derive(Debug, Clone, Serialize)]
+pub struct ShaderDto {
+    pub api_version: u32,
+    pub file_name: String,
+    pub name: String,
+    /// `zip` or `folder`.
+    pub kind: String,
+    pub enabled: bool,
+    pub size_bytes: u64,
+}
+
+impl ShaderDto {
+    pub fn from_shader(shader: &mod_manager::ShaderInfo) -> Self {
+        Self {
+            api_version: API_VERSION,
+            file_name: shader.file_name.clone(),
+            name: shader.name.clone(),
+            kind: shader.kind.clone(),
+            enabled: shader.enabled,
+            size_bytes: shader.size_bytes,
+        }
+    }
+}
+
+/// One world (see `list_worlds`).
+#[derive(Debug, Clone, Serialize)]
+pub struct WorldDto {
+    pub api_version: u32,
+    pub file_name: String,
+    pub name: String,
+    pub has_level_dat: bool,
+    pub size_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_modified: Option<String>,
+}
+
+impl WorldDto {
+    pub fn from_world(world: &mod_manager::WorldInfo) -> Self {
+        Self {
+            api_version: API_VERSION,
+            file_name: world.file_name.clone(),
+            name: world.name.clone(),
+            has_level_dat: world.has_level_dat,
+            size_bytes: world.size_bytes,
+            last_modified: world.last_modified.clone(),
+        }
+    }
+}
+
+/// Which user-data directories a backup includes. All default
+/// to `true`; game files are never included (they are
+/// re-downloaded after a restore).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct BackupSelectionDto {
+    #[serde(default = "default_true")]
+    pub saves: bool,
+    #[serde(default = "default_true")]
+    pub mods: bool,
+    #[serde(default = "default_true")]
+    pub resource_packs: bool,
+    #[serde(default = "default_true")]
+    pub shaders: bool,
+    #[serde(default = "default_true")]
+    pub config: bool,
+    #[serde(default = "default_true")]
+    pub options: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl From<BackupSelectionDto> for mod_manager::BackupSelection {
+    fn from(dto: BackupSelectionDto) -> Self {
+        Self {
+            saves: dto.saves,
+            mods: dto.mods,
+            resource_packs: dto.resource_packs,
+            shaders: dto.shaders,
+            config: dto.config,
+            options: dto.options,
+        }
+    }
+}
+
+/// What `backup_instance` / `export_diagnostics` produced: the
+/// path of the written file.
+#[derive(Debug, Clone, Serialize)]
+pub struct FileOutputDto {
+    pub api_version: u32,
+    pub path: String,
+}

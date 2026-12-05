@@ -1,0 +1,24 @@
+[package]
+name = "java-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Download and management of Mojang Java runtimes for Aether Launcher"
+
+[dependencies]
+download-manager = { workspace = true }
+launcher-core = { workspace = true }
+liblzma = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha1 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+reqwest = { workspace = true }
+
+[dev-dependencies]
+liblzma = { workspace = true }
+serde_json = { workspace = true }
+sha1 = { workspace = true }

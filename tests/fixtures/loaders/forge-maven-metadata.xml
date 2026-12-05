@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<metadata>
+  <groupId>net.minecraftforge</groupId>
+  <artifactId>forge</artifactId>
+  <versioning>
+    <latest>1.21.1-52.1.21</latest>
+    <release>1.21.1-52.1.21</release>
+    <versions>
+      <version>1.20.1-47.2.0</version>
+      <version>1.20.1-47.3.0</version>
+      <version>1.20.1-47.4.28</version>
+      <version>1.21.1-52.1.20</version>
+      <version>1.21.1-52.1.21</version>
+    </versions>
+  </versioning>
+</metadata>

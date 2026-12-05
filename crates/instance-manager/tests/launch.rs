@@ -1,0 +1,224 @@
+//! End-to-end launch against a fake `java` executable (a shell
+//! script) and a hand-built installed instance tree — no real Java,
+//! no game download, no Mojang.
+//!
+//! Unix-only: the fake java is a shell script.
+
+#![cfg(unix)]
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use instance_manager::{CreateInstanceInput, InstanceManager, job_manager::NoopSink};
+use launcher_config::AppConfig;
+use launcher_core::{InstallStatus, Instance, JobState};
+use uuid::Uuid;
+
+/// Fake `java`: answers `-version` / `-XshowSettings:properties`
+/// like a Temurin 21 JVM, and otherwise behaves as the game —
+/// echoes its arguments to stdout, prints a line to stderr, and
+/// honours `--fake-exit=N` / `--fake-sleep=N` arguments.
+fn fake_java(dir: &Path, major: u32) -> PathBuf {
+    let exe = dir.join("java");
+    let script = format!(
+        "#!/bin/sh\n\
+         if [ \"$1\" = \"-version\" ]; then\n\
+         echo 'openjdk version \"{major}.0.2\"' >&2\n\
+         echo 'OpenJDK Runtime Environment Temurin-{major}.0.2+13' >&2\n\
+         exit 0\n\
+         fi\n\
+         if [ \"$1\" = \"-XshowSettings:properties\" ]; then\n\
+         echo 'os.arch = amd64' >&2\n\
+         echo 'openjdk version \"{major}.0.2\"' >&2\n\
+         exit 0\n\
+         fi\n\
+         echo \"fake-game stdout: $@\"\n\
+         echo \"fake-game stderr\" >&2\n\
+         for a in \"$@\"; do\n\
+           case \"$a\" in\n\
+             --fake-sleep=*) exec sleep \"${{a#--fake-sleep=}}\" ;;\n\
+             --fake-exit=*) exit \"${{a#--fake-exit=}}\" ;;\n\
+           esac\n\
+         done\n\
+         exit 0\n"
+    );
+    let mut file = std::fs::File::create(&exe).unwrap();
+    file.write_all(script.as_bytes()).unwrap();
+    drop(file);
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    exe
+}
+
+fn setup(name: &str) -> (PathBuf, InstanceManager) {
+    let root = std::env::temp_dir().join(format!("aether-launch-it-{name}"));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let config = AppConfig {
+        data_root: Some(root.clone()),
+        ..AppConfig::default()
+    };
+    let jobs = instance_manager::JobManager::with_noop_sink(config.database_path()).unwrap();
+    let manager = InstanceManager::new(config, jobs, Arc::new(NoopSink));
+    (root, manager)
+}
+
+async fn create_vanilla(manager: &InstanceManager) -> Instance {
+    manager
+        .create_instance(CreateInstanceInput {
+            name: "Vanilla Test".to_string(),
+            game_version: "1.21.1".to_string(),
+            loader: None,
+            memory_min_mb: None,
+            memory_max_mb: None,
+            resolution: None,
+            java_executable: None,
+        })
+        .await
+        .unwrap()
+}
+
+/// Write the installed tree for an instance (version JSON +
+/// client JAR) and mark it `Installed`, the way the installer
+/// would after a successful promotion. `mutate` can tweak the
+/// instance record (e.g. extra game arguments) before persisting.
+fn mark_installed(instance: &mut Instance, mutate: impl FnOnce(&mut Instance)) {
+    mutate(instance);
+    instance.install_status = InstallStatus::Installed;
+    instance.installed_at = Some(chrono::Utc::now());
+    instance.touch();
+    let mc = Path::new(&instance.game_directory).join(".minecraft");
+    let version_dir = mc.join("versions").join("1.21.1");
+    std::fs::create_dir_all(&version_dir).unwrap();
+    let fixture = include_str!("../../../tests/fixtures/version-1.21.1.json");
+    std::fs::write(version_dir.join("1.21.1.json"), fixture).unwrap();
+    std::fs::write(version_dir.join("1.21.1.jar"), b"fake-client-jar").unwrap();
+    std::fs::create_dir_all(mc.join("libraries")).unwrap();
+    std::fs::create_dir_all(mc.join("assets")).unwrap();
+    // Persist both records, mirroring what the installer does.
+    let config_path = Path::new(&instance.game_directory).join("instance.json");
+    std::fs::write(
+        &config_path,
+        serde_json::to_string_pretty(instance).unwrap(),
+    )
+    .unwrap();
+}
+
+async fn wait_for_job(manager: &InstanceManager, job_id: Uuid) -> launcher_core::Job {
+    for _ in 0..200 {
+        let job = manager.jobs().get(job_id).await.unwrap();
+        if job.state.is_terminal() {
+            return job;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("job {job_id} did not finish in time");
+}
+
+#[tokio::test]
+async fn launch_fake_game_completes_and_captures_logs() {
+    let (root, manager) = setup("ok");
+    let java_dir = root.join("fake-java");
+    std::fs::create_dir_all(&java_dir).unwrap();
+    let java = fake_java(&java_dir, 21);
+
+    let mut instance = create_vanilla(&manager).await;
+    mark_installed(&mut instance, |_| {});
+    // Persist the installed state in SQLite too.
+    let conn = launcher_storage::open(&manager.config().database_path()).unwrap();
+    launcher_storage::instances::update(&conn, &instance).unwrap();
+    manager
+        .set_instance_java(instance.id, Some(java.to_string_lossy().to_string()))
+        .await
+        .unwrap();
+
+    let job = manager.launch_instance(instance.id).await.unwrap();
+    assert_eq!(job.kind, launcher_core::JobType::Launch);
+    let job = wait_for_job(&manager, job.id).await;
+    assert_eq!(job.state, JobState::Completed, "job error: {:?}", job.error);
+
+    let status = manager.launch_status(instance.id).await.unwrap();
+    assert!(!status.running);
+    assert_eq!(status.exit_code, Some(0));
+    assert_eq!(status.required_java_major, Some(21));
+
+    let logs = manager.game_logs(instance.id).await;
+    assert_eq!(logs.len(), 2, "logs: {logs:?}");
+    assert!(logs[0].line.contains("fake-game stdout:"));
+    assert!(logs[0].line.contains("net.minecraft.client.main.Main"));
+    assert!(logs[0].line.contains("--username"));
+    assert_eq!(logs[1].line, "fake-game stderr");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn launch_rejects_not_installed_instance() {
+    let (root, manager) = setup("not-installed");
+    let instance = create_vanilla(&manager).await;
+    let err = manager.launch_instance(instance.id).await.unwrap_err();
+    assert!(err.to_string().contains("not installed"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn launch_rejects_too_old_java() {
+    let (root, manager) = setup("old-java");
+    let java_dir = root.join("fake-java");
+    std::fs::create_dir_all(&java_dir).unwrap();
+    // Java 8 for a version that requires 21.
+    let java = fake_java(&java_dir, 8);
+
+    let mut instance = create_vanilla(&manager).await;
+    mark_installed(&mut instance, |_| {});
+    let conn = launcher_storage::open(&manager.config().database_path()).unwrap();
+    launcher_storage::instances::update(&conn, &instance).unwrap();
+    manager
+        .set_instance_java(instance.id, Some(java.to_string_lossy().to_string()))
+        .await
+        .unwrap();
+
+    let err = manager.launch_instance(instance.id).await.unwrap_err();
+    assert!(
+        err.to_string().contains("Java 21") || err.to_string().contains("does not meet"),
+        "unexpected error: {err}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn stop_cancels_a_running_fake_game() {
+    let (root, manager) = setup("stop");
+    let java_dir = root.join("fake-java");
+    std::fs::create_dir_all(&java_dir).unwrap();
+    let java = fake_java(&java_dir, 21);
+
+    let mut instance = create_vanilla(&manager).await;
+    mark_installed(&mut instance, |i| {
+        i.game_arguments = vec!["--fake-sleep=60".to_string()];
+    });
+    let conn = launcher_storage::open(&manager.config().database_path()).unwrap();
+    launcher_storage::instances::update(&conn, &instance).unwrap();
+    manager
+        .set_instance_java(instance.id, Some(java.to_string_lossy().to_string()))
+        .await
+        .unwrap();
+
+    let job = manager.launch_instance(instance.id).await.unwrap();
+    // Wait until the game is actually running.
+    for _ in 0..100 {
+        let status = manager.launch_status(instance.id).await.unwrap();
+        if status.running {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(manager.launch_status(instance.id).await.unwrap().running);
+    manager.stop_instance(instance.id).await.unwrap();
+    let job = wait_for_job(&manager, job.id).await;
+    assert_eq!(job.state, JobState::Cancelled, "job: {:?}", job);
+    assert!(!manager.launch_status(instance.id).await.unwrap().running);
+    // Stopping again is an honest error, not a silent no-op.
+    assert!(manager.stop_instance(instance.id).await.is_err());
+    let _ = std::fs::remove_dir_all(&root);
+}

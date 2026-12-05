@@ -1,0 +1,108 @@
+import { useEffect, useState } from "react";
+import { MainLayout } from "./components/layout/MainLayout";
+import { Library } from "./pages/Library";
+import { Modpacks } from "./pages/Modpacks";
+import { Mods } from "./pages/Mods";
+import { Downloads } from "./pages/Downloads";
+import { Accounts } from "./pages/Accounts";
+import { Settings } from "./pages/Settings";
+import { About } from "./pages/About";
+import { useInstances } from "./hooks/useInstances";
+import { useJobs } from "./hooks/useJobs";
+import { api } from "./services/tauri";
+import type { AccountDto, InstanceDto, Page } from "./types";
+
+type Theme = "dark" | "light";
+
+function initialTheme(): Theme {
+  try {
+    return window.localStorage.getItem("aether-theme") === "light"
+      ? "light"
+      : "dark";
+  } catch {
+    return "dark";
+  }
+}
+
+export default function App() {
+  const [page, setPage] = useState<Page>("library");
+  const [query, setQuery] = useState("");
+  const [selected, setSelected] = useState<InstanceDto | null>(null);
+  const [theme, setTheme] = useState<Theme>(initialTheme);
+  const { instances, refresh: refreshInstances } = useInstances();
+  const { jobs, activeCount, refresh: refreshJobs } = useJobs();
+  const [defaultAccount, setDefaultAccount] = useState<AccountDto | null>(null);
+
+  // The header shows the default account's player name (or
+  // "Convidado" with no account). Refreshed when leaving the
+  // Accounts page, so a newly added account shows up.
+  useEffect(() => {
+    api
+      .getDefaultAccount()
+      .then(setDefaultAccount)
+      .catch(() => setDefaultAccount(null));
+  }, [page]);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try {
+      window.localStorage.setItem("aether-theme", theme);
+    } catch {
+      // Theme preference is best-effort.
+    }
+  }, [theme]);
+
+  // Keep the selected instance in sync when the list reloads.
+  useEffect(() => {
+    if (!selected) return;
+    const fresh = instances.find((i) => i.id === selected.id);
+    if (!fresh) setSelected(null);
+    else if (fresh.updated_at !== selected.updated_at) setSelected(fresh);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [instances]);
+
+  async function handleInstanceChanged() {
+    await refreshInstances();
+    await refreshJobs();
+  }
+
+  return (
+    <MainLayout
+      page={page}
+      onNavigate={(p) => {
+        setPage(p);
+        if (p !== "library") setSelected(null);
+      }}
+      query={query}
+      onQueryChange={setQuery}
+      activeJobCount={activeCount}
+      jobs={jobs}
+      onJobsChanged={refreshJobs}
+      currentInstance={selected ?? instances[0] ?? null}
+      selectedInstance={selected}
+      onInstanceChanged={handleInstanceChanged}
+      onCloseDetails={() => setSelected(null)}
+      theme={theme}
+      onToggleTheme={() =>
+        setTheme((t) => (t === "dark" ? "light" : "dark"))
+      }
+      accountName={defaultAccount?.minecraft_name ?? null}
+    >
+      {page === "library" && (
+        <Library
+          query={query}
+          selected={selected}
+          onSelect={setSelected}
+          onNavigate={setPage}
+          jobs={jobs}
+        />
+      )}
+      {page === "modpacks" && <Modpacks />}
+      {page === "mods" && <Mods />}
+      {page === "downloads" && <Downloads />}
+      {page === "accounts" && <Accounts />}
+      {page === "settings" && <Settings />}
+      {page === "about" && <About />}
+    </MainLayout>
+  );
+}

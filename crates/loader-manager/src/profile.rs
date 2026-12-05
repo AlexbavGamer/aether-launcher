@@ -1,0 +1,420 @@
+//! Loader profile parsing and normalization.
+//!
+//! The loaders do not share one profile format, so each adapter
+//! hands its raw profile JSON here and gets back one normalized
+//! [`LoaderProfile`]:
+//!
+//! - Fabric's meta profile: libraries carry `name` + maven base
+//!   `url` + `sha1`/`size` next to the name, no `downloads`.
+//! - Quilt's meta profile: libraries carry only `name` + maven
+//!   base `url` — no hash, no size.
+//! - Forge/NeoForge `version.json` (from the installer JAR):
+//!   libraries carry full `downloads.artifact` entries.
+//!
+//! Validation is strict about shape (empty ids, missing
+//! `inheritsFrom`, unparseable coordinates, unsafe artifact paths,
+//! non-HTTPS URLs) and never unwraps external data. A library
+//! without a hash is *not* rejected — Quilt publishes none —
+//! but its artifact records an empty SHA-1 / size 0 so the
+//! installer knows it must verify another way (maven `.sha1`
+//! sidecar) or accept it unverified and say so.
+
+use metadata_parser::{
+    Arguments, Artifact, Library, LibraryDownloads, Rule, parse_library_name, validate_sha1,
+};
+use serde::Deserialize;
+
+use crate::error::{LoaderError, Result};
+use crate::maven::{maven_path, maven_url};
+use crate::model::LoaderProfile;
+
+/// Raw profile JSON, as served by a loader. Only the fields
+/// Aether needs; unknown fields are ignored.
+#[derive(Debug, Deserialize)]
+struct RawProfile {
+    #[serde(default)]
+    id: String,
+    #[serde(rename = "inheritsFrom", default)]
+    inherits_from: Option<String>,
+    #[serde(rename = "mainClass", default)]
+    main_class: String,
+    #[serde(default)]
+    arguments: Option<Arguments>,
+    #[serde(default)]
+    libraries: Vec<RawLibrary>,
+}
+
+/// One raw library entry. The three formats differ in which of
+/// these fields they populate; see the module docs.
+#[derive(Debug, Deserialize)]
+struct RawLibrary {
+    #[serde(default)]
+    name: String,
+    /// Maven base URL (Fabric/Quilt meta profiles).
+    #[serde(default)]
+    url: Option<String>,
+    /// SHA-1 of the artifact (Fabric meta profiles).
+    #[serde(default)]
+    sha1: Option<String>,
+    /// Size in bytes (Fabric meta profiles).
+    #[serde(default)]
+    size: Option<u64>,
+    #[serde(default)]
+    downloads: Option<LibraryDownloads>,
+    #[serde(default)]
+    rules: Option<Vec<Rule>>,
+    #[serde(default)]
+    natives: Option<std::collections::HashMap<String, String>>,
+    #[serde(default)]
+    extract: Option<metadata_parser::Extract>,
+}
+
+/// Parse and normalize a loader profile document.
+///
+/// `allow_insecure` only permits `http://` loopback URLs (tests
+/// against a local fixture server); production metadata must use
+/// HTTPS everywhere.
+pub fn parse_loader_profile(text: &str, allow_insecure: bool) -> Result<LoaderProfile> {
+    let raw: RawProfile =
+        serde_json::from_str(text).map_err(|e| LoaderError::Parse(e.to_string()))?;
+    if raw.id.trim().is_empty() {
+        return Err(LoaderError::Validation(
+            "loader profile has no id".to_string(),
+        ));
+    }
+    let inherits_from = raw.inherits_from.as_deref().unwrap_or("").trim();
+    if inherits_from.is_empty() {
+        return Err(LoaderError::Validation(format!(
+            "loader profile {} has no inheritsFrom",
+            raw.id
+        )));
+    }
+    if raw.main_class.trim().is_empty() {
+        return Err(LoaderError::Validation(format!(
+            "loader profile {} has no mainClass",
+            raw.id
+        )));
+    }
+    let mut libraries = Vec::with_capacity(raw.libraries.len());
+    for raw_library in &raw.libraries {
+        libraries.push(normalize_library(raw_library, allow_insecure)?);
+    }
+    Ok(LoaderProfile {
+        id: raw.id,
+        inherits_from: inherits_from.to_string(),
+        main_class: raw.main_class,
+        libraries,
+        arguments: raw.arguments.unwrap_or_default(),
+    })
+}
+
+/// Normalize one raw library into a `Library` with a
+/// `downloads.artifact`. With a full `downloads` entry the
+/// artifact is validated and kept; otherwise it is built from the
+/// Maven base URL + coordinates (+ hash/size when the profile
+/// provides them).
+fn normalize_library(raw: &RawLibrary, allow_insecure: bool) -> Result<Library> {
+    if raw.name.trim().is_empty() {
+        return Err(LoaderError::Validation(
+            "loader profile has a library with no name".to_string(),
+        ));
+    }
+    parse_library_name(&raw.name).ok_or_else(|| {
+        LoaderError::Validation(format!(
+            "library name '{}' is not group:artifact:version",
+            raw.name
+        ))
+    })?;
+    let downloads = match &raw.downloads {
+        Some(downloads) => {
+            let artifact = downloads.artifact.as_ref().ok_or_else(|| {
+                LoaderError::Validation(format!(
+                    "library {} has downloads but no artifact",
+                    raw.name
+                ))
+            })?;
+            validate_artifact(&raw.name, artifact, allow_insecure)?;
+            downloads.clone()
+        }
+        None => {
+            let base = raw.url.as_deref().ok_or_else(|| {
+                LoaderError::Validation(format!(
+                    "library {} has neither downloads nor a maven url",
+                    raw.name
+                ))
+            })?;
+            let path = maven_path(&raw.name).ok_or_else(|| {
+                LoaderError::Validation(format!(
+                    "cannot build a maven path for library {}",
+                    raw.name
+                ))
+            })?;
+            let url = maven_url(base, &raw.name).ok_or_else(|| {
+                LoaderError::Validation(format!(
+                    "cannot build a maven url for library {}",
+                    raw.name
+                ))
+            })?;
+            validate_url(&url, allow_insecure).map_err(|_| {
+                LoaderError::Validation(format!("library {} has a non-HTTPS url: {url}", raw.name))
+            })?;
+            if let Some(sha1) = &raw.sha1 {
+                validate_sha1(sha1).map_err(|_| {
+                    LoaderError::Validation(format!(
+                        "library {} has an invalid sha1: {sha1}",
+                        raw.name
+                    ))
+                })?;
+            }
+            LibraryDownloads {
+                artifact: Some(Artifact {
+                    path,
+                    // Empty SHA-1 / size 0 mean "unknown": the
+                    // installer verifies via the maven `.sha1`
+                    // sidecar when it can, and records the real
+                    // hash after downloading.
+                    sha1: raw.sha1.clone().unwrap_or_default(),
+                    size: raw.size.unwrap_or(0),
+                    url,
+                    // Not installed yet: whether the download was
+                    // verified is decided by the installer (D-7).
+                    unverified: false,
+                }),
+                classifiers: None,
+            }
+        }
+    };
+    Ok(Library {
+        name: raw.name.clone(),
+        downloads: Some(downloads),
+        rules: raw.rules.clone(),
+        natives: raw.natives.clone(),
+        extract: raw.extract.clone(),
+    })
+}
+
+fn validate_artifact(name: &str, artifact: &Artifact, allow_insecure: bool) -> Result<()> {
+    // An empty SHA-1 / size 0 mean "unknown" (Quilt publishes
+    // neither); only a present hash is format-checked.
+    if !artifact.sha1.is_empty() {
+        validate_sha1(&artifact.sha1).map_err(|_| {
+            LoaderError::Validation(format!(
+                "library {name} has an invalid sha1: {}",
+                artifact.sha1
+            ))
+        })?;
+    }
+    if artifact.path.trim().is_empty() || artifact.path.contains("..") {
+        return Err(LoaderError::Validation(format!(
+            "library {name} has an unsafe artifact path: {}",
+            artifact.path
+        )));
+    }
+    validate_url(&artifact.url, allow_insecure).map_err(|_| {
+        LoaderError::Validation(format!(
+            "library {name} has a non-HTTPS url: {}",
+            artifact.url
+        ))
+    })?;
+    Ok(())
+}
+
+/// Download URLs must be HTTPS; `http://` loopback URLs are only
+/// acceptable when `allow_insecure` is set (tests).
+fn validate_url(url: &str, allow_insecure: bool) -> std::result::Result<(), ()> {
+    if url.starts_with("https://") && url.len() > "https://".len() {
+        return Ok(());
+    }
+    if allow_insecure
+        && (url.starts_with("http://127.0.0.1")
+            || url.starts_with("http://localhost")
+            || url.starts_with("http://[::1]"))
+    {
+        return Ok(());
+    }
+    Err(())
+}
+
+/// SHA-1 hex digest of bytes (used to record the real hash of a
+/// library downloaded without an upstream hash, e.g. Quilt).
+pub fn sha1_hex(bytes: &[u8]) -> String {
+    use sha1::Digest;
+    let mut hasher = sha1::Sha1::new();
+    hasher.update(bytes);
+    let digest = hasher.finalize();
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use metadata_parser::parse_version_json;
+
+    #[test]
+    fn fabric_profile_fixture_normalizes() {
+        let text =
+            include_str!("../../../tests/fixtures/loaders/fabric-profile-1.21.1-0.16.9.json");
+        let profile = parse_loader_profile(text, false).unwrap();
+        assert_eq!(profile.id, "fabric-loader-0.16.9-1.21.1");
+        assert_eq!(profile.inherits_from, "1.21.1");
+        assert_eq!(
+            profile.main_class,
+            "net.fabricmc.loader.impl.launch.knot.KnotClient"
+        );
+        assert_eq!(profile.libraries.len(), 8);
+        // Every library got a downloads.artifact with the hash and
+        // size from the profile, and a maven path.
+        let asm = profile
+            .libraries
+            .iter()
+            .find(|l| l.name == "org.ow2.asm:asm:9.7.1")
+            .unwrap();
+        let artifact = asm.downloads.as_ref().unwrap().artifact.as_ref().unwrap();
+        assert_eq!(artifact.path, "org/ow2/asm/asm/9.7.1/asm-9.7.1.jar");
+        assert_eq!(artifact.sha1, "f0ed132a49244b042cd0e15702ab9f2ce3cc8436");
+        assert_eq!(artifact.size, 126093);
+        assert!(artifact.url.starts_with("https://maven.fabricmc.net/"));
+        // Fabric's extra JVM argument survives.
+        assert!(profile.arguments.jvm.iter().any(
+            |a| matches!(a, metadata_parser::ArgumentValue::Plain(s) if s.contains("FabricMcEmu"))
+        ));
+        // The normalized profile round-trips as a version JSON.
+        let json = profile.to_version_json();
+        assert_eq!(json.inherits_from.as_deref(), Some("1.21.1"));
+        let text = serde_json::to_string(&json).unwrap();
+        let reparsed = parse_loader_profile(&text, false).unwrap();
+        assert_eq!(reparsed, profile);
+    }
+
+    #[test]
+    fn quilt_profile_fixture_normalizes_without_hashes() {
+        let text = include_str!("../../../tests/fixtures/loaders/quilt-profile-1.21.1-0.27.1.json");
+        let profile = parse_loader_profile(text, false).unwrap();
+        assert_eq!(profile.id, "quilt-loader-0.27.1-1.21.1");
+        assert_eq!(profile.inherits_from, "1.21.1");
+        assert_eq!(
+            profile.main_class,
+            "org.quiltmc.loader.impl.launch.knot.KnotClient"
+        );
+        assert_eq!(profile.libraries.len(), 11);
+        let loader = profile
+            .libraries
+            .iter()
+            .find(|l| l.name == "org.quiltmc:quilt-loader:0.27.1")
+            .unwrap();
+        let artifact = loader
+            .downloads
+            .as_ref()
+            .unwrap()
+            .artifact
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            artifact.path,
+            "org/quiltmc/quilt-loader/0.27.1/quilt-loader-0.27.1.jar"
+        );
+        assert_eq!(
+            artifact.url,
+            "https://maven.quiltmc.org/repository/release/org/quiltmc/quilt-loader/0.27.1/quilt-loader-0.27.1.jar"
+        );
+        // No upstream hash: recorded as unknown, not rejected.
+        assert_eq!(artifact.sha1, "");
+        assert_eq!(artifact.size, 0);
+    }
+
+    #[test]
+    fn forge_version_json_fixture_normalizes() {
+        let text = include_str!("../../../tests/fixtures/loaders/forge-version-1.20.1-47.2.0.json");
+        let profile = parse_loader_profile(text, false).unwrap();
+        assert_eq!(profile.id, "1.20.1-forge-47.2.0");
+        assert_eq!(profile.inherits_from, "1.20.1");
+        assert_eq!(
+            profile.main_class,
+            "cpw.mods.bootstraplauncher.BootstrapLauncher"
+        );
+        assert!(!profile.libraries.is_empty());
+        let forge = profile
+            .libraries
+            .iter()
+            .find(|l| l.name == "net.minecraftforge:fmlloader:1.20.1-47.2.0")
+            .expect("fmlloader library in the Forge profile");
+        let artifact = forge.downloads.as_ref().unwrap().artifact.as_ref().unwrap();
+        assert!(!artifact.sha1.is_empty());
+        assert!(artifact.size > 0);
+        // Game arguments from the Forge profile survive.
+        assert!(profile.arguments.game.iter().any(|a| matches!(
+            a,
+            metadata_parser::ArgumentValue::Plain(s) if s == "--launchTarget"
+        )));
+    }
+
+    #[test]
+    fn neoforge_version_json_fixture_normalizes() {
+        let text = include_str!("../../../tests/fixtures/loaders/neoforge-version-21.1.133.json");
+        let profile = parse_loader_profile(text, false).unwrap();
+        assert_eq!(profile.id, "neoforge-21.1.133");
+        assert_eq!(profile.inherits_from, "1.21.1");
+        assert_eq!(
+            profile.main_class,
+            "cpw.mods.bootstraplauncher.BootstrapLauncher"
+        );
+        assert!(!profile.libraries.is_empty());
+    }
+
+    #[test]
+    fn profile_without_inherits_from_is_rejected() {
+        let text = r#"{"id":"x","mainClass":"Main","libraries":[]}"#;
+        assert!(parse_loader_profile(text, false).is_err());
+    }
+
+    #[test]
+    fn profile_without_main_class_is_rejected() {
+        let text = r#"{"id":"x","inheritsFrom":"1.21.1","libraries":[]}"#;
+        assert!(parse_loader_profile(text, false).is_err());
+    }
+
+    #[test]
+    fn library_without_downloads_or_url_is_rejected() {
+        let text = r#"{"id":"x","inheritsFrom":"1.21.1","mainClass":"Main","libraries":[{"name":"a:b:1"}]}"#;
+        assert!(parse_loader_profile(text, false).is_err());
+    }
+
+    #[test]
+    fn http_library_url_is_rejected_without_allow_insecure() {
+        let text = r#"{"id":"x","inheritsFrom":"1.21.1","mainClass":"Main","libraries":[{"name":"a:b:1","url":"http://example.invalid/"}]}"#;
+        assert!(parse_loader_profile(text, false).is_err());
+        assert!(
+            parse_loader_profile(text, true).is_err(),
+            "non-loopback http is rejected even with allow_insecure"
+        );
+        let loopback = r#"{"id":"x","inheritsFrom":"1.21.1","mainClass":"Main","libraries":[{"name":"a:b:1","url":"http://127.0.0.1:9/"}]}"#;
+        assert!(parse_loader_profile(loopback, true).is_ok());
+    }
+
+    #[test]
+    fn merge_prefers_loader_main_class_and_appends() {
+        let base_text = include_str!("../../../tests/fixtures/version-1.21.1.json");
+        let base = parse_version_json(base_text).unwrap();
+        let profile_text =
+            include_str!("../../../tests/fixtures/loaders/fabric-profile-1.21.1-0.16.9.json");
+        let profile = parse_loader_profile(profile_text, false).unwrap();
+        let merged = crate::merge_into_version(&base, &profile);
+        assert_eq!(merged.id, "1.21.1", "merged id stays the Vanilla id");
+        assert_eq!(
+            merged.main_class,
+            "net.fabricmc.loader.impl.launch.knot.KnotClient"
+        );
+        assert_eq!(
+            merged.libraries.len(),
+            base.libraries.len() + profile.libraries.len()
+        );
+        assert_eq!(
+            merged.libraries[..base.libraries.len()],
+            base.libraries[..],
+            "Vanilla libraries come first, in order"
+        );
+        let merged_jvm = merged.arguments.as_ref().unwrap().jvm.len();
+        let base_jvm = base.arguments.as_ref().unwrap().jvm.len();
+        assert_eq!(merged_jvm, base_jvm + profile.arguments.jvm.len());
+    }
+}

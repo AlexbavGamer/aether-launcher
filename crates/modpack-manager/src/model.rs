@@ -1,0 +1,204 @@
+//! Shared modpack types and the provider contract (docs/02, 07,
+//! ADR-006).
+//!
+//! Providers (Modrinth, CurseForge) live in their own crates and
+//! implement `ModpackProvider`; the instance layer and this crate
+//! only depend on this contract, never on a provider's API
+//! shapes. A provider that needs a key reports
+//! `NotConfigured` instead of failing with a generic error, so
+//! the UI can show an honest "not configured" state.
+//!
+//! Two different "files" exist in this domain and must not be
+//! confused:
+//!
+//! - `ModpackFile` — an archive published by a provider for one
+//!   version of a modpack (usually a single `.mrpack` / `.zip`).
+//!   Installing a provider version means downloading this
+//!   archive and importing it as a ZIP.
+//! - `ModpackFileRef` — one file a manifest *inside* the archive
+//!   references (a mod JAR, a config, …), resolved to a download
+//!   URL by the manifest data (Modrinth) or by the provider API
+//!   (CurseForge project/file ids).
+
+use async_trait::async_trait;
+use launcher_core::LoaderType;
+use serde::{Deserialize, Serialize};
+
+use crate::error::Result;
+
+/// A modpack provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProviderKind {
+    Modrinth,
+    CurseForge,
+}
+
+impl ProviderKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Modrinth => "modrinth",
+            Self::CurseForge => "curseforge",
+        }
+    }
+
+    pub fn display_name(&self) -> &'static str {
+        match self {
+            Self::Modrinth => "Modrinth",
+            Self::CurseForge => "CurseForge",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.to_ascii_lowercase().as_str() {
+            "modrinth" => Some(Self::Modrinth),
+            "curseforge" | "curse-forge" | "cf" => Some(Self::CurseForge),
+            _ => None,
+        }
+    }
+}
+
+/// Filters for a modpack search. All fields are optional; an
+/// empty query lists the provider's most downloaded modpacks.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchFilters {
+    /// Free-text query (empty = browse most popular).
+    #[serde(default)]
+    pub query: String,
+    /// Minecraft version, e.g. `1.21.1`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game_version: Option<String>,
+    /// Loader, e.g. `fabric`. Only filters versions when the
+    /// provider supports it; the summary itself is unfiltered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loader: Option<LoaderType>,
+    /// Maximum results (clamped by the provider, 1..=50).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+impl SearchFilters {
+    pub fn limit_or_default(&self) -> u32 {
+        self.limit.unwrap_or(20).clamp(1, 50)
+    }
+}
+
+/// One modpack in a search result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModpackSummary {
+    pub provider: ProviderKind,
+    /// Provider project id (Modrinth base62 id, CurseForge
+    /// numeric id as a string).
+    pub project_id: String,
+    /// URL slug, when the provider publishes one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slug: Option<String>,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_url: Option<String>,
+    /// Total downloads, when the provider reports it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub downloads: Option<u64>,
+    /// Minecraft versions the pack's versions support.
+    #[serde(default)]
+    pub game_versions: Vec<String>,
+    /// Loaders the pack's versions support.
+    #[serde(default)]
+    pub loaders: Vec<LoaderType>,
+}
+
+/// One downloadable file of a modpack version — the pack archive
+/// itself (`.mrpack` / `.zip`), not the mods inside it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModpackFile {
+    /// Relative path the file has *inside* the pack, or just the
+    /// file name for a provider archive (e.g. `mods/jei.jar` for
+    /// a manifest entry, `pack-1.0.0.mrpack` for a version file).
+    pub path: String,
+    /// Direct download URL, when the provider gives one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// Expected SHA-1 hex digest, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha1: Option<String>,
+    /// Expected size in bytes, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+}
+
+/// One version of a modpack on a provider.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModpackVersion {
+    pub provider: ProviderKind,
+    pub project_id: String,
+    /// Provider version id (Modrinth version id, CurseForge file
+    /// id as a string).
+    pub version_id: String,
+    /// Human-readable version label, e.g. `1.4.0`.
+    pub version_number: String,
+    /// Display name of this version, when the provider has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Minecraft versions this version supports.
+    #[serde(default)]
+    pub game_versions: Vec<String>,
+    /// Loaders this version supports.
+    #[serde(default)]
+    pub loaders: Vec<LoaderType>,
+    /// The pack archives for this version (usually exactly one).
+    #[serde(default)]
+    pub files: Vec<ModpackFile>,
+}
+
+/// Whether a provider is usable right now, and why not when it
+/// is not.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderStatus {
+    pub provider: ProviderKind,
+    pub configured: bool,
+    /// Human-readable reason when `configured` is false
+    /// (e.g. "needs a CurseForge API key").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// The contract every modpack provider implements (docs/07).
+///
+/// Share links (`curseforge.com/minecraft/share/{code}`) are
+/// deliberately *not* part of this contract: the observed
+/// `shared-profile` endpoint is undocumented and unconfirmed
+/// (docs/07, ADR-007), so no provider implements `resolve_share`
+/// and ZIP import stays the supported fallback.
+#[async_trait]
+pub trait ModpackProvider: Send + Sync {
+    fn kind(&self) -> ProviderKind;
+
+    /// `false` when the provider cannot be used yet (missing API
+    /// key). Calls then fail with `NotConfigured`.
+    fn is_configured(&self) -> bool;
+
+    /// Search modpacks. An empty query returns the most
+    /// downloaded packs.
+    async fn search(&self, filters: &SearchFilters) -> Result<Vec<ModpackSummary>>;
+
+    /// Details of one project (name, summary, icon, versions'
+    /// game versions / loaders).
+    async fn get_project(&self, project_id: &str) -> Result<ModpackSummary>;
+
+    /// Versions of a project, newest first. `game_version` /
+    /// `loader` narrow the list when given.
+    async fn get_versions(
+        &self,
+        project_id: &str,
+        game_version: Option<&str>,
+        loader: Option<LoaderType>,
+    ) -> Result<Vec<ModpackVersion>>;
+
+    /// Resolve one file of a CurseForge-style manifest
+    /// (project id + file id) to a downloadable file. Modrinth
+    /// manifests carry their own URLs, so the Modrinth provider
+    /// returns `Unsupported` here.
+    async fn get_file(&self, project_id: &str, file_id: &str) -> Result<ModpackFile>;
+}

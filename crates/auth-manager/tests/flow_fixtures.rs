@@ -1,0 +1,441 @@
+//! Integration tests for the full auth chain against a local
+//! fixture server — no real Microsoft / Xbox / Minecraft service
+//! is ever contacted. The fixtures mimic the shape of the real
+//! responses (including the XErr error body, the 403
+//! "not approved" answer and the 404 "no game" answer).
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use auth_manager::{AccountManager, AuthConfig, AuthError, MemoryTokenStore, TokenStore};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scenario {
+    Success,
+    XErr,
+    NotApproved,
+    NoGame,
+    Refresh,
+    RefreshNoRotation,
+    UhsMismatch,
+    RefreshDifferentAccount,
+}
+
+const TOKEN_CODE: &str = r#"{"token_type":"Bearer","expires_in":3600,"scope":"XboxLive.signin offline_access","access_token":"MS-ACCESS-1","refresh_token":"MS-REFRESH-1","user_id":"user-1"}"#;
+const TOKEN_REFRESH: &str = r#"{"token_type":"Bearer","expires_in":3600,"scope":"XboxLive.signin offline_access","access_token":"MS-ACCESS-2","refresh_token":"MS-REFRESH-2","user_id":"user-1"}"#;
+/// Refresh answer without a rotated `refresh_token` (AU-2): the
+/// old token must stay in use.
+const TOKEN_REFRESH_NO_ROTATION: &str = r#"{"token_type":"Bearer","expires_in":3600,"scope":"XboxLive.signin offline_access","access_token":"MS-ACCESS-2","user_id":"user-1"}"#;
+const XBOX_OK: &str = r#"{"Token":"XBL-TOKEN-1","DisplayClaims":{"xui":[{"uhs":"123456789"}]},"IssueInstant":"2026-12-05T00:00:00Z","NotAfter":"2026-12-05T01:00:00Z"}"#;
+/// Xbox user token for a *different* user hash than XSTS returns
+/// (AU-5b).
+const XBOX_UHS_OTHER: &str = r#"{"Token":"XBL-TOKEN-1","DisplayClaims":{"xui":[{"uhs":"987654321"}]},"IssueInstant":"2026-12-05T00:00:00Z","NotAfter":"2026-12-05T01:00:00Z"}"#;
+const XSTS_OK: &str = r#"{"Token":"XSTS-TOKEN-1","DisplayClaims":{"xui":[{"uhs":"123456789"}]},"IssueInstant":"2026-12-05T00:00:00Z","NotAfter":"2026-12-05T01:00:00Z"}"#;
+const XSTS_XERR: &str = r#"{"XErr":"2148916233","Message":"The account does not have an Xbox account. Please sign up for Xbox Live.","Redirect":"https://signup.live.com/signup"}"#;
+const MC_LOGIN_OK: &str = r#"{"username":"069a79f444e94726a5befca90e38aaf5","access_token":"MC-ACCESS-1","expires_in":86400,"token_type":"Bearer"}"#;
+const MC_LOGIN_OK_2: &str = r#"{"username":"069a79f444e94726a5befca90e38aaf5","access_token":"MC-ACCESS-2","expires_in":86400,"token_type":"Bearer"}"#;
+const PROFILE_OK: &str = r#"{"id":"069a79f444e94726a5befca90e38aaf5","name":"TestPlayer","skins":[{"id":"skin-1","state":"ACTIVE","url":"https://example.invalid/skin.png","variant":"CLASSIC"}],"capes":[]}"#;
+/// A different Minecraft account, returned by the profile
+/// endpoint only on the refresh chain (AU-6a).
+const PROFILE_OTHER: &str =
+    r#"{"id":"12345678123456781234567812345678","name":"OtherPlayer","skins":[],"capes":[]}"#;
+
+fn respond_for(
+    scenario: Scenario,
+    path: &str,
+    body: &str,
+    profile_hits: &AtomicUsize,
+) -> (u16, &'static str) {
+    match path {
+        "/token" => {
+            if body.contains("grant_type=refresh_token") {
+                match scenario {
+                    Scenario::RefreshNoRotation => (200, TOKEN_REFRESH_NO_ROTATION),
+                    _ => (200, TOKEN_REFRESH),
+                }
+            } else {
+                (200, TOKEN_CODE)
+            }
+        }
+        "/xbox" => {
+            if scenario == Scenario::UhsMismatch {
+                (200, XBOX_UHS_OTHER)
+            } else {
+                (200, XBOX_OK)
+            }
+        }
+        "/xsts" => {
+            if scenario == Scenario::XErr {
+                (401, XSTS_XERR)
+            } else {
+                (200, XSTS_OK)
+            }
+        }
+        "/mc-login" => match scenario {
+            Scenario::NotApproved => (403, r#"{"error":"Forbidden"}"#),
+            Scenario::Refresh | Scenario::RefreshNoRotation | Scenario::RefreshDifferentAccount => {
+                (200, MC_LOGIN_OK_2)
+            }
+            _ => (200, MC_LOGIN_OK),
+        },
+        "/mc-profile" => {
+            if scenario == Scenario::NoGame {
+                (
+                    404,
+                    r#"{"error":"NOT_FOUND","errorMessage":"The server has not found anything matching the request URI"}"#,
+                )
+            } else if scenario == Scenario::RefreshDifferentAccount
+                && profile_hits.fetch_add(1, Ordering::SeqCst) > 0
+            {
+                // The refresh chain (second profile call) comes
+                // back as a different Minecraft account.
+                (200, PROFILE_OTHER)
+            } else {
+                (200, PROFILE_OK)
+            }
+        }
+        _ => (404, r#"{"error":"not found"}"#),
+    }
+}
+
+/// A minimal HTTP/1.1 fixture server on a loopback port.
+async fn spawn_server(scenario: Scenario) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    // Counts profile calls so a scenario can answer differently
+    // on the refresh chain (second call) than on the login chain.
+    let profile_hits = Arc::new(AtomicUsize::new(0));
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let profile_hits = Arc::clone(&profile_hits);
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                // Read headers, then the body per Content-Length.
+                loop {
+                    let Ok(n) = socket.read(&mut chunk).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let text = String::from_utf8_lossy(&buf).to_string();
+                let mut lines = text.lines();
+                let request_line = lines.next().unwrap_or("");
+                let path = request_line
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("/")
+                    .to_string();
+                let content_length = text
+                    .lines()
+                    .find_map(|line| {
+                        let (key, value) = line.split_once(':')?;
+                        if key.trim().eq_ignore_ascii_case("content-length") {
+                            value.trim().parse::<usize>().ok()
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or(0);
+                let header_end = text.find("\r\n\r\n").map(|i| i + 4).unwrap_or(text.len());
+                let mut body = text[header_end..].to_string();
+                while body.len() < content_length {
+                    let Ok(n) = socket.read(&mut chunk).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    body.push_str(&String::from_utf8_lossy(&chunk[..n]));
+                }
+                let (status, payload) = respond_for(scenario, &path, &body, &profile_hits);
+                let reason = if status == 200 {
+                    "OK"
+                } else if status == 401 {
+                    "Unauthorized"
+                } else if status == 403 {
+                    "Forbidden"
+                } else {
+                    "Not Found"
+                };
+                let response = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                    payload.len()
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            });
+        }
+    });
+    format!("http://127.0.0.1:{}", addr.port())
+}
+
+fn manager_for(base: &str) -> (AccountManager, Arc<MemoryTokenStore>) {
+    // Tests never open a real browser.
+    unsafe { std::env::set_var("AETHER_NO_BROWSER", "1") };
+    let dir = std::env::temp_dir().join(format!("aether-auth-test-{}", uuid::Uuid::new_v4()));
+    let store = Arc::new(MemoryTokenStore::new());
+    let manager = AccountManager::with_config(
+        &dir,
+        Arc::clone(&store) as Arc<dyn TokenStore>,
+        AuthConfig::for_test_base(base),
+    );
+    (manager, store)
+}
+
+async fn start_login(manager: &AccountManager) -> String {
+    let start = manager.begin_login().await.unwrap();
+    // The URL must use the fixed client id and redirect even in
+    // tests (only the endpoints are swapped for fixtures).
+    assert!(start.auth_url.contains("client_id=test-client-id"));
+    format!(
+        "https://login.microsoftonline.com/common/oauth2/nativeclient?code=CODE-123&state={}",
+        start.state
+    )
+}
+
+#[tokio::test]
+async fn full_login_flow_stores_account_and_tokens() {
+    let base = spawn_server(Scenario::Success).await;
+    let (manager, store) = manager_for(&base);
+    let pasted = start_login(&manager).await;
+    let account = manager.complete_login(&pasted).await.unwrap();
+    assert_eq!(account.minecraft_name, "TestPlayer");
+    assert_eq!(
+        account.minecraft_uuid.to_string(),
+        "069a79f4-44e9-4726-a5be-fca90e38aaf5"
+    );
+    assert_eq!(
+        account.skin_url.as_deref(),
+        Some("https://example.invalid/skin.png")
+    );
+
+    // The refresh token is in the (test) token store...
+    let stored = store.get_refresh_token(&account.id).unwrap();
+    assert_eq!(stored.as_deref(), Some("MS-REFRESH-1"));
+    // ...and nowhere in the accounts file.
+    let file = std::fs::read_to_string(manager.accounts_file_path()).unwrap();
+    assert!(file.contains("TestPlayer"));
+    assert!(
+        !file.contains("MS-REFRESH"),
+        "refresh token leaked into the accounts file"
+    );
+    assert!(
+        !file.contains("MC-ACCESS"),
+        "access token leaked into the accounts file"
+    );
+    assert!(
+        !file.contains("MS-ACCESS"),
+        "Microsoft token leaked into the accounts file"
+    );
+
+    // The default account is set, and its launch session uses the
+    // real Minecraft token with user type `msa`.
+    let default = manager.default_account().await.unwrap();
+    assert_eq!(default.id, account.id);
+    let session = manager.default_session().await.unwrap().unwrap();
+    assert_eq!(session.player_name, "TestPlayer");
+    assert_eq!(session.access_token, "MC-ACCESS-1");
+    assert_eq!(session.user_type, "msa");
+
+    // Listing and removing work; removing drops the token too.
+    assert_eq!(manager.list_accounts().await.len(), 1);
+    manager.remove_account(account.id).await.unwrap();
+    assert!(manager.list_accounts().await.is_empty());
+    assert_eq!(store.get_refresh_token(&account.id).unwrap(), None);
+    assert!(manager.default_account().await.is_none());
+}
+
+#[tokio::test]
+async fn xsts_xerr_is_explained() {
+    let base = spawn_server(Scenario::XErr).await;
+    let (manager, _store) = manager_for(&base);
+    let pasted = start_login(&manager).await;
+    let err = manager.complete_login(&pasted).await.unwrap_err();
+    assert!(
+        err.to_string().contains("no Xbox Live account"),
+        "unexpected error: {err}"
+    );
+    assert!(manager.list_accounts().await.is_empty());
+}
+
+#[tokio::test]
+async fn minecraft_403_is_not_approved_not_a_bug() {
+    let base = spawn_server(Scenario::NotApproved).await;
+    let (manager, _store) = manager_for(&base);
+    let pasted = start_login(&manager).await;
+    let err = manager.complete_login(&pasted).await.unwrap_err();
+    assert!(
+        matches!(err, AuthError::MinecraftNotApproved),
+        "unexpected error: {err}"
+    );
+    assert!(err.to_string().contains("minecraft_not_approved"));
+    assert!(manager.list_accounts().await.is_empty());
+}
+
+#[tokio::test]
+async fn profile_404_means_no_game() {
+    let base = spawn_server(Scenario::NoGame).await;
+    let (manager, _store) = manager_for(&base);
+    let pasted = start_login(&manager).await;
+    let err = manager.complete_login(&pasted).await.unwrap_err();
+    assert!(
+        matches!(err, AuthError::NoMinecraftGame),
+        "unexpected error: {err}"
+    );
+}
+
+#[tokio::test]
+async fn refresh_rotates_tokens_and_updates_session() {
+    let base = spawn_server(Scenario::Refresh).await;
+    let (manager, store) = manager_for(&base);
+    let pasted = start_login(&manager).await;
+    let account = manager.complete_login(&pasted).await.unwrap();
+    // The code exchange stored MS-REFRESH-1; the fixture's
+    // refresh grant returns MS-REFRESH-2.
+    assert_eq!(
+        store.get_refresh_token(&account.id).unwrap().as_deref(),
+        Some("MS-REFRESH-1")
+    );
+    let refreshed = manager.refresh_account(account.id).await.unwrap();
+    assert_eq!(refreshed.minecraft_name, "TestPlayer");
+    assert_eq!(
+        store.get_refresh_token(&account.id).unwrap().as_deref(),
+        Some("MS-REFRESH-2")
+    );
+    let session = manager.session_for_account(account.id).await.unwrap();
+    assert_eq!(session.access_token, "MC-ACCESS-2");
+}
+
+#[tokio::test]
+async fn refresh_without_rotated_token_keeps_old_token() {
+    let base = spawn_server(Scenario::RefreshNoRotation).await;
+    let (manager, store) = manager_for(&base);
+    let pasted = start_login(&manager).await;
+    let account = manager.complete_login(&pasted).await.unwrap();
+    assert_eq!(
+        store.get_refresh_token(&account.id).unwrap().as_deref(),
+        Some("MS-REFRESH-1")
+    );
+    // The refresh answer carries no `refresh_token`: the refresh
+    // must still succeed and keep the old token (AU-2).
+    let refreshed = manager.refresh_account(account.id).await.unwrap();
+    assert_eq!(refreshed.minecraft_name, "TestPlayer");
+    assert_eq!(
+        store.get_refresh_token(&account.id).unwrap().as_deref(),
+        Some("MS-REFRESH-1"),
+        "refresh without a rotated token must keep the old one"
+    );
+    let session = manager.session_for_account(account.id).await.unwrap();
+    assert_eq!(session.access_token, "MC-ACCESS-2");
+}
+
+#[tokio::test]
+async fn xsts_uhs_mismatch_is_rejected() {
+    let base = spawn_server(Scenario::UhsMismatch).await;
+    let (manager, _store) = manager_for(&base);
+    let pasted = start_login(&manager).await;
+    let err = manager.complete_login(&pasted).await.unwrap_err();
+    assert!(
+        err.to_string().contains("different user hashes"),
+        "unexpected error: {err}"
+    );
+    assert!(manager.list_accounts().await.is_empty());
+}
+
+#[tokio::test]
+async fn refresh_to_a_different_account_is_rejected() {
+    let base = spawn_server(Scenario::RefreshDifferentAccount).await;
+    let (manager, store) = manager_for(&base);
+    let pasted = start_login(&manager).await;
+    let account = manager.complete_login(&pasted).await.unwrap();
+    assert_eq!(account.minecraft_name, "TestPlayer");
+    // The refresh chain comes back as a different Minecraft
+    // account: the record must not be rebound (AU-6a), and the
+    // rotated token for that other account must not be stored
+    // under this account id.
+    let err = manager.refresh_account(account.id).await.unwrap_err();
+    assert!(
+        matches!(err, AuthError::AccountMismatch(_)),
+        "unexpected error: {err}"
+    );
+    let kept = manager
+        .list_accounts()
+        .await
+        .into_iter()
+        .find(|a| a.id == account.id)
+        .unwrap();
+    assert_eq!(kept.minecraft_name, "TestPlayer");
+    assert_eq!(
+        kept.minecraft_uuid.to_string(),
+        "069a79f4-44e9-4726-a5be-fca90e38aaf5"
+    );
+    assert_eq!(
+        store.get_refresh_token(&account.id).unwrap().as_deref(),
+        Some("MS-REFRESH-1")
+    );
+}
+
+#[tokio::test]
+async fn complete_without_begin_fails() {
+    let base = spawn_server(Scenario::Success).await;
+    let (manager, _store) = manager_for(&base);
+    let err = manager
+        .complete_login(
+            "https://login.microsoftonline.com/common/oauth2/nativeclient?code=X&state=any-state",
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AuthError::NoPendingLogin));
+}
+
+#[tokio::test]
+async fn bare_code_is_rejected() {
+    let base = spawn_server(Scenario::Success).await;
+    let (manager, _store) = manager_for(&base);
+    let _start = manager.begin_login().await.unwrap();
+    let err = manager.complete_login("CODE-123").await.unwrap_err();
+    assert!(
+        err.to_string().contains("full redirect URL"),
+        "unexpected error: {err}"
+    );
+}
+
+#[tokio::test]
+async fn url_without_state_is_rejected() {
+    let base = spawn_server(Scenario::Success).await;
+    let (manager, _store) = manager_for(&base);
+    let _start = manager.begin_login().await.unwrap();
+    let err = manager
+        .complete_login("https://login.microsoftonline.com/common/oauth2/nativeclient?code=X")
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("no state parameter"),
+        "unexpected error: {err}"
+    );
+}
+
+#[tokio::test]
+async fn wrong_state_is_rejected() {
+    let base = spawn_server(Scenario::Success).await;
+    let (manager, _store) = manager_for(&base);
+    let _start = manager.begin_login().await.unwrap();
+    let err = manager
+        .complete_login(
+            "https://login.microsoftonline.com/common/oauth2/nativeclient?code=X&state=someone-elses-state",
+        )
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("different login attempt"));
+}

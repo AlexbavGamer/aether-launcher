@@ -1,0 +1,40 @@
+:root {
+  --bg: #0d0d14;
+  --bg-soft: #101014;
+  --sidebar: #14141c;
+  --surface: #1b1b23;
+  --surface-hover: #242430;
+  --surface-raised: #23232e;
+  --primary: #8b5cf6;
+  --primary-strong: #7c3aed;
+  --primary-hover: #a78bfa;
+  --primary-soft: rgba(139, 92, 246, 0.18);
+  --text-primary: #f4f4f5;
+  --text-secondary: #a1a1aa;
+  --text-muted: #71717a;
+  --border: #2b2b36;
+  --success: #22c55e;
+  --warning: #f59e0b;
+  --error: #ef4444;
+  --radius: 12px;
+  --radius-lg: 16px;
+  --sidebar-width: 232px;
+  --details-width: 340px;
+  --header-height: 64px;
+  --content-padding: 28px;
+}
+
+/* Light theme, toggled from the sidebar (Tema). Dark is the default. */
+[data-theme="light"] {
+  --bg: #f4f4f7;
+  --bg-soft: #ffffff;
+  --sidebar: #ececf1;
+  --surface: #ffffff;
+  --surface-hover: #e9e9f0;
+  --surface-raised: #ffffff;
+  --primary-soft: rgba(124, 58, 237, 0.12);
+  --text-primary: #18181b;
+  --text-secondary: #52525b;
+  --text-muted: #a1a1aa;
+  --border: #d4d4d8;
+}

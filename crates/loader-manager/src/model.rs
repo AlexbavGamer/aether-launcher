@@ -1,0 +1,114 @@
+//! Shared loader types: version listings and normalized profiles.
+
+use launcher_core::LoaderType;
+use metadata_parser::{Arguments, Library, VersionJson};
+use serde::{Deserialize, Serialize};
+
+/// One loader version available for a Minecraft version.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoaderVersion {
+    /// Loader version as published, e.g. `0.16.9` (Fabric),
+    /// `47.2.0` (Forge) or `21.1.133` (NeoForge).
+    pub version: String,
+    /// `true` when the upstream marks the version stable.
+    pub stable: bool,
+    /// `true` for the upstream's recommended build, when the
+    /// upstream publishes one (Forge promotions).
+    pub recommended: bool,
+    /// Minimum Java major the loader itself requires, when the
+    /// upstream publishes it (Fabric's `launcherMeta`). The
+    /// Minecraft version's own requirement usually dominates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_java_version: Option<u32>,
+}
+
+/// The profile id a loader installs for a Minecraft version — the
+/// directory name under `.minecraft/versions/` and the `id` of the
+/// profile JSON. This is the id the loader's own metadata uses:
+/// Fabric/Quilt put the loader first
+/// (`fabric-loader-0.16.9-1.21.1`), Forge puts the game version
+/// first (`1.20.1-forge-47.2.0`) and NeoForge uses only the loader
+/// version (`neoforge-21.1.133`).
+pub fn profile_id(kind: LoaderType, mc_version: &str, loader_version: &str) -> String {
+    match kind {
+        LoaderType::Fabric => format!("fabric-loader-{loader_version}-{mc_version}"),
+        LoaderType::Quilt => format!("quilt-loader-{loader_version}-{mc_version}"),
+        LoaderType::Forge => format!("{mc_version}-forge-{loader_version}"),
+        LoaderType::NeoForge => format!("neoforge-{loader_version}"),
+    }
+}
+
+/// A loader profile, normalized from the loader's own format into
+/// the shapes the rest of Aether already understands.
+///
+/// The raw formats differ per loader (Fabric's meta profile carries
+/// `sha1`/`size` next to each library, Quilt's only `name` + maven
+/// base URL, the Prism Meta publishes a full version JSON for
+/// Forge/NeoForge), so parsing lives in the per-loader adapters and
+/// produces this single normalized form. Every library ends up
+/// with a `downloads.artifact` (path + URL + SHA-1/size when the
+/// upstream provides them; empty SHA-1 / size 0 means "unknown —
+/// verify with the maven `.sha1` sidecar or accept unverified").
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoaderProfile {
+    /// Profile id, e.g. `fabric-loader-0.16.9-1.21.1`.
+    pub id: String,
+    /// Minecraft version this profile extends, e.g. `1.21.1`.
+    pub inherits_from: String,
+    /// Main class that replaces the Vanilla one at launch.
+    pub main_class: String,
+    /// Libraries the loader adds (appended after the Vanilla
+    /// libraries at launch, in this order).
+    pub libraries: Vec<Library>,
+    /// Extra JVM / game arguments (appended after the Vanilla
+    /// arguments at launch).
+    pub arguments: Arguments,
+}
+
+impl LoaderProfile {
+    /// The profile as a version-JSON-shaped document, for
+    /// persistence under `.minecraft/versions/<id>/<id>.json` and
+    /// for reuse by `library-resolver` (natives) and
+    /// `merge_into_version`. It is *not* a full Vanilla version
+    /// JSON: it has no client download, no asset index and no
+    /// `javaVersion` — those come from the inherited Vanilla
+    /// version.
+    pub fn to_version_json(&self) -> VersionJson {
+        VersionJson {
+            id: self.id.clone(),
+            version_type: "release".to_string(),
+            time: None,
+            release_time: None,
+            main_class: self.main_class.clone(),
+            inherits_from: Some(self.inherits_from.clone()),
+            assets: None,
+            asset_index: None,
+            downloads: None,
+            libraries: self.libraries.clone(),
+            java_version: None,
+            arguments: Some(self.arguments.clone()),
+            minecraft_arguments: None,
+            minimum_launcher_version: None,
+        }
+    }
+}
+
+/// Merge a loader profile into a Vanilla version JSON for launch:
+/// the loader's main class wins, its libraries are appended after
+/// the Vanilla libraries (in profile order) and its arguments are
+/// appended after the Vanilla arguments. Everything else (client
+/// JAR, asset index, Java requirement, `id`) stays Vanilla — in
+/// particular the merged `id` is the Vanilla version id, so the
+/// launch paths built from it keep working.
+pub fn merge_into_version(base: &VersionJson, profile: &LoaderProfile) -> VersionJson {
+    let mut merged = base.clone();
+    merged.main_class = profile.main_class.clone();
+    merged.libraries.extend(profile.libraries.iter().cloned());
+    let mut arguments = merged.arguments.clone().unwrap_or_default();
+    arguments.jvm.extend(profile.arguments.jvm.iter().cloned());
+    arguments
+        .game
+        .extend(profile.arguments.game.iter().cloned());
+    merged.arguments = Some(arguments);
+    merged
+}

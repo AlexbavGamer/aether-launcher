@@ -1,0 +1,1058 @@
+//! Tauri commands — the thin IPC layer (docs/08).
+//!
+//! Phase 1 commands manage instances and jobs; Phase 2 adds
+//! `get_game_versions` (Mojang manifest) and `install_vanilla`
+//! (transactional Vanilla install); Phase 3 adds Java and launch;
+//! Phase 4 adds Microsoft accounts (`begin_account_login`,
+//! `complete_account_login`, `list_accounts`,
+//! `get_default_account`, `set_default_account`,
+//! `remove_account`, `refresh_account`); Phase 5 adds loaders
+//! (`get_loader_versions`, `install_loader`,
+//! `verify_loader_install`, `remove_loader`); Phase 6 adds
+//! modpacks; Phase 7 adds content management (`list_mods`,
+//! `set_mod_enabled`, `remove_mod`, `add_mod`,
+//! `list_resource_packs`, `list_shaders`, `list_worlds`, …),
+//! instance duplication and backup/restore
+//! (`duplicate_instance`, `backup_instance`,
+//! `restore_instance`) and diagnostics (`export_diagnostics`).
+//!
+//! Paths (S-10): commands that take a file path (`export_*`,
+//! `backup_*`, `restore_*`, `add_*`, `set_instance_java`) accept
+//! arbitrary paths on purpose. This is a desktop app running as
+//! the user on their own machine: the paths come from the user's
+//! own file dialogs or their own settings, and there is no
+//! sandbox boundary to defend — the same user could run any
+//! binary directly. Values that end up executed (the Java
+//! executable, launch arguments from a restored `instance.json`)
+//! are validated separately (S-2).
+//! Each one validates its input, delegates to
+//! `InstanceManager` / `JobManager` / `AccountManager`, and
+//! returns a versioned DTO. Errors are returned as a structured
+//! `{code, message}` object (T-4): the frontend's
+//! `invokeErrorMessage` reads `message`, and `code` lets it
+//! branch on the failure kind without parsing text. The DTO
+//! shapes themselves are unchanged (`api_version` stays 1);
+//! only the rejection payload changed, from a bare string to
+//! the object.
+
+pub mod dto;
+
+use dto::{
+    AccountDto, AppConfigDto, CreateInstanceRequest, GameLogDto, GameVersionDto, InstanceDto,
+    JavaInstallationDto, JavaRuntimeDto, JobDto, LaunchStatusDto, LoaderVersionDto, LoginStartDto,
+    RenameInstanceRequest, UpdateAppConfigRequest,
+};
+use instance_manager::{CreateInstanceInput, RenameInstanceInput};
+use launcher_config::AppConfig;
+use launcher_core::{Job, LauncherError, LoaderType};
+use serde::Serialize;
+use tauri::State;
+use tracing::error;
+use uuid::Uuid;
+
+use crate::state::AppState;
+
+/// Structured command error (T-4): Tauri serializes this as
+/// the `invoke()` rejection, so the frontend receives
+/// `{code, message}` instead of a bare string.
+#[derive(Debug, Clone, Serialize)]
+pub struct CommandError {
+    pub code: String,
+    pub message: String,
+}
+
+impl CommandError {
+    fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            message: message.into(),
+        }
+    }
+
+    fn validation(message: impl Into<String>) -> Self {
+        Self::new("validation", message)
+    }
+}
+
+impl From<LauncherError> for CommandError {
+    fn from(err: LauncherError) -> Self {
+        error!(code = err.code(), "command failed: {err}");
+        Self::new(err.code(), err.to_string())
+    }
+}
+
+type CmdResult<T> = std::result::Result<T, CommandError>;
+
+fn map_err(err: LauncherError) -> CommandError {
+    CommandError::from(err)
+}
+
+fn parse_id(raw: &str) -> CmdResult<Uuid> {
+    Uuid::parse_str(raw).map_err(|_| CommandError::validation(format!("invalid id: {raw}")))
+}
+
+#[tauri::command]
+pub async fn get_instances(state: State<'_, AppState>) -> CmdResult<Vec<InstanceDto>> {
+    let instances = state.instances.list_instances().map_err(map_err)?;
+    Ok(instances.iter().map(InstanceDto::from_instance).collect())
+}
+
+#[tauri::command]
+pub async fn create_instance(
+    state: State<'_, AppState>,
+    input: CreateInstanceRequest,
+) -> CmdResult<InstanceDto> {
+    let input = CreateInstanceInput::try_from(input).map_err(map_err)?;
+    let instance = state
+        .instances
+        .create_instance(input)
+        .await
+        .map_err(map_err)?;
+    Ok(InstanceDto::from_instance(&instance))
+}
+
+#[tauri::command]
+pub async fn rename_instance(
+    state: State<'_, AppState>,
+    input: RenameInstanceRequest,
+) -> CmdResult<InstanceDto> {
+    let id = parse_id(&input.id)?;
+    let instance = state
+        .instances
+        .rename_instance(RenameInstanceInput {
+            id,
+            new_name: input.new_name,
+        })
+        .await
+        .map_err(map_err)?;
+    Ok(InstanceDto::from_instance(&instance))
+}
+
+#[tauri::command]
+pub async fn delete_instance(state: State<'_, AppState>, id: String) -> CmdResult<()> {
+    let id = parse_id(&id)?;
+    state.instances.delete_instance(id).await.map_err(map_err)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn get_download_jobs(state: State<'_, AppState>) -> CmdResult<Vec<JobDto>> {
+    let jobs: Vec<Job> = state.jobs.list().await;
+    Ok(jobs.iter().map(JobDto::from_job).collect())
+}
+
+// ----------------------------------------------------------------
+// Configuração global (P-13, `launcher-config`).
+//
+// `get_config` reads the config loaded at startup;
+// `update_config` applies a partial update, validates it with
+// `AppConfig::validate`, persists it to `config.json`, and writes
+// the new values back into the in-memory `AppState.config`, so
+// `get_config` reflects them without a restart.
+// NOTE: the managers built from the config at startup (auth client
+// id, CurseForge key, data roots) are NOT rebuilt by this command
+// — values that only startup consumes take effect after a restart.
+// The Settings page says so next to the form.
+// ----------------------------------------------------------------
+
+/// The current global configuration.
+#[tauri::command]
+pub async fn get_config(state: State<'_, AppState>) -> CmdResult<AppConfigDto> {
+    let config = state
+        .config
+        .read()
+        .map_err(|_| CommandError::new("internal", "configuration lock is poisoned"))?;
+    Ok(AppConfigDto::from_config(&config))
+}
+
+/// Apply a partial config update (only the fields present in
+/// `input` change), validate, persist to `config.json`, and refresh
+/// the in-memory copy so later `get_config` calls see the new
+/// values without a restart. Returns the resulting configuration.
+#[tauri::command]
+pub async fn update_config(
+    state: State<'_, AppState>,
+    input: UpdateAppConfigRequest,
+) -> CmdResult<AppConfigDto> {
+    let current = state
+        .config
+        .read()
+        .map_err(|_| CommandError::new("internal", "configuration lock is poisoned"))?;
+    let mut config = current.clone();
+    drop(current);
+    input.apply_to(&mut config);
+    config.validate().map_err(map_err)?;
+    let path = AppConfig::default_path(&config.effective_data_root());
+    config.save_to(&path).map_err(map_err)?;
+    let mut guard = state
+        .config
+        .write()
+        .map_err(|_| CommandError::new("internal", "configuration lock is poisoned"))?;
+    *guard = config.clone();
+    Ok(AppConfigDto::from_config(&config))
+}
+
+/// Game versions from the Mojang manifest (releases + snapshots,
+/// newest first). Fails honestly when the network is down and no
+/// cached manifest exists — the frontend shows the error state.
+#[tauri::command]
+pub async fn get_game_versions(state: State<'_, AppState>) -> CmdResult<Vec<GameVersionDto>> {
+    let versions = state.instances.get_game_versions().await.map_err(map_err)?;
+    Ok(versions.iter().map(GameVersionDto::from_summary).collect())
+}
+
+/// Start a Vanilla install for an instance. Returns the
+/// `InstallGame` job immediately; progress arrives through the job
+/// events and the install only marks the instance installed once
+/// every file is downloaded, validated and promoted.
+#[tauri::command]
+pub async fn install_vanilla(state: State<'_, AppState>, id: String) -> CmdResult<JobDto> {
+    let id = parse_id(&id)?;
+    let job = state.instances.install_vanilla(id).await.map_err(map_err)?;
+    Ok(JobDto::from_job(&job))
+}
+
+#[tauri::command]
+pub async fn cancel_job(state: State<'_, AppState>, id: String) -> CmdResult<JobDto> {
+    let id = parse_id(&id)?;
+    let job = state.jobs.cancel(id).await.map_err(map_err)?;
+    Ok(JobDto::from_job(&job))
+}
+
+// ----------------------------------------------------------------
+// Fase 5 — Loaders (loader-manager).
+//
+// All four loaders install from the launcher: Fabric/Quilt from
+// their official meta APIs, Forge/NeoForge from ready-made
+// version data on the Prism Meta service
+// (meta.prismlauncher.org) with libraries downloaded from the
+// official Maven and hash-validated — no official installer JAR
+// is ever downloaded or executed on the user's machine.
+// `verify_loader_install` re-checks the profile and libraries
+// of an already installed loader.
+// ----------------------------------------------------------------
+
+/// Loader versions available for a Minecraft version, newest
+/// first, from the loader's official API/manifest. Fails honestly
+/// when the network is down and no cached list exists; an empty
+/// list means the loader does not support that game version.
+#[tauri::command]
+pub async fn get_loader_versions(
+    state: State<'_, AppState>,
+    loader_type: String,
+    game_version: String,
+) -> CmdResult<Vec<LoaderVersionDto>> {
+    let kind = LoaderType::parse(&loader_type)
+        .ok_or_else(|| CommandError::validation(format!("unknown loader type: {loader_type}")))?;
+    let versions = state
+        .instances
+        .get_loader_versions(kind, &game_version)
+        .await
+        .map_err(map_err)?;
+    Ok(versions
+        .iter()
+        .map(LoaderVersionDto::from_version)
+        .collect())
+}
+
+/// Start a loader install for an instance (the Vanilla game must
+/// already be installed). Returns the `InstallLoader` job
+/// immediately; progress arrives through the job events and the
+/// loader is only marked installed once its profile and
+/// libraries are downloaded, validated and promoted.
+#[tauri::command]
+pub async fn install_loader(
+    state: State<'_, AppState>,
+    id: String,
+    loader_type: String,
+    loader_version: String,
+) -> CmdResult<JobDto> {
+    let id = parse_id(&id)?;
+    let kind = LoaderType::parse(&loader_type)
+        .ok_or_else(|| CommandError::validation(format!("unknown loader type: {loader_type}")))?;
+    let job = state
+        .instances
+        .install_loader(id, kind, loader_version)
+        .await
+        .map_err(map_err)?;
+    Ok(JobDto::from_job(&job))
+}
+
+/// Verify a loader already installed for an instance. Checks
+/// the profile and its libraries and marks the loader installed
+/// when everything is present.
+#[tauri::command]
+pub async fn verify_loader_install(
+    state: State<'_, AppState>,
+    id: String,
+) -> CmdResult<InstanceDto> {
+    let id = parse_id(&id)?;
+    let instance = state
+        .instances
+        .verify_loader_install(id)
+        .await
+        .map_err(map_err)?;
+    Ok(InstanceDto::from_instance(&instance))
+}
+
+/// Remove a loader from an instance. The Vanilla game is
+/// untouched; the instance can install another loader afterwards.
+#[tauri::command]
+pub async fn remove_loader(state: State<'_, AppState>, id: String) -> CmdResult<InstanceDto> {
+    let id = parse_id(&id)?;
+    let instance = state.instances.remove_loader(id).await.map_err(map_err)?;
+    Ok(InstanceDto::from_instance(&instance))
+}
+
+/// Java installations detected on this machine (PATH, JAVA_HOME,
+/// common directories), probed and sorted newest first. An empty
+/// list is honest: no Java installed yet.
+#[tauri::command]
+pub async fn get_java_installations() -> CmdResult<Vec<JavaInstallationDto>> {
+    // Probing runs subprocesses; keep it off the async runtime.
+    let installations = tokio::task::spawn_blocking(java_manager::detect_java_installations)
+        .await
+        .map_err(|e| CommandError::new("operation", format!("Java detection failed: {e}")))?;
+    Ok(installations
+        .iter()
+        .map(JavaInstallationDto::from_installation)
+        .collect())
+}
+
+/// Set (or clear, with `null`) the Java executable for an
+/// instance. A given path is probed before it is stored.
+#[tauri::command]
+pub async fn set_instance_java(
+    state: State<'_, AppState>,
+    id: String,
+    java_executable: Option<String>,
+) -> CmdResult<InstanceDto> {
+    let id = parse_id(&id)?;
+    let instance = state
+        .instances
+        .set_instance_java(id, java_executable)
+        .await
+        .map_err(map_err)?;
+    Ok(InstanceDto::from_instance(&instance))
+}
+
+/// Mojang Java runtimes Aether downloaded itself into
+/// `<data-root>/java/` (D-8). An empty list is honest: no
+/// runtime downloaded yet.
+#[tauri::command]
+pub async fn list_java_runtimes(state: State<'_, AppState>) -> CmdResult<Vec<JavaRuntimeDto>> {
+    Ok(state
+        .instances
+        .list_java_runtimes()
+        .iter()
+        .map(JavaRuntimeDto::from_runtime)
+        .collect())
+}
+
+/// Download the newest release of a Mojang Java runtime
+/// component (e.g. `"java-runtime-gamma"` for Java 17,
+/// `"java-runtime-delta"` for Java 21, `"jre-legacy"` for
+/// Java 8) for this platform. Returns the installed runtime
+/// without re-downloading when it is already valid. This is a
+/// plain `invoke` (not a job): the download runs while the
+/// caller shows its loading state, and failures surface as a
+/// structured command error.
+#[tauri::command]
+pub async fn install_java_runtime(
+    state: State<'_, AppState>,
+    component: String,
+) -> CmdResult<JavaRuntimeDto> {
+    let runtime = state
+        .instances
+        .install_java_runtime(&component)
+        .await
+        .map_err(map_err)?;
+    Ok(JavaRuntimeDto::from_runtime(&runtime))
+}
+
+/// Download the runtime the installed version of an instance
+/// asks for (`javaVersion.component` in its version JSON;
+/// Java 8's `jre-legacy` when the version has none). The
+/// instance itself is untouched: picking this runtime for the
+/// instance is still `set_instance_java`'s job.
+#[tauri::command]
+pub async fn install_java_runtime_for_instance(
+    state: State<'_, AppState>,
+    id: String,
+) -> CmdResult<JavaRuntimeDto> {
+    let id = parse_id(&id)?;
+    let runtime = state
+        .instances
+        .install_java_runtime_for_instance(id)
+        .await
+        .map_err(map_err)?;
+    Ok(JavaRuntimeDto::from_runtime(&runtime))
+}
+/// Start the game for an installed Vanilla instance. Returns the
+/// `Launch` job immediately; game output arrives through the
+/// `game-log` / `game-exited` events. The session is offline until
+/// Phase 4 (no Microsoft account yet).
+#[tauri::command]
+pub async fn launch_instance(state: State<'_, AppState>, id: String) -> CmdResult<JobDto> {
+    let id = parse_id(&id)?;
+    let job = state.instances.launch_instance(id).await.map_err(map_err)?;
+    Ok(JobDto::from_job(&job))
+}
+
+/// Stop the running game for an instance (SIGTERM, then SIGKILL
+/// after a grace period).
+#[tauri::command]
+pub async fn stop_instance(state: State<'_, AppState>, id: String) -> CmdResult<()> {
+    let id = parse_id(&id)?;
+    state.instances.stop_instance(id).await.map_err(map_err)?;
+    Ok(())
+}
+
+/// Launch state of an instance: running, last exit code, and the
+/// Java major the installed version requires.
+#[tauri::command]
+pub async fn get_launch_status(
+    state: State<'_, AppState>,
+    id: String,
+) -> CmdResult<LaunchStatusDto> {
+    let id = parse_id(&id)?;
+    let status = state.instances.launch_status(id).await.map_err(map_err)?;
+    Ok(LaunchStatusDto::from_status(id, &status))
+}
+
+/// Buffered game log lines for an instance (oldest first), from
+/// the current session. Live lines arrive through `game-log`.
+#[tauri::command]
+pub async fn get_game_logs(state: State<'_, AppState>, id: String) -> CmdResult<Vec<GameLogDto>> {
+    let id = parse_id(&id)?;
+    // Validates the instance exists before returning its logs.
+    state.instances.get_instance(id).map_err(map_err)?;
+    let logs = state.instances.game_logs(id).await;
+    Ok(logs.iter().map(GameLogDto::from_line).collect())
+}
+
+// ----------------------------------------------------------------
+// Fase 4 — Contas Microsoft (auth-manager).
+//
+// The redirect URI is the fixed native-client value, so the login
+// is two steps: `begin_account_login` opens the authorization URL
+// in the system browser (and returns it), then
+// `complete_account_login` receives the full redirect URL the
+// user pastes back — including the `state` parameter, which is
+// verified against the login that was started (AU-3: a bare
+// authorization code is no longer accepted). No token ever
+// crosses IPC: the frontend only sees public profile data
+// (`AccountDto`).
+// ----------------------------------------------------------------
+
+fn map_auth_err(err: auth_manager::AuthError) -> CommandError {
+    error!("account command failed: {err}");
+    CommandError::new("auth", err.to_string())
+}
+
+/// Start a Microsoft login: open the authorization URL in the
+/// system browser and return it (so the user can also open it
+/// manually). The login finishes with `complete_account_login`.
+#[tauri::command]
+pub async fn begin_account_login(state: State<'_, AppState>) -> CmdResult<LoginStartDto> {
+    let start = state.accounts.begin_login().await.map_err(map_auth_err)?;
+    Ok(LoginStartDto::from_start(&start))
+}
+
+/// Finish a Microsoft login with the full redirect URL pasted
+/// by the user after signing in in the browser. The URL must
+/// carry the `state` parameter of the login started by
+/// `begin_account_login` (AU-3: a bare authorization code is
+/// rejected — the `state` check binds the code to the login
+/// attempt that produced it). A 403 from Minecraft Services
+/// surfaces as `minecraft_not_approved: ...` — the app still
+/// needs approval at https://aka.ms/mce-reviewappid, not a code
+/// fix.
+#[tauri::command]
+pub async fn complete_account_login(
+    state: State<'_, AppState>,
+    code_or_url: String,
+) -> CmdResult<AccountDto> {
+    let account = state
+        .accounts
+        .complete_login(&code_or_url)
+        .await
+        .map_err(map_auth_err)?;
+    // Re-login of an existing account does not necessarily make
+    // it the default; report the real default flag.
+    let is_default = state
+        .accounts
+        .default_account()
+        .await
+        .map(|default| default.id == account.id)
+        .unwrap_or(false);
+    Ok(AccountDto::from_account(&account, is_default))
+}
+
+/// All signed-in accounts (public profile data only), with the
+/// default flagged.
+#[tauri::command]
+pub async fn list_accounts(state: State<'_, AppState>) -> CmdResult<Vec<AccountDto>> {
+    let default = state.accounts.default_account().await;
+    let default_id = default.as_ref().map(|a| a.id);
+    let accounts = state.accounts.list_accounts().await;
+    Ok(accounts
+        .iter()
+        .map(|a| AccountDto::from_account(a, Some(a.id) == default_id))
+        .collect())
+}
+
+/// The default account, or `null` when none is selected.
+#[tauri::command]
+pub async fn get_default_account(state: State<'_, AppState>) -> CmdResult<Option<AccountDto>> {
+    Ok(state
+        .accounts
+        .default_account()
+        .await
+        .map(|a| AccountDto::from_account(&a, true)))
+}
+
+/// Make one account the default (the one used for launches).
+#[tauri::command]
+pub async fn set_default_account(state: State<'_, AppState>, id: String) -> CmdResult<AccountDto> {
+    let id = parse_id(&id)?;
+    let account = state
+        .accounts
+        .set_default_account(id)
+        .await
+        .map_err(map_auth_err)?;
+    Ok(AccountDto::from_account(&account, true))
+}
+
+/// Remove an account: its refresh token is deleted from the OS
+/// keyring and its record is removed locally. (There is no
+/// revocation endpoint for this public-client flow; the Microsoft
+/// sign-in itself can be revoked at account.microsoft.com.)
+#[tauri::command]
+pub async fn remove_account(state: State<'_, AppState>, id: String) -> CmdResult<()> {
+    let id = parse_id(&id)?;
+    state
+        .accounts
+        .remove_account(id)
+        .await
+        .map_err(map_auth_err)?;
+    Ok(())
+}
+
+/// Renew one account's sign-in from its stored refresh token and
+/// update its profile.
+#[tauri::command]
+pub async fn refresh_account(state: State<'_, AppState>, id: String) -> CmdResult<AccountDto> {
+    let id = parse_id(&id)?;
+    let default = state.accounts.default_account().await;
+    let is_default = default.as_ref().map(|a| a.id) == Some(id);
+    let account = state
+        .accounts
+        .refresh_account(id)
+        .await
+        .map_err(map_auth_err)?;
+    Ok(AccountDto::from_account(&account, is_default))
+}
+
+// ----------------------------------------------------------------
+// Fase 6 — Modpacks (modpack-manager / provider-modrinth /
+// provider-curseforge).
+//
+// Search and versions go to the provider named by the caller;
+// import creates a new instance and installs the game + loader
+// + the pack's files as an `InstallModpack` job; export builds
+// a `.mrpack` / CurseForge ZIP that references files instead of
+// redistributing mod JARs. CurseForge without an API key fails
+// search/versions with `provider_not_configured` — the frontend
+// renders that as an honest "not configured" state, and ZIP
+// import keeps working.
+// ----------------------------------------------------------------
+
+fn map_modpack_err(err: LauncherError) -> CommandError {
+    map_err(err)
+}
+
+/// Whether each provider is usable right now (CurseForge needs
+/// an API key: `CURSEFORGE_API_KEY` or
+/// `providers.curseforge_api_key` in config.json).
+#[tauri::command]
+pub async fn get_provider_status(
+    state: State<'_, AppState>,
+) -> CmdResult<Vec<dto::ProviderStatusDto>> {
+    Ok(state
+        .instances
+        .provider_status()
+        .iter()
+        .map(dto::ProviderStatusDto::from_status)
+        .collect())
+}
+
+/// Search modpacks on one provider. An empty query lists the
+/// most downloaded packs.
+#[tauri::command]
+pub async fn search_modpacks(
+    state: State<'_, AppState>,
+    provider: String,
+    filters: dto::SearchModpacksRequest,
+) -> CmdResult<Vec<dto::ModpackSummaryDto>> {
+    let kind = modpack_manager::ProviderKind::parse(&provider)
+        .ok_or_else(|| CommandError::validation(format!("unknown provider: {provider}")))?;
+    let filters = dto::SearchModpacksRequest::into_filters(filters).map_err(map_modpack_err)?;
+    let results = state
+        .instances
+        .search_modpacks(kind, &filters)
+        .await
+        .map_err(map_modpack_err)?;
+    Ok(results
+        .iter()
+        .map(dto::ModpackSummaryDto::from_summary)
+        .collect())
+}
+
+/// Details of one modpack project on one provider.
+#[tauri::command]
+pub async fn get_modpack_project(
+    state: State<'_, AppState>,
+    provider: String,
+    project_id: String,
+) -> CmdResult<dto::ModpackSummaryDto> {
+    let kind = modpack_manager::ProviderKind::parse(&provider)
+        .ok_or_else(|| CommandError::validation(format!("unknown provider: {provider}")))?;
+    let project = state
+        .instances
+        .get_modpack_project(kind, &project_id)
+        .await
+        .map_err(map_modpack_err)?;
+    Ok(dto::ModpackSummaryDto::from_summary(&project))
+}
+
+/// Versions of a modpack project on one provider, newest first.
+#[tauri::command]
+pub async fn get_modpack_versions(
+    state: State<'_, AppState>,
+    provider: String,
+    project_id: String,
+    game_version: Option<String>,
+    loader: Option<String>,
+) -> CmdResult<Vec<dto::ModpackVersionDto>> {
+    let kind = modpack_manager::ProviderKind::parse(&provider)
+        .ok_or_else(|| CommandError::validation(format!("unknown provider: {provider}")))?;
+    let loader =
+        match loader {
+            Some(loader) => Some(LoaderType::parse(&loader).ok_or_else(|| {
+                CommandError::validation(format!("unknown loader type: {loader}"))
+            })?),
+            None => None,
+        };
+    let versions = state
+        .instances
+        .get_modpack_versions(kind, &project_id, game_version.as_deref(), loader)
+        .await
+        .map_err(map_modpack_err)?;
+    Ok(versions
+        .iter()
+        .map(dto::ModpackVersionDto::from_version)
+        .collect())
+}
+
+/// Import a modpack (ZIP on disk, or a provider version) into a
+/// new instance. Returns the `InstallModpack` job immediately;
+/// progress arrives through the job events and the instance is
+/// only marked installed once the game, the loader (when
+/// automated) and the pack's files are all in place.
+#[tauri::command]
+pub async fn import_modpack(
+    state: State<'_, AppState>,
+    input: dto::ImportModpackRequest,
+) -> CmdResult<dto::JobDto> {
+    let input = instance_manager::ImportModpackRequest::try_from(input).map_err(map_modpack_err)?;
+    let job = state
+        .instances
+        .import_modpack(input)
+        .await
+        .map_err(map_modpack_err)?;
+    Ok(dto::JobDto::from_job(&job))
+}
+
+/// Export an instance as a modpack archive in the target
+/// provider's format. Returns the path of the exported file and
+/// the files that could not be represented in that format.
+#[tauri::command]
+pub async fn export_modpack(
+    state: State<'_, AppState>,
+    id: String,
+    provider: String,
+    output_path: Option<String>,
+) -> CmdResult<dto::ExportModpackDto> {
+    let id = parse_id(&id)?;
+    let kind = modpack_manager::ProviderKind::parse(&provider)
+        .ok_or_else(|| CommandError::validation(format!("unknown provider: {provider}")))?;
+    let outcome = state
+        .instances
+        .export_modpack(id, kind, output_path.map(std::path::PathBuf::from))
+        .await
+        .map_err(map_modpack_err)?;
+    Ok(dto::ExportModpackDto {
+        api_version: dto::API_VERSION,
+        path: outcome.path.to_string_lossy().to_string(),
+        skipped: outcome.skipped,
+    })
+}
+
+/// The import record of an instance, or `null` when the
+/// instance was not imported from a modpack. Lists the files
+/// that were unavailable at import time.
+#[tauri::command]
+pub async fn get_instance_modpack(
+    state: State<'_, AppState>,
+    id: String,
+) -> CmdResult<Option<dto::ModpackRecordDto>> {
+    let id = parse_id(&id)?;
+    Ok(state
+        .instances
+        .get_instance_modpack(id)
+        .map_err(map_modpack_err)?
+        .as_ref()
+        .map(dto::ModpackRecordDto::from_record))
+}
+
+/// Generate a share code (and `aether://` link) for an
+/// instance imported from a modpack. The code carries the
+/// pack's name, game version, loader and file list — never
+/// overrides/configs (the DTO warns about that). Fails
+/// honestly when the instance has no import record.
+#[tauri::command]
+pub async fn generate_modpack_share_code(
+    state: State<'_, AppState>,
+    id: String,
+) -> CmdResult<dto::ShareCodeDto> {
+    let id = parse_id(&id)?;
+    let outcome = state
+        .instances
+        .generate_modpack_share_code(id)
+        .map_err(map_modpack_err)?;
+    Ok(dto::ShareCodeDto::from_outcome(&outcome))
+}
+
+/// Import a modpack from a share code — or an
+/// `aether://modpack?code=...` link — into a new instance.
+/// Returns the `InstallModpack` job immediately; the code is
+/// fully validated before any instance is created, so an
+/// invalid code fails here instead of leaving an orphan
+/// instance behind.
+#[tauri::command]
+pub async fn import_modpack_from_code(
+    state: State<'_, AppState>,
+    code: String,
+    name: Option<String>,
+) -> CmdResult<dto::JobDto> {
+    let job = state
+        .instances
+        .import_modpack_from_code(&code, name)
+        .await
+        .map_err(map_modpack_err)?;
+    Ok(dto::JobDto::from_job(&job))
+}
+
+// ----------------------------------------------------------------
+// Fase 7 — Gestão avançada (mod-manager).
+//
+// Mods / resource packs / shaders / worlds are managed inside
+// the instance's `.minecraft/` directory; duplication copies
+// the whole instance directory; backups are ZIPs with user data
+// only; diagnostics are written as a redacted JSON report.
+// Content mutations are refused while the game is running for
+// the instance.
+// ----------------------------------------------------------------
+
+/// Mods installed in an instance (`mods/`), enabled first.
+/// An empty list is honest: the instance has no mods yet.
+#[tauri::command]
+pub async fn list_mods(state: State<'_, AppState>, id: String) -> CmdResult<Vec<dto::ModDto>> {
+    let id = parse_id(&id)?;
+    let mods = state.instances.list_mods(id).map_err(map_err)?;
+    Ok(mods.iter().map(dto::ModDto::from_mod).collect())
+}
+
+/// Enable or disable a mod (`.jar` ↔ `.jar.disabled`).
+#[tauri::command]
+pub async fn set_mod_enabled(
+    state: State<'_, AppState>,
+    id: String,
+    file_name: String,
+    enabled: bool,
+) -> CmdResult<dto::ModDto> {
+    let id = parse_id(&id)?;
+    let info = state
+        .instances
+        .set_mod_enabled(id, &file_name, enabled)
+        .await
+        .map_err(map_err)?;
+    Ok(dto::ModDto::from_mod(&info))
+}
+
+/// Remove a mod file from the instance.
+#[tauri::command]
+pub async fn remove_mod(
+    state: State<'_, AppState>,
+    id: String,
+    file_name: String,
+) -> CmdResult<()> {
+    let id = parse_id(&id)?;
+    state
+        .instances
+        .remove_mod(id, &file_name)
+        .await
+        .map_err(map_err)?;
+    Ok(())
+}
+
+/// Add a local `.jar` file as a mod (validated, copied, never
+/// executed).
+#[tauri::command]
+pub async fn add_mod(
+    state: State<'_, AppState>,
+    id: String,
+    source_path: String,
+) -> CmdResult<dto::ModDto> {
+    let id = parse_id(&id)?;
+    let info = state
+        .instances
+        .add_mod(id, std::path::Path::new(&source_path))
+        .await
+        .map_err(map_err)?;
+    Ok(dto::ModDto::from_mod(&info))
+}
+
+/// Resource packs installed in an instance (`resourcepacks/`).
+#[tauri::command]
+pub async fn list_resource_packs(
+    state: State<'_, AppState>,
+    id: String,
+) -> CmdResult<Vec<dto::ResourcePackDto>> {
+    let id = parse_id(&id)?;
+    let packs = state.instances.list_resource_packs(id).map_err(map_err)?;
+    Ok(packs.iter().map(dto::ResourcePackDto::from_pack).collect())
+}
+
+/// Enable or disable a resource pack (via `options.txt`).
+#[tauri::command]
+pub async fn set_resource_pack_enabled(
+    state: State<'_, AppState>,
+    id: String,
+    file_name: String,
+    enabled: bool,
+) -> CmdResult<dto::ResourcePackDto> {
+    let id = parse_id(&id)?;
+    let pack = state
+        .instances
+        .set_resource_pack_enabled(id, &file_name, enabled)
+        .await
+        .map_err(map_err)?;
+    Ok(dto::ResourcePackDto::from_pack(&pack))
+}
+
+/// Remove a resource pack from the instance.
+#[tauri::command]
+pub async fn remove_resource_pack(
+    state: State<'_, AppState>,
+    id: String,
+    file_name: String,
+) -> CmdResult<()> {
+    let id = parse_id(&id)?;
+    state
+        .instances
+        .remove_resource_pack(id, &file_name)
+        .await
+        .map_err(map_err)?;
+    Ok(())
+}
+
+/// Add a local `.zip` file as a resource pack.
+#[tauri::command]
+pub async fn add_resource_pack(
+    state: State<'_, AppState>,
+    id: String,
+    source_path: String,
+) -> CmdResult<dto::ResourcePackDto> {
+    let id = parse_id(&id)?;
+    let pack = state
+        .instances
+        .add_resource_pack(id, std::path::Path::new(&source_path))
+        .await
+        .map_err(map_err)?;
+    Ok(dto::ResourcePackDto::from_pack(&pack))
+}
+
+/// Shader packs installed in an instance (`shaderpacks/`).
+#[tauri::command]
+pub async fn list_shaders(
+    state: State<'_, AppState>,
+    id: String,
+) -> CmdResult<Vec<dto::ShaderDto>> {
+    let id = parse_id(&id)?;
+    let shaders = state.instances.list_shaders(id).map_err(map_err)?;
+    Ok(shaders.iter().map(dto::ShaderDto::from_shader).collect())
+}
+
+/// Enable (select) or disable a shader pack (via the OptiFine
+/// `shaderPack` key in `options.txt`).
+#[tauri::command]
+pub async fn set_shader_enabled(
+    state: State<'_, AppState>,
+    id: String,
+    file_name: String,
+    enabled: bool,
+) -> CmdResult<dto::ShaderDto> {
+    let id = parse_id(&id)?;
+    let shader = state
+        .instances
+        .set_shader_enabled(id, &file_name, enabled)
+        .await
+        .map_err(map_err)?;
+    Ok(dto::ShaderDto::from_shader(&shader))
+}
+
+/// Remove a shader pack from the instance.
+#[tauri::command]
+pub async fn remove_shader(
+    state: State<'_, AppState>,
+    id: String,
+    file_name: String,
+) -> CmdResult<()> {
+    let id = parse_id(&id)?;
+    state
+        .instances
+        .remove_shader(id, &file_name)
+        .await
+        .map_err(map_err)?;
+    Ok(())
+}
+
+/// Add a local `.zip` file as a shader pack.
+#[tauri::command]
+pub async fn add_shader(
+    state: State<'_, AppState>,
+    id: String,
+    source_path: String,
+) -> CmdResult<dto::ShaderDto> {
+    let id = parse_id(&id)?;
+    let shader = state
+        .instances
+        .add_shader(id, std::path::Path::new(&source_path))
+        .await
+        .map_err(map_err)?;
+    Ok(dto::ShaderDto::from_shader(&shader))
+}
+
+/// Worlds installed in an instance (`saves/`).
+#[tauri::command]
+pub async fn list_worlds(state: State<'_, AppState>, id: String) -> CmdResult<Vec<dto::WorldDto>> {
+    let id = parse_id(&id)?;
+    let worlds = state.instances.list_worlds(id).map_err(map_err)?;
+    Ok(worlds.iter().map(dto::WorldDto::from_world).collect())
+}
+
+/// Remove a world from the instance.
+#[tauri::command]
+pub async fn remove_world(
+    state: State<'_, AppState>,
+    id: String,
+    file_name: String,
+) -> CmdResult<()> {
+    let id = parse_id(&id)?;
+    state
+        .instances
+        .remove_world(id, &file_name)
+        .await
+        .map_err(map_err)?;
+    Ok(())
+}
+
+/// Add a world from a local `.zip` (must contain a `level.dat`).
+#[tauri::command]
+pub async fn add_world(
+    state: State<'_, AppState>,
+    id: String,
+    source_path: String,
+) -> CmdResult<dto::WorldDto> {
+    let id = parse_id(&id)?;
+    let world = state
+        .instances
+        .add_world(id, std::path::Path::new(&source_path))
+        .await
+        .map_err(map_err)?;
+    Ok(dto::WorldDto::from_world(&world))
+}
+
+/// Duplicate an instance: a full copy with a new UUID and a
+/// name like `<nome> (cópia)`. The copy keeps the install state.
+#[tauri::command]
+pub async fn duplicate_instance(state: State<'_, AppState>, id: String) -> CmdResult<InstanceDto> {
+    let id = parse_id(&id)?;
+    let instance = state
+        .instances
+        .duplicate_instance(id)
+        .await
+        .map_err(map_err)?;
+    Ok(InstanceDto::from_instance(&instance))
+}
+
+/// Export an instance to a backup ZIP (user data only; game
+/// files are re-downloaded after a restore). Without
+/// `output_path`, the file goes to `<data-root>/backups/`.
+#[tauri::command]
+pub async fn backup_instance(
+    state: State<'_, AppState>,
+    id: String,
+    selection: Option<dto::BackupSelectionDto>,
+    output_path: Option<String>,
+) -> CmdResult<dto::FileOutputDto> {
+    let id = parse_id(&id)?;
+    let selection = selection
+        .map(mod_manager::BackupSelection::from)
+        .unwrap_or_default();
+    let path = state
+        .instances
+        .backup_instance(id, selection, output_path.map(std::path::PathBuf::from))
+        .await
+        .map_err(map_err)?;
+    Ok(dto::FileOutputDto {
+        api_version: dto::API_VERSION,
+        path: path.to_string_lossy().to_string(),
+    })
+}
+
+/// Restore a backup ZIP into a new instance. The new instance
+/// starts as not installed (game files are not in a backup);
+/// install the game again to play it.
+#[tauri::command]
+pub async fn restore_instance(
+    state: State<'_, AppState>,
+    zip_path: String,
+    name: Option<String>,
+) -> CmdResult<InstanceDto> {
+    let instance = state
+        .instances
+        .restore_instance(std::path::Path::new(&zip_path), name)
+        .await
+        .map_err(map_err)?;
+    Ok(InstanceDto::from_instance(&instance))
+}
+
+/// Collect a redacted diagnostics report (launcher / OS / Java
+/// versions, instances, recent jobs — no tokens, secrets or
+/// home-directory paths) and write it under
+/// `<data-root>/diagnostics/`.
+#[tauri::command]
+pub async fn export_diagnostics(state: State<'_, AppState>) -> CmdResult<dto::FileOutputDto> {
+    let path = state
+        .instances
+        .export_diagnostics()
+        .await
+        .map_err(map_err)?;
+    Ok(dto::FileOutputDto {
+        api_version: dto::API_VERSION,
+        path: path.to_string_lossy().to_string(),
+    })
+}

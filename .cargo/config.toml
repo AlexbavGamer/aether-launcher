@@ -1,0 +1,4 @@
+[build]
+# Memory on this machine is tight (~8 GB total, little free):
+# keep the compiler from spawning too many parallel jobs.
+jobs = 2

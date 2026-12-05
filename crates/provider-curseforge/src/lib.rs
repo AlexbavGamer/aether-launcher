@@ -1,0 +1,697 @@
+//! CurseForge provider (Phase 6, docs/07).
+//!
+//! Uses the CurseForge Core API v1 (`api.curseforge.com`) as
+//! documented at <https://docs.curseforge.com/rest-api/>:
+//!
+//! - `GET /v1/mods/search` with `gameId=432` (Minecraft) and
+//!   `classId=4471` (modpacks), optional `gameVersion` /
+//!   `modLoaderType` filters and `searchFilter` for the query.
+//! - `GET /v1/mods/{id}` for project details.
+//! - `GET /v1/mods/{id}/files` for the pack's versions (each
+//!   file is one published version of the pack; its
+//!   `downloadUrl` is the pack ZIP).
+//! - `GET /v1/mods/{id}/files/{fileId}` to resolve one file a
+//!   CurseForge manifest references (project/file ids).
+//!
+//! Every request carries `x-api-key`. The key is **never**
+//! invented or embedded: it comes from the environment
+//! (`CURSEFORGE_API_KEY`) or the app config
+//! (`providers.curseforge_api_key`), and without it the client
+//! reports `NotConfigured` — search, versions and file
+//! resolution are unavailable, while ZIP import keeps working.
+//! The key is never logged.
+//!
+//! Share links (`curseforge.com/minecraft/share/{code}`) are
+//! **not** implemented: the observed `shared-profile` endpoint
+//! is undocumented and unconfirmed (docs/07, ADR-007). ZIP
+//! import is the supported fallback.
+
+use async_trait::async_trait;
+use launcher_core::{LoaderType, is_valid_game_version};
+use modpack_manager::{
+    ModpackError, ModpackFile, ModpackProvider, ModpackSummary, ModpackVersion, ProviderKind,
+    Result, SearchFilters, curseforge_file_path, provider_file, validate_provider_file_name,
+};
+use serde::Deserialize;
+use tracing::{info, warn};
+
+/// Official CurseForge Core API base URL.
+pub const CURSEFORGE_API_BASE: &str = "https://api.curseforge.com";
+/// Minecraft game id in the CurseForge API.
+pub const MINECRAFT_GAME_ID: u32 = 432;
+/// Modpacks class id in the CurseForge API.
+pub const MODPACKS_CLASS_ID: u32 = 4471;
+
+/// Maximum size of an API response body (D-3). CurseForge
+/// answers are small JSON documents; anything larger is not a
+/// legitimate API response.
+pub const MAX_API_RESPONSE_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Environment variable holding the CurseForge Core API key.
+pub const CURSEFORGE_API_KEY_ENV: &str = "CURSEFORGE_API_KEY";
+
+/// CurseForge Core API client. Cheap to clone; the HTTP client
+/// is shared. `api_key` is `None` when no key is configured —
+/// the client then reports `NotConfigured` on every call.
+#[derive(Clone)]
+pub struct CurseForgeClient {
+    client: reqwest::Client,
+    base_url: String,
+    api_key: Option<String>,
+    allow_insecure: bool,
+}
+
+// S-9: manual `Debug` — the derived one would print the API key
+// in clear text in any log that formats the client.
+impl std::fmt::Debug for CurseForgeClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CurseForgeClient")
+            .field("base_url", &self.base_url)
+            .field("api_key", &self.api_key.as_ref().map(|_| "[redacted]"))
+            .field("allow_insecure", &self.allow_insecure)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Redirect policy for the API client (D-2): follow a redirect
+/// only when it stays on HTTPS (or, in test/dev mode, on a
+/// loopback `http://` URL), and stop after 10 hops. The reqwest
+/// default follows up to 10 redirects including an https→http
+/// downgrade, which would let a compromised CDN serve API
+/// responses over plain HTTP.
+fn redirect_policy(allow_insecure: bool) -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() > 10 {
+            return attempt.error("too many redirects");
+        }
+        let url = attempt.url();
+        if url.scheme() == "https" {
+            return attempt.follow();
+        }
+        if allow_insecure
+            && matches!(
+                url.host_str(),
+                Some("127.0.0.1") | Some("localhost") | Some("::1")
+            )
+        {
+            return attempt.follow();
+        }
+        attempt.stop()
+    })
+}
+
+impl CurseForgeClient {
+    /// Client with an explicit key (`None` = not configured).
+    pub fn new(api_key: Option<String>) -> Self {
+        Self::with_options(CURSEFORGE_API_BASE.to_string(), api_key, false)
+    }
+
+    /// Client reading the key from `CURSEFORGE_API_KEY` when set.
+    pub fn from_env() -> Self {
+        Self::new(
+            std::env::var(CURSEFORGE_API_KEY_ENV)
+                .ok()
+                .filter(|k| !k.trim().is_empty()),
+        )
+    }
+
+    /// Test/dev constructor with a custom base URL (e.g. a local
+    /// fixture server). `allow_insecure` must be true for
+    /// `http://` loopback URLs.
+    pub fn with_options(base_url: String, api_key: Option<String>, allow_insecure: bool) -> Self {
+        let client = reqwest::Client::builder()
+            .user_agent("AetherLauncher/0.1.0")
+            .timeout(std::time::Duration::from_secs(30))
+            .redirect(redirect_policy(allow_insecure))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        Self {
+            client,
+            base_url: base_url.trim_end_matches('/').to_string(),
+            api_key: api_key
+                .map(|k| k.trim().to_string())
+                .filter(|k| !k.is_empty()),
+            allow_insecure,
+        }
+    }
+
+    fn check_configured(&self) -> Result<()> {
+        if self.is_configured() {
+            Ok(())
+        } else {
+            Err(ModpackError::NotConfigured(
+                "CurseForge needs an API key: set CURSEFORGE_API_KEY or \
+                 providers.curseforge_api_key in config.json (get one at \
+                 console.curseforge.com)"
+                    .to_string(),
+            ))
+        }
+    }
+
+    fn check_url(&self, url: &str) -> Result<()> {
+        if url.starts_with("https://") {
+            return Ok(());
+        }
+        if self.allow_insecure
+            && (url.starts_with("http://127.0.0.1")
+                || url.starts_with("http://localhost")
+                || url.starts_with("http://[::1]"))
+        {
+            return Ok(());
+        }
+        Err(ModpackError::Network {
+            provider: "curseforge".to_string(),
+            url: url.to_string(),
+            message: "refusing non-HTTPS url".to_string(),
+        })
+    }
+
+    async fn get_json<T: serde::de::DeserializeOwned>(&self, url: &str) -> Result<T> {
+        self.check_configured()?;
+        self.check_url(url)?;
+        let key = self.api_key.clone().unwrap_or_default();
+        let response = self
+            .client
+            .get(url)
+            .header("x-api-key", key)
+            .header("Accept", "application/json")
+            .send()
+            .await
+            .map_err(|e| ModpackError::Network {
+                provider: "curseforge".to_string(),
+                url: url.to_string(),
+                message: e.to_string(),
+            })?;
+        let status = response.status();
+        if status.as_u16() == 404 {
+            return Err(ModpackError::NotFound(url.to_string()));
+        }
+        if status.as_u16() == 403 {
+            return Err(ModpackError::Provider {
+                provider: "curseforge".to_string(),
+                message: "CurseForge rejected the API key (HTTP 403) — \
+                          check that the key is valid and approved"
+                    .to_string(),
+            });
+        }
+        if status.as_u16() == 429 {
+            return Err(ModpackError::Provider {
+                provider: "curseforge".to_string(),
+                message: "CurseForge rate limit reached (HTTP 429) — try again later".to_string(),
+            });
+        }
+        if !status.is_success() {
+            return Err(ModpackError::Http {
+                provider: "curseforge".to_string(),
+                url: url.to_string(),
+                status: status.as_u16(),
+            });
+        }
+        let bytes = read_capped_body(response, url).await?;
+        serde_json::from_slice(&bytes).map_err(|e| ModpackError::Provider {
+            provider: "curseforge".to_string(),
+            message: format!("invalid response from {url}: {e}"),
+        })
+    }
+}
+
+/// Read a response body with a hard size cap (D-3): reject the
+/// body as soon as it grows past [`MAX_API_RESPONSE_BYTES`]
+/// instead of buffering an unbounded response in memory.
+async fn read_capped_body(mut response: reqwest::Response, url: &str) -> Result<Vec<u8>> {
+    if let Some(len) = response.content_length()
+        && len > MAX_API_RESPONSE_BYTES
+    {
+        return Err(ModpackError::Provider {
+            provider: "curseforge".to_string(),
+            message: format!(
+                "response from {url} declares {len} bytes, over the {MAX_API_RESPONSE_BYTES} byte limit"
+            ),
+        });
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|e| ModpackError::Network {
+        provider: "curseforge".to_string(),
+        url: url.to_string(),
+        message: e.to_string(),
+    })? {
+        if body.len() as u64 + chunk.len() as u64 > MAX_API_RESPONSE_BYTES {
+            return Err(ModpackError::Provider {
+                provider: "curseforge".to_string(),
+                message: format!(
+                    "response from {url} is over the {MAX_API_RESPONSE_BYTES} byte limit"
+                ),
+            });
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+#[async_trait]
+impl ModpackProvider for CurseForgeClient {
+    fn kind(&self) -> ProviderKind {
+        ProviderKind::CurseForge
+    }
+
+    fn is_configured(&self) -> bool {
+        self.api_key.is_some()
+    }
+
+    async fn search(&self, filters: &SearchFilters) -> Result<Vec<ModpackSummary>> {
+        let mut url = format!(
+            "{}/v1/mods/search?gameId={MINECRAFT_GAME_ID}&classId={MODPACKS_CLASS_ID}&pageSize={}&index=0",
+            self.base_url,
+            filters.limit_or_default()
+        );
+        if !filters.query.trim().is_empty() {
+            url.push_str(&format!("&searchFilter={}", url_encode(&filters.query)));
+        }
+        if let Some(game_version) = &filters.game_version {
+            url.push_str(&format!("&gameVersion={}", url_encode(game_version)));
+        }
+        if let Some(loader) = filters.loader {
+            url.push_str(&format!("&modLoaderType={}", loader_type_id(loader)));
+        }
+        // Empty query = browse: most downloaded first.
+        // With a query: popularity (relevance-ish) first.
+        let sort_field = if filters.query.trim().is_empty() {
+            6
+        } else {
+            2
+        };
+        url.push_str(&format!("&sortField={sort_field}&sortOrder=desc"));
+        let response: SearchResponse = self.get_json(&url).await?;
+        let summaries = response
+            .data
+            .into_iter()
+            .map(|m| m.into_summary())
+            .collect::<Vec<_>>();
+        info!(
+            provider = "curseforge",
+            query = %filters.query,
+            results = summaries.len(),
+            "curseforge search complete"
+        );
+        Ok(summaries)
+    }
+
+    async fn get_project(&self, project_id: &str) -> Result<ModpackSummary> {
+        let url = format!("{}/v1/mods/{project_id}", self.base_url);
+        let response: ModResponse = self.get_json(&url).await?;
+        Ok(response.data.into_summary())
+    }
+
+    async fn get_versions(
+        &self,
+        project_id: &str,
+        game_version: Option<&str>,
+        loader: Option<LoaderType>,
+    ) -> Result<Vec<ModpackVersion>> {
+        let mut url = format!(
+            "{}/v1/mods/{project_id}/files?pageSize=50&index=0",
+            self.base_url
+        );
+        if let Some(game_version) = game_version {
+            url.push_str(&format!("&gameVersion={}", url_encode(game_version)));
+        }
+        if let Some(loader) = loader {
+            url.push_str(&format!("&modLoaderType={}", loader_type_id(loader)));
+        }
+        let response: ModFilesResponse = self.get_json(&url).await?;
+        Ok(response
+            .data
+            .into_iter()
+            .map(|f| f.into_version(project_id))
+            .collect())
+    }
+
+    async fn get_file(&self, project_id: &str, file_id: &str) -> Result<ModpackFile> {
+        let url = format!("{}/v1/mods/{project_id}/files/{file_id}", self.base_url);
+        let response: ModFileResponse = self.get_json(&url).await?;
+        response.data.into_modpack_file()
+    }
+}
+
+/// CurseForge `ModLoaderType` ids.
+fn loader_type_id(loader: LoaderType) -> u32 {
+    match loader {
+        LoaderType::Forge => 1,
+        LoaderType::Fabric => 4,
+        LoaderType::Quilt => 5,
+        LoaderType::NeoForge => 6,
+    }
+}
+
+fn loader_from_type_id(id: u32) -> Option<LoaderType> {
+    match id {
+        1 => Some(LoaderType::Forge),
+        4 => Some(LoaderType::Fabric),
+        5 => Some(LoaderType::Quilt),
+        6 => Some(LoaderType::NeoForge),
+        _ => None,
+    }
+}
+
+fn loader_from_name(name: &str) -> Option<LoaderType> {
+    match name.to_ascii_lowercase().as_str() {
+        "forge" => Some(LoaderType::Forge),
+        "fabric" => Some(LoaderType::Fabric),
+        "quilt" => Some(LoaderType::Quilt),
+        "neoforge" | "neo-forge" => Some(LoaderType::NeoForge),
+        _ => None,
+    }
+}
+
+fn url_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char);
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+// ----------------------------------------------------------------
+// Raw API shapes (only the fields Aether uses).
+// ----------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+struct ModFilesResponse {
+    #[serde(default)]
+    data: Vec<FileData>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ModFileResponse {
+    data: FileData,
+}
+
+#[derive(Debug, Deserialize)]
+struct ModResponse {
+    data: ModData,
+}
+
+#[derive(Debug, Deserialize)]
+struct SearchResponse {
+    #[serde(default)]
+    data: Vec<ModData>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ModData {
+    #[serde(default)]
+    id: u64,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    slug: Option<String>,
+    #[serde(default)]
+    summary: Option<String>,
+    #[serde(default)]
+    logo: Option<LogoData>,
+    #[serde(default)]
+    download_count: Option<u64>,
+    #[serde(default)]
+    latest_files: Vec<FileData>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LogoData {
+    #[serde(default)]
+    url: Option<String>,
+}
+
+impl ModData {
+    fn into_summary(self) -> ModpackSummary {
+        let mut game_versions: Vec<String> = Vec::new();
+        let mut loaders: Vec<LoaderType> = Vec::new();
+        for file in &self.latest_files {
+            for version in &file.game_versions {
+                if is_valid_game_version(version) && !game_versions.contains(version) {
+                    game_versions.push(version.clone());
+                }
+                if let Some(loader) = loader_from_name(version) {
+                    if !loaders.contains(&loader) {
+                        loaders.push(loader);
+                    }
+                }
+            }
+            if let Some(loader) = loader_from_type_id(file.mod_loader_type) {
+                if !loaders.contains(&loader) {
+                    loaders.push(loader);
+                }
+            }
+        }
+        ModpackSummary {
+            provider: ProviderKind::CurseForge,
+            project_id: self.id.to_string(),
+            slug: self.slug,
+            name: self.name,
+            summary: self.summary.filter(|s| !s.trim().is_empty()),
+            icon_url: self
+                .logo
+                .and_then(|l| l.url)
+                .filter(|s| !s.trim().is_empty()),
+            downloads: self.download_count,
+            game_versions,
+            loaders,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FileData {
+    #[serde(default)]
+    id: u64,
+    #[serde(default)]
+    display_name: String,
+    #[serde(default)]
+    file_name: String,
+    #[serde(default)]
+    file_length: Option<u64>,
+    #[serde(default)]
+    download_url: Option<String>,
+    #[serde(default)]
+    hashes: Vec<HashData>,
+    #[serde(default)]
+    game_versions: Vec<String>,
+    #[serde(default)]
+    mod_loader_type: u32,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HashData {
+    #[serde(default)]
+    value: String,
+    /// 1 = SHA-1, 2 = MD5.
+    #[serde(default)]
+    algo: u32,
+}
+
+impl FileData {
+    fn sha1(&self) -> Option<String> {
+        self.hashes
+            .iter()
+            .find(|h| h.algo == 1)
+            .map(|h| h.value.to_ascii_lowercase())
+            .filter(|v| v.len() == 40 && v.chars().all(|c| c.is_ascii_hexdigit()))
+    }
+
+    fn game_versions(&self) -> Vec<String> {
+        self.game_versions
+            .iter()
+            .filter(|v| is_valid_game_version(v))
+            .cloned()
+            .collect()
+    }
+
+    fn loaders(&self) -> Vec<LoaderType> {
+        let mut loaders: Vec<LoaderType> = Vec::new();
+        if let Some(loader) = loader_from_type_id(self.mod_loader_type) {
+            loaders.push(loader);
+        }
+        for version in &self.game_versions {
+            if let Some(loader) = loader_from_name(version) {
+                if !loaders.contains(&loader) {
+                    loaders.push(loader);
+                }
+            }
+        }
+        loaders
+    }
+
+    fn into_version(self, project_id: &str) -> ModpackVersion {
+        let display_name = self.display_name.clone();
+        let name = if display_name.trim().is_empty() {
+            None
+        } else {
+            Some(display_name.clone())
+        };
+        let game_versions = self.game_versions();
+        let loaders = self.loaders();
+        // D-1: the file name comes from the API and is untrusted.
+        // A version whose file name is unsafe keeps no file at
+        // all — the importer reports "no downloadable file"
+        // instead of ever joining the name into a path.
+        let files = match validate_provider_file_name(&self.file_name) {
+            Some(_) => vec![provider_file(
+                self.file_name.clone(),
+                self.download_url.clone(),
+                self.sha1(),
+                self.file_length,
+            )],
+            None => {
+                warn!(
+                    file_name = %self.file_name,
+                    "CurseForge version has an unsafe file name; dropping the file"
+                );
+                Vec::new()
+            }
+        };
+        ModpackVersion {
+            provider: ProviderKind::CurseForge,
+            project_id: project_id.to_string(),
+            version_id: self.id.to_string(),
+            version_number: display_name,
+            name,
+            game_versions,
+            loaders,
+            files,
+        }
+    }
+
+    fn into_modpack_file(self) -> Result<ModpackFile> {
+        let sha1 = self.sha1();
+        let download_url = self.download_url;
+        let file_length = self.file_length;
+        // D-1: `curseforge_file_path` validates the API-supplied
+        // file name before it becomes `mods/<name>`.
+        let path = curseforge_file_path(&self.file_name)?;
+        Ok(provider_file(path, download_url, sha1, file_length))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SEARCH_JSON: &str = r#"{
+        "data": [
+            {"id": 123456, "name": "CF Test Pack", "slug": "cf-test-pack",
+             "summary": "A CurseForge test pack",
+             "logo": {"url": "https://media.forgecdn.net/avatars/1.png"},
+             "downloadCount": 987654,
+             "latestFiles": [
+                {"id": 111, "displayName": "CF Test Pack 1.0", "fileName": "CFTestPack-1.0.zip",
+                 "fileLength": 12345, "downloadUrl": "https://edge.forgecdn.net/files/111/222/CFTestPack-1.0.zip",
+                 "hashes": [{"value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "algo": 1}],
+                 "gameVersions": ["1.21.1", "Forge"], "modLoaderType": 1}
+             ]}
+        ],
+        "pagination": {"index": 0, "pageSize": 20, "resultCount": 1, "totalCount": 1}
+    }"#;
+
+    const FILE_JSON: &str = r#"{
+        "data": {"id": 4122343, "displayName": "JEI 19.2.0.0", "fileName": "jei-1.21.1-19.2.0.0.jar",
+         "fileLength": 54321, "downloadUrl": "https://edge.forgecdn.net/files/4122/343/jei.jar",
+         "hashes": [{"value": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", "algo": 1}],
+         "gameVersions": ["1.21.1"], "modLoaderType": 0}
+    }"#;
+
+    #[test]
+    fn search_response_maps() {
+        let response: SearchResponse = serde_json::from_str(SEARCH_JSON).unwrap();
+        let summary = response.data.into_iter().next().unwrap().into_summary();
+        assert_eq!(summary.project_id, "123456");
+        assert_eq!(summary.name, "CF Test Pack");
+        assert_eq!(summary.downloads, Some(987654));
+        assert_eq!(summary.game_versions, vec!["1.21.1"]);
+        assert_eq!(summary.loaders, vec![LoaderType::Forge]);
+    }
+
+    #[test]
+    fn file_response_maps_to_modpack_file() {
+        let response: ModFileResponse = serde_json::from_str(FILE_JSON).unwrap();
+        let file = response.data.into_modpack_file().unwrap();
+        assert_eq!(file.path, "mods/jei-1.21.1-19.2.0.0.jar");
+        assert_eq!(
+            file.url.as_deref(),
+            Some("https://edge.forgecdn.net/files/4122/343/jei.jar")
+        );
+        assert_eq!(
+            file.sha1.as_deref(),
+            Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+        );
+        assert_eq!(file.size, Some(54321));
+    }
+
+    #[test]
+    fn traversal_file_name_is_rejected() {
+        // D-1: a provider-supplied `fileName` of `../../evil.jar`
+        // must never become `mods/../../evil.jar`.
+        let evil = FileData {
+            id: 1,
+            display_name: "Evil".to_string(),
+            file_name: "../../evil.jar".to_string(),
+            file_length: None,
+            download_url: Some("https://edge.forgecdn.net/files/1/evil.jar".to_string()),
+            hashes: Vec::new(),
+            game_versions: vec!["1.21.1".to_string()],
+            mod_loader_type: 0,
+        };
+        assert!(evil.into_modpack_file().is_err());
+
+        let evil_version = FileData {
+            id: 2,
+            display_name: "Evil 1.0".to_string(),
+            file_name: "..\\evil.zip".to_string(),
+            file_length: None,
+            download_url: Some("https://edge.forgecdn.net/files/2/evil.zip".to_string()),
+            hashes: Vec::new(),
+            game_versions: vec!["1.21.1".to_string()],
+            mod_loader_type: 0,
+        };
+        let version = evil_version.into_version("123");
+        assert!(version.files.is_empty());
+    }
+
+    #[test]
+    fn debug_redacts_the_api_key() {
+        // S-9: formatting the client must never leak the key.
+        let client = CurseForgeClient::new(Some("secret-key-123".to_string()));
+        let rendered = format!("{client:?}");
+        assert!(!rendered.contains("secret-key-123"), "{rendered}");
+        assert!(rendered.contains("[redacted]"), "{rendered}");
+    }
+
+    #[test]
+    fn loader_type_ids() {
+        assert_eq!(loader_type_id(LoaderType::Fabric), 4);
+        assert_eq!(loader_type_id(LoaderType::NeoForge), 6);
+        assert_eq!(loader_from_type_id(5), Some(LoaderType::Quilt));
+        assert_eq!(loader_from_type_id(0), None);
+    }
+
+    #[tokio::test]
+    async fn unconfigured_client_reports_not_configured() {
+        let client = CurseForgeClient::new(None);
+        assert!(!client.is_configured());
+        assert!(matches!(
+            client.search(&SearchFilters::default()).await,
+            Err(ModpackError::NotConfigured(_))
+        ));
+        assert!(matches!(
+            client.get_file("1", "2").await,
+            Err(ModpackError::NotConfigured(_))
+        ));
+    }
+}
