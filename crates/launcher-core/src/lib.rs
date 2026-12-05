@@ -6,6 +6,7 @@
 //! jobs and the events published to the UI.
 
 pub mod atomic;
+pub mod crash_log;
 pub mod error;
 pub mod events;
 pub mod instance;
@@ -14,6 +15,7 @@ pub mod platform;
 pub mod process;
 
 pub use atomic::atomic_write;
+pub use crash_log::{MAX_LOG_FILE_BYTES, RotatingFileWriter, install_panic_hook, logs_dir};
 pub use error::{LauncherError, Result};
 pub use events::{AetherEvent, EventPayload, InstanceChange};
 pub use instance::{

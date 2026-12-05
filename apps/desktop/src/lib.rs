@@ -7,8 +7,9 @@ use std::sync::Arc;
 use auth_manager::{AccountManager, AuthConfig, KeyringTokenStore};
 use instance_manager::{InstanceManager, JobManager};
 use launcher_config::AppConfig;
-use tracing_subscriber::{EnvFilter, fmt};
+use launcher_core::crash_log::{MAX_LOG_FILE_BYTES, RotatingFileWriter};
 use tauri::Manager;
+use tracing_subscriber::{EnvFilter, fmt};
 
 use crate::events::TauriEventSink;
 use crate::state::AppState;
@@ -17,7 +18,20 @@ use crate::state::AppState;
 /// tests can construct the app without launching a window.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    init_logging();
+    // Crash evidence first, before anything that could panic:
+    // the data root is computed here (same rule as
+    // `load_config`) so the panic hook and the log file exist
+    // from the very start. Logging used to go only to
+    // stdout/stderr, which do not exist for the installed `.exe`
+    // on Windows — a crash left no trace at all.
+    let data_root = std::env::var("AETHER_DATA_DIR")
+        .ok()
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(AppConfig::default_data_root);
+    let logs_dir = launcher_core::crash_log::ensure_logs_dir(&data_root)
+        .unwrap_or_else(|_| launcher_core::crash_log::logs_dir(&data_root));
+    launcher_core::install_panic_hook(&logs_dir);
+    init_logging(&logs_dir);
 
     // Data root can be overridden for development / tests:
     // `AETHER_DATA_DIR=/tmp/aether-dev`
@@ -167,12 +181,72 @@ pub fn run() {
         });
 }
 
-fn init_logging() {
-    let _ = fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+/// Log to stdout *and* to `<data-root>/logs/aether.log`
+/// (rotating, 10 MiB per file, 2 old files kept). The file is
+/// what makes a crash diagnosable on Windows, where the
+/// installed `.exe` has no console: without it, a crash left
+/// no trace at all. The file receives the same events as
+/// stdout — the launcher never logs tokens or passwords, so
+/// neither destination can leak credentials. A log directory
+/// that cannot be created falls back to stdout only; logging
+/// must never stop the app from opening.
+fn init_logging(logs_dir: &std::path::Path) {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let stdout_layer = fmt::layer().with_writer(std::io::stdout);
+    let file_writer = FileMakeWriter::new(logs_dir.join("aether.log"));
+    let file_layer = fmt::layer().with_writer(file_writer).with_ansi(false);
+    let subscriber = tracing_subscriber::registry()
+        .with(filter)
+        .with(stdout_layer)
+        .with(file_layer);
+    let _ = tracing::subscriber::set_global_default(subscriber);
+}
+
+/// `MakeWriter` adapter around the rotating file writer: one
+/// writer is shared by every log event (behind a mutex), so
+/// rotation stays consistent. The mutex is poison-tolerant —
+/// a panic during a write must not break later logging — and
+/// the panic hook deliberately does *not* use this writer (it
+/// writes its crash report with a plain `fs::write`, so it can
+/// never block on this lock).
+#[derive(Clone)]
+struct FileMakeWriter {
+    inner: Arc<std::sync::Mutex<RotatingFileWriter>>,
+}
+
+impl FileMakeWriter {
+    fn new(path: std::path::PathBuf) -> Self {
+        Self {
+            inner: Arc::new(std::sync::Mutex::new(RotatingFileWriter::new(
+                path,
+                MAX_LOG_FILE_BYTES,
+            ))),
+        }
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for FileMakeWriter {
+    type Writer = FileWriterGuard<'a>;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        FileWriterGuard(
+            self.inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
         )
-        .try_init();
+    }
+}
+
+struct FileWriterGuard<'a>(std::sync::MutexGuard<'a, RotatingFileWriter>);
+
+impl std::io::Write for FileWriterGuard<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
 }
 
 fn load_config() -> AppConfig {
@@ -197,7 +271,7 @@ fn load_config() -> AppConfig {
                     .unwrap_or(0);
                 let backup = path.with_file_name(format!("config.json.corrupt-{stamp}.bak"));
                 match std::fs::copy(&path, &backup) {
-                    Ok(_) => tracing::error!(
+                    Ok(()) => tracing::error!(
                         "could not load config at {} ({err}); the file was backed up to {} and defaults are in use — check the backup for lost settings (e.g. CurseForge API key, Microsoft client ID)",
                         path.display(),
                         backup.display()

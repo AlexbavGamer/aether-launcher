@@ -8,26 +8,52 @@
 //! 2. Fetch the loader profile: Fabric/Quilt from their meta
 //!    APIs, Forge/NeoForge from the Prism Meta
 //!    (`meta.prismlauncher.org/v1`, packages `net.minecraftforge`
-//!    / `net.neoforged` — ready-made profile: main class,
-//!    libraries with SHA-1/size, game arguments). No installer
-//!    is downloaded or run anywhere in this flow; the Meta is a
-//!    third-party dependency for version data, and every library
-//!    is still verified by hash/size before promotion. A version
-//!    missing from the Meta, or a Meta that does not answer,
-//!    fails the install honestly instead of falling back to an
-//!    installer. Forge/NeoForge on Minecraft older than 1.13 is
-//!    not supported by the Meta flow (LaunchWrapper +
+//!    / `net.neoforged` — profile: main class, libraries with
+//!    SHA-1/size, game arguments, **plus** the installer jar and
+//!    installer tooling from the Meta's `mavenFiles`). The Meta
+//!    is a third-party dependency for version data, and every
+//!    library is still verified by hash/size before promotion. A
+//!    version missing from the Meta, or a Meta that does not
+//!    answer, fails the install honestly instead of falling back
+//!    to an installer. Forge/NeoForge on Minecraft older than
+//!    1.13 is not supported by the Meta flow (LaunchWrapper +
 //!    `+tweakers`) and fails with `Unsupported`.
 //! 3. Download the profile's libraries into staging, validating
 //!    SHA-1/size when the upstream provides them (Fabric, and
 //!    Forge/NeoForge via the Meta) or via the maven `.sha1`
-//!    sidecar when it does not (Quilt).
+//!    sidecar when it does not (Quilt). For Forge/NeoForge the
+//!    `mavenFiles` are downloaded the same way, and the Vanilla
+//!    client jar is copied to the Maven path the ForgeWrapper
+//!    detector expects
+//!    (`libraries/com/mojang/minecraft/<mc>/minecraft-<mc>-client.jar`).
 //! 4. Extract any loader natives into the staging tree.
 //! 5. Write the normalized profile JSON into staging.
-//! 6. Verify every planned file exists in staging.
+//! 6. Verify every planned file exists in staging. For
+//!    Forge/NeoForge this also verifies the ForgeWrapper's
+//!    launch prerequisites (main class is the wrapper, `--fml.*`
+//!    arguments present, installer jar and client jar at their
+//!    Maven paths) — an install that would crash at launch with
+//!    "Unable to detect the forge installer!" fails here,
+//!    before promotion, instead of being marked installed.
 //! 7. Promote staging into the instance's `.minecraft` directory.
 //! 8. Record the loader files in SQLite and only then mark the
 //!    loader `Installed`.
+//!
+//! **Forge/NeoForge launch protocol.** The Meta profile is not
+//! a game profile: its main class is the ForgeWrapper, and the
+//! game launches *through* it (see `loader_manager::forgewrapper`).
+//! At first launch the wrapper detects the installer jar and the
+//! client jar from the libraries directory, reads
+//! `install_profile.json` from the installer jar and runs the
+//! Forge installer's own code (processors, mappings, libraries),
+//! then invokes `BootstrapLauncher`. The official standalone
+//! installer is never invoked. Running the installer jar's code
+//! inside the wrapper executes third-party Java (Forge/NeoForge's
+//! own installer) in the game process — exactly what Prism
+//! Launcher does, and the only way the Meta was designed to
+//! work; the alternative is no automatic Forge/NeoForge install
+//! at all. Forge asks users who automate its installation to
+//! support the project: <https://www.patreon.com/LexManos/>.
 //!
 //! Nothing is marked installed before step 8. On failure or
 //! cancellation the staging directory is kept (guarded by a
@@ -130,18 +156,28 @@ fn loader_display_name(kind: LoaderType) -> &'static str {
 }
 
 /// The main class(es) a loader is known to launch with (audit
-/// D-10). Forge also accepts the pre-1.13 LaunchWrapper main
-/// class, for profiles installed by hand from older versions;
-/// the Prism Meta flow itself only supports Forge 1.13+.
+/// D-10). Forge/NeoForge installed from the Prism Meta launch
+/// *through* the ForgeWrapper — that is the installed main
+/// class, and the wrapper prerequisites (installer jar, client
+/// jar, `--fml.*` arguments) are checked separately by
+/// `loader_manager::check_wrapper_prerequisites`. A profile
+/// installed by hand from the official installer launches
+/// through `BootstrapLauncher` (1.13+) or `LaunchWrapper`
+/// (pre-1.13) instead; `verify_loader_install` accepts those
+/// too, so a manual install still verifies.
 fn expected_main_classes(kind: LoaderType) -> &'static [&'static str] {
     match kind {
         LoaderType::Fabric => &["net.fabricmc.loader.impl.launch.knot.KnotClient"],
         LoaderType::Quilt => &["org.quiltmc.loader.impl.launch.knot.KnotClient"],
         LoaderType::Forge => &[
+            loader_manager::FORGEWRAPPER_MAIN_CLASS,
             "cpw.mods.bootstraplauncher.BootstrapLauncher",
             "net.minecraft.launchwrapper.Launch",
         ],
-        LoaderType::NeoForge => &["cpw.mods.bootstraplauncher.BootstrapLauncher"],
+        LoaderType::NeoForge => &[
+            loader_manager::FORGEWRAPPER_MAIN_CLASS,
+            "cpw.mods.bootstraplauncher.BootstrapLauncher",
+        ],
     }
 }
 
@@ -387,6 +423,29 @@ impl InstanceManager {
             &pid,
             &instance.game_version,
         )?;
+        // A Forge/NeoForge profile that launches through the
+        // ForgeWrapper is only verifiable when the wrapper can
+        // actually launch: installer jar and client jar at their
+        // Maven paths, `--fml.*` arguments present. This catches
+        // installs left behind by the old code (wrapper profile
+        // with no installer files on disk) instead of letting
+        // them crash at launch. A profile installed by hand from
+        // the official installer (BootstrapLauncher main class)
+        // skips this check — the wrapper is not involved there.
+        if profile.main_class == loader_manager::FORGEWRAPPER_MAIN_CLASS {
+            loader_manager::check_wrapper_prerequisites(
+                loader.kind,
+                &profile,
+                &mc_dir,
+                &instance.game_version,
+                &loader.version,
+            )
+            .map_err(|e| {
+                LauncherError::validation(format!(
+                    "the installed loader cannot launch: {e} — install the loader again"
+                ))
+            })?;
+        }
         if !unverified.is_empty() {
             info!(
                 instance_id = %id,
@@ -434,6 +493,20 @@ impl InstanceManager {
             tokio::fs::remove_dir_all(&profile_dir)
                 .await
                 .map_err(|e| LauncherError::Io(e.to_string()))?;
+        }
+        // Forge/NeoForge: the Vanilla client jar copy at its
+        // Maven path (`libraries/com/mojang/minecraft/<mc>/…`)
+        // exists only for the wrapper — remove it with the
+        // loader. The Vanilla client at `versions/<mc>/<mc>.jar`
+        // stays. Best effort: a missing copy is not an error.
+        if matches!(loader.kind, LoaderType::Forge | LoaderType::NeoForge) {
+            let client_copy = PathBuf::from(&instance.game_directory)
+                .join(".minecraft")
+                .join("libraries")
+                .join(loader_manager::minecraft_client_maven_path(
+                    &instance.game_version,
+                ));
+            let _ = tokio::fs::remove_file(&client_copy).await;
         }
         let conn = self.connect()?;
         installed_files::delete_loader_files(&conn, &id)?;
@@ -745,13 +818,20 @@ impl LoaderInstaller {
         let profile_id = profile.id.clone();
         let mc_version = instance.game_version.clone();
 
-        // Download the profile's libraries.
+        // Download the profile's libraries, and for
+        // Forge/NeoForge the installer files (`mavenFiles`) the
+        // same way (same hash/size validation, same staging
+        // tree). The installer files are not launch classpath —
+        // the ForgeWrapper loads them from the libraries
+        // directory — but they must be present or the launch
+        // fails with "Unable to detect the forge installer!".
         self.check_cancelled(job_id, cancel).await?;
         self.set_stage(job_id, "Baixando bibliotecas do loader")
             .await?;
         let total_bytes: u64 = profile
             .libraries
             .iter()
+            .chain(profile.maven_files.iter())
             .filter_map(|l| {
                 l.downloads
                     .as_ref()
@@ -771,114 +851,49 @@ impl LoaderInstaller {
         let counter = Arc::new(ByteCounter::default());
         let lib_root = mc_dir.join("libraries");
 
-        let mut downloaded: Vec<(String, Option<String>, Option<u64>, bool)> = Vec::new();
-        for (i, library) in profile.libraries.iter().enumerate() {
-            self.check_cancelled(job_id, cancel).await?;
-            let Some(artifact) = library.downloads.as_ref().and_then(|d| d.artifact.as_ref())
-            else {
-                continue;
-            };
-            let _ = progress_tx
-                .try_send(ProgressMsg::Stage(format!(
-                    "Baixando bibliotecas do loader ({}/{})",
-                    i + 1,
-                    profile.libraries.len()
-                )))
-                .ok();
-            // A library without an upstream hash (Quilt) is
-            // verified through the maven `.sha1` sidecar when
-            // one exists; otherwise it is downloaded unverified
-            // and its real hash is recorded below, flagged
-            // `unverified` in the persisted profile (D-7).
-            let expected_sha1 = if artifact.sha1.is_empty() {
-                self.loader_manager.fetch_library_sha1(&artifact.url).await
-            } else {
-                Some(artifact.sha1.clone())
-            };
-            let expected_size = if artifact.size > 0 {
-                Some(artifact.size)
-            } else {
-                None
-            };
-            let destination = lib_root.join(&artifact.path);
-            let tx = progress_tx.clone();
-            let counter = Arc::clone(&counter);
-            let cancel_flag = Arc::clone(cancel);
-            self.downloads
-                .download(
-                    &DownloadRequest {
-                        url: artifact.url.clone(),
-                        destination: destination.clone(),
-                        expected_sha1: expected_sha1.clone(),
-                        expected_size,
-                    },
-                    |progress| {
-                        let _ = tx.try_send(ProgressMsg::Bytes {
-                            downloaded: counter.aggregate(progress.downloaded),
-                        });
-                    },
-                    &cancel_flag,
-                )
-                .await?;
-            counter.add(expected_size.unwrap_or(0));
-            // Record the real hash/size of what was downloaded,
-            // so the persisted profile is fully verifiable.
-            let bytes = tokio::fs::read(&destination).await?;
-            let actual_sha1 = sha1_hex(&bytes);
-            // D-7: no upstream hash and no `.sha1` sidecar — the
-            // download could not be verified against anything.
-            // The hash computed here is still recorded (it lets
-            // later verifies detect tampering), but the profile
-            // flags the library `unverified` so the self-computed
-            // hash is never mistaken for a verified upstream one.
-            let unverified = expected_sha1.is_none();
-            if let Some(expected) = &expected_sha1 {
-                if actual_sha1 != *expected {
-                    return Err(LoaderInstallError::Launcher(LauncherError::Operation(
-                        format!(
-                            "hash mismatch for loader library {}: expected sha1 {expected}, got {actual_sha1}",
-                            library.name
-                        ),
-                    )));
-                }
-            } else {
-                warn!(
-                    library = %library.name,
-                    "loader library installed without upstream hash verification; \
-                     recorded as unverified in the loader profile"
-                );
-            }
-            downloaded.push((
-                library.name.clone(),
-                Some(actual_sha1),
-                Some(bytes.len() as u64),
-                unverified,
-            ));
+        self.download_library_list(
+            job_id,
+            &mut profile.libraries,
+            &lib_root,
+            &progress_tx,
+            &counter,
+            cancel,
+            "Baixando bibliotecas do loader",
+        )
+        .await?;
+        if !profile.maven_files.is_empty() {
+            self.download_library_list(
+                job_id,
+                &mut profile.maven_files,
+                &lib_root,
+                &progress_tx,
+                &counter,
+                cancel,
+                "Baixando arquivos do instalador",
+            )
+            .await?;
         }
         drop(progress_tx);
         let _ = reporter_handle.await;
         self.check_cancelled(job_id, cancel).await?;
 
-        // Fill the profile with the real hashes/sizes, flagging
-        // the libraries that were downloaded without an upstream
-        // hash (D-7).
-        for library in profile.libraries.iter_mut() {
-            let Some((_, sha1, size, unverified)) = downloaded
-                .iter()
-                .find(|(name, _, _, _)| name == &library.name)
-            else {
-                continue;
-            };
-            if let Some(artifact) = library.downloads.as_mut().and_then(|d| d.artifact.as_mut()) {
-                if let Some(sha1) = sha1 {
-                    artifact.sha1 = sha1.clone();
-                }
-                if let Some(size) = size {
-                    artifact.size = *size;
-                }
-                artifact.unverified = *unverified;
-            }
-        }
+        // Forge/NeoForge: the ForgeWrapper locates the Vanilla
+        // client jar at its Maven path under `libraries`
+        // (`com/mojang/minecraft/<mc>/minecraft-<mc>-client.jar`),
+        // not at `versions/<mc>/<mc>.jar` — copy the installed
+        // client there so the wrapper can find it at launch.
+        // The copy is recorded below (kind
+        // `loader_minecraft_client`) and removed with the loader.
+        let client_copy = if !profile.maven_files.is_empty() {
+            self.set_stage(job_id, "Preparando jar do Minecraft")
+                .await?;
+            Some(
+                self.stage_minecraft_client_jar(&mc_dir, &target_mc, &mc_version)
+                    .await?,
+            )
+        } else {
+            None
+        };
 
         // Extract any loader natives into the staging tree (same
         // natives directory the Vanilla install uses).
@@ -920,6 +935,23 @@ impl LoaderInstaller {
         self.set_stage(job_id, "Validando arquivos").await?;
         self.verify_staging(profile, &mc_dir, &native_plans, &natives_dir)
             .await?;
+        // Forge/NeoForge: the ForgeWrapper's launch prerequisites
+        // in staging (main class is the wrapper, `--fml.*`
+        // arguments present, installer jar and client jar at
+        // their Maven paths). An install that would crash at
+        // launch with "Unable to detect the forge installer!"
+        // fails here, before promotion, instead of being marked
+        // installed. No-op for Fabric/Quilt.
+        if let Some(loader) = &instance.loader {
+            loader_manager::check_wrapper_prerequisites(
+                loader.kind,
+                profile,
+                &mc_dir,
+                &mc_version,
+                &loader.version,
+            )
+            .map_err(LoaderInstallError::Loader)?;
+        }
 
         // Promote staging into the instance directory.
         self.set_stage(job_id, "Instalando arquivos").await?;
@@ -939,6 +971,31 @@ impl LoaderInstaller {
                     Some(artifact.size),
                 ));
             }
+        }
+        // Installer files (`mavenFiles`): same shape, a distinct
+        // kind so the record says what the file is for.
+        for library in &profile.maven_files {
+            if let Some(artifact) = library.downloads.as_ref().and_then(|d| d.artifact.as_ref()) {
+                files.push(InstalledFile::new(
+                    instance.id,
+                    "loader_maven_file",
+                    format!("libraries/{}", artifact.path),
+                    Some(artifact.sha1.clone()),
+                    Some(artifact.size),
+                ));
+            }
+        }
+        if let Some((sha1, size)) = &client_copy {
+            files.push(InstalledFile::new(
+                instance.id,
+                "loader_minecraft_client",
+                format!(
+                    "libraries/{}",
+                    loader_manager::minecraft_client_maven_path(&mc_version)
+                ),
+                Some(sha1.clone()),
+                Some(*size),
+            ));
         }
         files.push(InstalledFile::new(
             instance.id,
@@ -961,6 +1018,169 @@ impl LoaderInstaller {
         self.sink.emit(event, payload);
         self.jobs.complete(job_id).await?;
         Ok(())
+    }
+
+    /// Download one list of libraries into `lib_root` (the
+    /// staging libraries directory), validating SHA-1/size and
+    /// filling each entry with the real hash/size of what was
+    /// downloaded. Used for the profile's libraries and, for
+    /// Forge/NeoForge, for the installer files (`mavenFiles`) —
+    /// same validation, same staging tree, only the progress
+    /// label differs.
+    #[allow(clippy::too_many_arguments)]
+    async fn download_library_list(
+        &self,
+        job_id: Uuid,
+        libraries: &mut [metadata_parser::Library],
+        lib_root: &Path,
+        progress_tx: &mpsc::Sender<ProgressMsg>,
+        counter: &Arc<ByteCounter>,
+        cancel: &Arc<AtomicBool>,
+        stage_label: &str,
+    ) -> Result<()> {
+        let mut downloaded: Vec<(String, Option<String>, Option<u64>, bool)> = Vec::new();
+        for (i, library) in libraries.iter().enumerate() {
+            self.check_cancelled(job_id, cancel).await?;
+            let Some(artifact) = library.downloads.as_ref().and_then(|d| d.artifact.as_ref())
+            else {
+                continue;
+            };
+            let _ = progress_tx
+                .try_send(ProgressMsg::Stage(format!(
+                    "{stage_label} ({}/{})",
+                    i + 1,
+                    libraries.len()
+                )))
+                .ok();
+            // A library without an upstream hash (Quilt) is
+            // verified through the maven `.sha1` sidecar when
+            // one exists; otherwise it is downloaded unverified
+            // and its real hash is recorded below, flagged
+            // `unverified` in the persisted profile (D-7).
+            let expected_sha1 = if artifact.sha1.is_empty() {
+                self.loader_manager.fetch_library_sha1(&artifact.url).await
+            } else {
+                Some(artifact.sha1.clone())
+            };
+            let expected_size = if artifact.size > 0 {
+                Some(artifact.size)
+            } else {
+                None
+            };
+            let destination = lib_root.join(&artifact.path);
+            let tx = progress_tx.clone();
+            let counter = Arc::clone(counter);
+            let cancel_flag = Arc::clone(cancel);
+            self.downloads
+                .download(
+                    &DownloadRequest {
+                        url: artifact.url.clone(),
+                        destination: destination.clone(),
+                        expected_sha1: expected_sha1.clone(),
+                        expected_size,
+                    },
+                    |progress| {
+                        let _ = tx.try_send(ProgressMsg::Bytes {
+                            downloaded: counter.aggregate(progress.downloaded),
+                        });
+                    },
+                    &cancel_flag,
+                )
+                .await?;
+            counter.add(expected_size.unwrap_or(0));
+            // Record the real hash/size of what was downloaded,
+            // so the persisted profile is fully verifiable.
+            // Hash by streaming the file (64 KiB chunks) instead
+            // of reading it whole into memory.
+            let actual_sha1 = download_manager::sha1_file(&destination).await?;
+            let actual_size = tokio::fs::metadata(&destination).await?.len();
+            // D-7: no upstream hash and no `.sha1` sidecar — the
+            // download could not be verified against anything.
+            // The hash computed here is still recorded (it lets
+            // later verifies detect tampering), but the profile
+            // flags the library `unverified` so the self-computed
+            // hash is never mistaken for a verified upstream one.
+            let unverified = expected_sha1.is_none();
+            if let Some(expected) = &expected_sha1 {
+                if actual_sha1 != *expected {
+                    return Err(LoaderInstallError::Launcher(LauncherError::Operation(
+                        format!(
+                            "hash mismatch for loader library {}: expected sha1 {expected}, got {actual_sha1}",
+                            library.name
+                        ),
+                    )));
+                }
+            } else {
+                warn!(
+                    library = %library.name,
+                    "loader library installed without upstream hash verification; \
+                     recorded as unverified in the loader profile"
+                );
+            }
+            downloaded.push((
+                library.name.clone(),
+                Some(actual_sha1),
+                Some(actual_size),
+                unverified,
+            ));
+        }
+        // Fill the list with the real hashes/sizes, flagging
+        // the entries that were downloaded without an upstream
+        // hash (D-7).
+        for library in libraries.iter_mut() {
+            let Some((_, sha1, size, unverified)) = downloaded
+                .iter()
+                .find(|(name, _, _, _)| name == &library.name)
+            else {
+                continue;
+            };
+            if let Some(artifact) = library.downloads.as_mut().and_then(|d| d.artifact.as_mut()) {
+                if let Some(sha1) = sha1 {
+                    artifact.sha1 = sha1.clone();
+                }
+                if let Some(size) = size {
+                    artifact.size = *size;
+                }
+                artifact.unverified = *unverified;
+            }
+        }
+        Ok(())
+    }
+
+    /// Copy the installed Vanilla client jar into staging at the
+    /// Maven path the ForgeWrapper detector expects
+    /// (`libraries/com/mojang/minecraft/<mc>/minecraft-<mc>-client.jar`).
+    /// Returns the (SHA-1, size) of the copied file for the
+    /// SQLite record. The source is the instance's
+    /// already-installed (and hash-validated) client jar; a
+    /// missing source means the Vanilla install is incomplete
+    /// and the loader install fails honestly.
+    async fn stage_minecraft_client_jar(
+        &self,
+        staging_mc: &Path,
+        target_mc: &Path,
+        mc_version: &str,
+    ) -> Result<(String, u64)> {
+        let client_path = loader_manager::minecraft_client_maven_path(mc_version);
+        let source = target_mc
+            .join("versions")
+            .join(mc_version)
+            .join(format!("{mc_version}.jar"));
+        let destination = staging_mc.join("libraries").join(&client_path);
+        if !source.is_file() {
+            return Err(LoaderInstallError::Launcher(LauncherError::validation(
+                format!(
+                    "the Vanilla client jar is missing at {} — install the game again before installing the loader",
+                    source.display()
+                ),
+            )));
+        }
+        if let Some(parent) = destination.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+        tokio::fs::copy(&source, &destination).await?;
+        let bytes = tokio::fs::read(&destination).await?;
+        Ok((sha1_hex(&bytes), bytes.len() as u64))
     }
 
     /// Re-validate staging before promotion. Existence alone is
@@ -990,7 +1210,7 @@ impl LoaderInstaller {
                     && serde_json::from_slice::<serde_json::Value>(&bytes).is_ok() => {}
             _ => problems.push(format!("versions/{profile_id}/{profile_id}.json")),
         }
-        for library in &profile.libraries {
+        for library in profile.libraries.iter().chain(profile.maven_files.iter()) {
             if let Some(artifact) = library.downloads.as_ref().and_then(|d| d.artifact.as_ref()) {
                 let path = mc_dir.join("libraries").join(&artifact.path);
                 let valid = if artifact.sha1.is_empty() {

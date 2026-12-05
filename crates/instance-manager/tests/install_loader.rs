@@ -5,8 +5,10 @@
 //! with the merged profile), Quilt (hash-less libraries verified
 //! via the maven `.sha1` sidecar), Forge/NeoForge install via
 //! the Prism Meta (index + version JSON, library download with
-//! hash validation, Meta missing / bad profile / hash mismatch
-//! failing honestly, and the pre-1.13 unsupported case),
+//! hash validation, `mavenFiles` download + Vanilla client jar
+//! copy to the Maven path the ForgeWrapper expects, Meta missing
+//! / bad profile / hash mismatch / missing `mavenFiles` failing
+//! honestly, and the pre-1.13 unsupported case),
 //! manual-install verification, removal, and the launch guards.
 //!
 //! Unix-only: the fake java is a shell script.
@@ -159,6 +161,15 @@ async fn mark_vanilla_installed(
     std::fs::write(
         version_dir.join(format!("{mc_version}.json")),
         serde_json::to_string(&vanilla).unwrap(),
+    )
+    .unwrap();
+    // The loader install copies the Vanilla client jar to the
+    // Maven path the ForgeWrapper expects, so the hand-installed
+    // Vanilla base needs a client jar too (fake bytes — the copy
+    // is a local file copy, never hash-checked against Mojang).
+    std::fs::write(
+        version_dir.join(format!("{mc_version}.jar")),
+        format!("fake-client-jar-bytes-{mc_version}"),
     )
     .unwrap();
     let config_path = Path::new(&installed.game_directory).join("instance.json");
@@ -421,6 +432,8 @@ fn serve_quilt(server: &FixtureServer) {
 /// match the fake jar bytes served at its Maven path (same idea
 /// as `serve_loader_profile`, for the Meta document shape:
 /// `libraries[].downloads.artifact.{sha1,size,url}`).
+/// The `mavenFiles` (installer jar + installer tooling) are
+/// rewritten the same way — the install downloads them too.
 /// `mutate` lets a test tamper with the served document (wrong
 /// hash, wrong game version) before it is served.
 fn serve_meta_profile(
@@ -431,16 +444,21 @@ fn serve_meta_profile(
 ) {
     let base = server.base_url.clone();
     let mut meta: Value = serde_json::from_str(meta_fixture).unwrap();
-    for library in meta["libraries"].as_array_mut().unwrap() {
-        let name = library["name"].as_str().unwrap().to_string();
-        let path = maven_path(&name);
-        let bytes = format!("fake-jar-bytes-{name}").into_bytes();
-        let hash = sha1_hex(&bytes);
-        server.serve(&format!("/{path}"), bytes.clone());
-        let artifact = &mut library["downloads"]["artifact"];
-        artifact["url"] = Value::String(format!("{base}/{path}"));
-        artifact["sha1"] = Value::String(hash);
-        artifact["size"] = Value::Number(bytes.len().into());
+    for key in ["libraries", "mavenFiles"] {
+        let Some(list) = meta.get_mut(key).and_then(|v| v.as_array_mut()) else {
+            continue;
+        };
+        for library in list.iter_mut() {
+            let name = library["name"].as_str().unwrap().to_string();
+            let path = maven_path(&name);
+            let bytes = format!("fake-jar-bytes-{name}").into_bytes();
+            let hash = sha1_hex(&bytes);
+            server.serve(&format!("/{path}"), bytes.clone());
+            let artifact = &mut library["downloads"]["artifact"];
+            artifact["url"] = Value::String(format!("{base}/{path}"));
+            artifact["sha1"] = Value::String(hash);
+            artifact["size"] = Value::Number(bytes.len().into());
+        }
     }
     mutate(&mut meta);
     server.serve(meta_path, serde_json::to_vec(&meta).unwrap());
@@ -865,11 +883,42 @@ async fn forge_install_via_prism_meta() {
             .exists(),
         "meta library was not promoted"
     );
+    // The installer jar and the installer tooling (`mavenFiles`)
+    // are downloaded to their Maven paths — without them the
+    // ForgeWrapper cannot launch ("Unable to detect the forge
+    // installer!").
+    assert!(
+        mc.join(
+            "libraries/net/minecraftforge/forge/1.20.1-47.2.0/forge-1.20.1-47.2.0-installer.jar"
+        )
+        .exists(),
+        "installer jar was not promoted"
+    );
+    assert!(
+        mc.join("libraries/net/minecraftforge/installertools/1.3.0/installertools-1.3.0.jar")
+            .exists(),
+        "installertools were not promoted"
+    );
+    // The Vanilla client jar is copied to the Maven path the
+    // ForgeWrapper detector expects (not `versions/<mc>/<mc>.jar`).
+    assert!(
+        mc.join("libraries/com/mojang/minecraft/1.20.1/minecraft-1.20.1-client.jar")
+            .exists(),
+        "client jar copy was not promoted"
+    );
     // Loader files recorded alongside the Vanilla ones.
     let conn = launcher_storage::open(&manager.config().database_path()).unwrap();
     let files = launcher_storage::installed_files::list_for_instance(&conn, &instance.id).unwrap();
     assert!(files.iter().any(|f| f.kind == "loader_profile"));
     assert!(files.iter().any(|f| f.kind == "loader_library"));
+    assert!(
+        files.iter().any(|f| f.kind == "loader_maven_file"),
+        "installer files were not recorded"
+    );
+    assert!(
+        files.iter().any(|f| f.kind == "loader_minecraft_client"),
+        "client jar copy was not recorded"
+    );
     // Staging is removed on success.
     assert!(
         !root
@@ -1122,6 +1171,60 @@ async fn forge_install_bad_meta_profile_is_not_promoted() {
 }
 
 #[tokio::test]
+async fn forge_install_meta_without_maven_files_fails_honestly() {
+    let server = FixtureServer::start().await;
+    build_vanilla_fixtures(&server);
+    serve_1201_manifest(&server);
+    serve_forge_index(&server);
+    // The Meta document has libraries but no `mavenFiles`: the
+    // ForgeWrapper would have no installer jar to detect, so the
+    // install must fail at fetch time — not produce an install
+    // that only crashes at launch.
+    serve_meta_profile(
+        &server,
+        "/net.minecraftforge/47.2.0.json",
+        include_str!("../../../tests/fixtures/loaders/forge-meta-47.2.0.json"),
+        |meta| {
+            meta.as_object_mut().unwrap().remove("mavenFiles");
+        },
+    );
+    let (root, manager) = setup("forge-meta-no-maven-files", &server).await;
+
+    let instance = manager
+        .create_instance(CreateInstanceInput {
+            name: "Forge Test".to_string(),
+            game_version: "1.20.1".to_string(),
+            loader: Some(launcher_core::Loader {
+                kind: LoaderType::Forge,
+                version: "47.2.0".to_string(),
+            }),
+            memory_min_mb: None,
+            memory_max_mb: None,
+            resolution: None,
+            java_executable: None,
+        })
+        .await
+        .unwrap();
+    mark_vanilla_installed(&manager, &instance, 21).await;
+
+    let job = manager
+        .install_loader(instance.id, LoaderType::Forge, "47.2.0".to_string())
+        .await
+        .unwrap();
+    let job = wait_for_job(&manager, job.id).await;
+    assert_eq!(job.state, JobState::Failed);
+    let message = job.error.as_ref().unwrap().message.clone();
+    assert!(message.contains("mavenFiles"), "message: {message}");
+    let failed = manager.get_instance(instance.id).unwrap();
+    assert_eq!(failed.loader_install_status, InstallStatus::Failed);
+    assert!(
+        !root
+            .join("instances/forge-test/.minecraft/versions/1.20.1-forge-47.2.0")
+            .exists()
+    );
+}
+
+#[tokio::test]
 async fn neoforge_install_via_prism_meta() {
     let server = FixtureServer::start().await;
     build_vanilla_fixtures(&server);
@@ -1185,6 +1288,29 @@ async fn neoforge_install_via_prism_meta() {
             .exists(),
         "meta library was not promoted"
     );
+    // Installer jar, installer tooling and the client jar copy
+    // at its Maven path — the ForgeWrapper's launch inputs.
+    assert!(
+        mc.join("libraries/net/neoforged/neoforge/21.1.133/neoforge-21.1.133-installer.jar")
+            .exists(),
+        "installer jar was not promoted"
+    );
+    assert!(
+        mc.join(
+            "libraries/net/neoforged/installertools/installertools/2.1.2/installertools-2.1.2.jar"
+        )
+        .exists(),
+        "installertools were not promoted"
+    );
+    assert!(
+        mc.join("libraries/com/mojang/minecraft/1.21.1/minecraft-1.21.1-client.jar")
+            .exists(),
+        "client jar copy was not promoted"
+    );
+    let conn = launcher_storage::open(&manager.config().database_path()).unwrap();
+    let files = launcher_storage::installed_files::list_for_instance(&conn, &instance.id).unwrap();
+    assert!(files.iter().any(|f| f.kind == "loader_maven_file"));
+    assert!(files.iter().any(|f| f.kind == "loader_minecraft_client"));
 
     // Launch uses the merged profile: ForgeWrapper as the main
     // class and the NeoForge libraries on the classpath.
@@ -1335,6 +1461,114 @@ async fn verify_forge_install_after_manual_install() {
         err.to_string().contains("missing"),
         "unexpected error: {err}"
     );
+}
+
+#[tokio::test]
+async fn verify_forge_install_missing_installer_jar_fails() {
+    let server = FixtureServer::start().await;
+    build_vanilla_fixtures(&server);
+    serve_1201_manifest(&server);
+    serve_forge_index(&server);
+    serve_meta_profile(
+        &server,
+        "/net.minecraftforge/47.2.0.json",
+        include_str!("../../../tests/fixtures/loaders/forge-meta-47.2.0.json"),
+        |_| {},
+    );
+    let (root, manager) = setup("forge-verify-no-installer", &server).await;
+
+    let instance = manager
+        .create_instance(CreateInstanceInput {
+            name: "Forge Test".to_string(),
+            game_version: "1.20.1".to_string(),
+            loader: Some(launcher_core::Loader {
+                kind: LoaderType::Forge,
+                version: "47.2.0".to_string(),
+            }),
+            memory_min_mb: None,
+            memory_max_mb: None,
+            resolution: None,
+            java_executable: None,
+        })
+        .await
+        .unwrap();
+    mark_vanilla_installed(&manager, &instance, 21).await;
+    let job = manager
+        .install_loader(instance.id, LoaderType::Forge, "47.2.0".to_string())
+        .await
+        .unwrap();
+    let job = wait_for_job(&manager, job.id).await;
+    assert_eq!(job.state, JobState::Completed);
+
+    // The fixture server serves over plain HTTP, but
+    // `validate_installed_profile` re-parses the persisted
+    // profile and requires HTTPS library URLs (real Meta URLs
+    // are HTTPS). Rewrite the recorded URLs to a dummy HTTPS
+    // origin so verification reaches the wrapper check — the
+    // thing under test here is the missing installer jar, not
+    // the URL scheme.
+    let mc = Path::new(&instance.game_directory).join(".minecraft");
+    let profile_path = mc
+        .join("versions")
+        .join("1.20.1-forge-47.2.0")
+        .join("1.20.1-forge-47.2.0.json");
+    let mut profile: Value =
+        serde_json::from_str(&std::fs::read_to_string(&profile_path).unwrap()).unwrap();
+    fn rewrite_urls(value: &mut Value) {
+        match value {
+            Value::Object(map) => {
+                for (key, v) in map.iter_mut() {
+                    if key == "url" {
+                        if let Value::String(url) = v {
+                            if let Some(rest) = url.strip_prefix("http://127.0.0.1:") {
+                                if let Some((_port, path)) = rest.split_once('/') {
+                                    *url = format!("https://example.invalid/{path}");
+                                }
+                            }
+                        }
+                    } else {
+                        rewrite_urls(v);
+                    }
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    rewrite_urls(item);
+                }
+            }
+            _ => {}
+        }
+    }
+    rewrite_urls(&mut profile);
+    std::fs::write(
+        &profile_path,
+        serde_json::to_string_pretty(&profile).unwrap(),
+    )
+    .unwrap();
+
+    // The old, broken shape: a ForgeWrapper profile on disk
+    // with no installer jar — the install that used to "pass"
+    // and only crash at launch. Verification must catch it.
+    std::fs::remove_file(mc.join(
+        "libraries/net/minecraftforge/forge/1.20.1-47.2.0/forge-1.20.1-47.2.0-installer.jar",
+    ))
+    .unwrap();
+    let mut broken = manager.get_instance(instance.id).unwrap();
+    broken.loader_install_status = InstallStatus::NotInstalled;
+    broken.touch();
+    let conn = launcher_storage::open(&manager.config().database_path()).unwrap();
+    launcher_storage::instances::update(&conn, &broken).unwrap();
+    let config_path = Path::new(&instance.game_directory).join("instance.json");
+    std::fs::write(&config_path, serde_json::to_string_pretty(&broken).unwrap()).unwrap();
+    let err = manager
+        .verify_loader_install(instance.id)
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("installer"),
+        "unexpected error: {err}"
+    );
+    let _ = root;
 }
 
 #[tokio::test]

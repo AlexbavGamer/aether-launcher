@@ -7,10 +7,13 @@
 //!   components: `21.1.x` is Minecraft 1.21.1, `20.2.x` is 1.20.2,
 //!   `21.4.x` is 1.21.4.
 //! - Install: `GET {meta}/net.neoforged/{version}.json`
-//!   (ready-made profile: main class, libraries with SHA-1/size,
-//!   game arguments). Fully automated — no installer is
-//!   downloaded or run. See `meta.rs` for the schema and what is
-//!   (and is not) mapped.
+//!   (profile: main class, libraries with SHA-1/size, game
+//!   arguments) **plus** the installer jar and installer
+//!   tooling from the Meta's `mavenFiles` — the game launches
+//!   through the ForgeWrapper (see `forgewrapper`), which runs
+//!   the NeoForge installer's own code at first launch. The
+//!   official standalone installer is never invoked. See
+//!   `meta.rs` for the schema and what is (and is not) mapped.
 
 use launcher_core::LoaderType;
 

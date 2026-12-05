@@ -43,7 +43,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use download_manager::{DownloadManager, DownloadRequest};
+use download_manager::{DownloadManager, DownloadRequest, sha1_file};
 use launcher_core::{
     EventPayload, InstallStatus, Instance, InstanceChange, JobError, JobState, JobType,
     LauncherError, Loader, LoaderType, ModpackInfo,
@@ -53,8 +53,8 @@ use launcher_storage::instances as instance_store;
 use modpack_manager::{
     ImportedModpack, ModpackError, ModpackFileRef, ModpackFormat, ModpackManager, ModpackProvider,
     ModpackSummary, ModpackVersion, ParsedModpack, ProviderKind, ProviderStatus, SearchFilters,
-    ShareCodeOutcome, decode_share_code, encode_share_code_for_record, inspect_archive,
-    parsed_modpack_from_share_code, resolve_files,
+    ShareCodeOutcome, decode_share_code, encode_share_code_for_record, extract_overrides_file,
+    inspect_archive_file, parsed_modpack_from_share_code, resolve_files,
 };
 use thiserror::Error;
 use tokio::sync::mpsc;
@@ -69,8 +69,14 @@ use crate::loader::LoaderInstaller;
 use crate::validate_instance_name;
 
 /// Maximum size of a modpack archive accepted for import (2 GiB).
-/// Checked from the file metadata *before* the archive is read
-/// into memory, so an oversized file cannot exhaust RAM.
+/// Checked from the file metadata *before* the archive is opened,
+/// and the archive is never loaded whole into memory: inspection
+/// and override extraction stream from the file on disk. An
+/// oversized file is refused before any byte of it is read, so it
+/// cannot exhaust RAM (a whole-archive `Vec<u8>` next to the game
+/// install used to abort the process with an out-of-memory
+/// failure — and with no console or log file, the user only saw
+/// the app close).
 pub const MAX_IMPORT_ARCHIVE_BYTES: u64 = 2 << 30;
 
 /// Where a modpack import comes from.
@@ -249,7 +255,8 @@ impl InstanceManager {
         let payload = decode_share_code(code).map_err(modpack_err)?;
         let (manifest, record) = parsed_modpack_from_share_code(&payload);
         let prepared = PreparedImport {
-            archive_bytes: None,
+            archive_path: None,
+            archive_is_temp: false,
             manifest,
             record,
         };
@@ -312,10 +319,10 @@ impl InstanceManager {
         with_modpack.touch();
         self.persist_instance(&with_modpack)?;
 
-        let staging_archive = match &prepared.archive_bytes {
-            Some(bytes) => Some(
+        let staging_archive = match &prepared.archive_path {
+            Some(source) => Some(
                 self.modpack_installer
-                    .stage_archive(instance.id, bytes)
+                    .stage_archive_file(instance.id, source, prepared.archive_is_temp)
                     .await?,
             ),
             // A share-code import has no archive: the installer
@@ -356,7 +363,8 @@ impl InstanceManager {
         match &request.source {
             ImportSource::Zip { zip_path } => {
                 // Reject an oversized archive from its metadata
-                // before reading it whole into memory.
+                // before opening it, and inspect it from disk —
+                // the archive is never read whole into memory.
                 let size = tokio::fs::metadata(zip_path)
                     .await
                     .map(|m| m.len())
@@ -366,10 +374,7 @@ impl InstanceManager {
                         "modpack archive is {size} bytes, more than the limit of {MAX_IMPORT_ARCHIVE_BYTES}"
                     )));
                 }
-                let bytes = tokio::fs::read(zip_path)
-                    .await
-                    .map_err(|e| LauncherError::Io(e.to_string()))?;
-                let inspected = inspect_archive(&bytes).map_err(modpack_err)?;
+                let inspected = inspect_archive_file(zip_path).map_err(modpack_err)?;
                 let record = ImportedModpack {
                     provider: None,
                     format: inspected.manifest.format,
@@ -384,7 +389,8 @@ impl InstanceManager {
                     source: None,
                 };
                 Ok(PreparedImport {
-                    archive_bytes: Some(bytes),
+                    archive_path: Some(zip_path.clone()),
+                    archive_is_temp: false,
                     manifest: inspected.manifest,
                     record,
                 })
@@ -423,12 +429,20 @@ impl InstanceManager {
                         ))
                     })?;
                 let url = file.url.clone().unwrap_or_default();
-                let bytes = self
+                let archive_path = self
                     .modpack_installer
                     .download_archive(&url, file.sha1.clone(), file.size)
                     .await
                     .map_err(|e| LauncherError::Operation(e.to_string()))?;
-                let inspected = inspect_archive(&bytes).map_err(modpack_err)?;
+                // A download that fails inspection leaves no
+                // temporary file behind.
+                let inspected = match inspect_archive_file(&archive_path) {
+                    Ok(inspected) => inspected,
+                    Err(err) => {
+                        let _ = tokio::fs::remove_file(&archive_path).await;
+                        return Err(modpack_err(err));
+                    }
+                };
                 // The downloaded archive is authoritative for the
                 // game version / loader: a provider version whose
                 // archive disagrees with the listing is rejected
@@ -447,7 +461,8 @@ impl InstanceManager {
                     source: None,
                 };
                 Ok(PreparedImport {
-                    archive_bytes: Some(bytes),
+                    archive_path: Some(archive_path),
+                    archive_is_temp: true,
                     manifest: inspected.manifest,
                     record,
                 })
@@ -521,10 +536,17 @@ impl InstanceManager {
 }
 
 struct PreparedImport {
-    /// The archive bytes, when the import came from a ZIP or a
-    /// provider version. `None` for a share-code import, which
-    /// has no archive (and therefore no overrides to extract).
-    archive_bytes: Option<Vec<u8>>,
+    /// Path of the archive to import: the user's ZIP on disk, or
+    /// the temporary download for a provider version. `None` for
+    /// a share-code import, which has no archive (and therefore
+    /// no overrides to extract). The archive is referenced by
+    /// path, never held in memory — it can be up to 2 GiB.
+    archive_path: Option<PathBuf>,
+    /// `true` when `archive_path` is a temporary provider
+    /// download that the staging step may move (delete) instead
+    /// of copying; `false` for the user's own ZIP, which must
+    /// never be moved or deleted.
+    archive_is_temp: bool,
     manifest: ParsedModpack,
     record: ImportedModpack,
 }
@@ -605,14 +627,16 @@ impl ModpackInstaller {
         self
     }
 
-    /// Download a provider archive to memory (used while
-    /// preparing a provider import).
+    /// Download a provider archive to a temporary file (used
+    /// while preparing a provider import). Returns the path of
+    /// the downloaded file; the caller inspects it from disk and
+    /// stages it. The archive is never loaded into memory.
     pub async fn download_archive(
         &self,
         url: &str,
         sha1: Option<String>,
         size: Option<u64>,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<PathBuf> {
         let path = self
             .config
             .effective_data_root()
@@ -644,22 +668,24 @@ impl ModpackInstaller {
                 ),
             )));
         }
-        let bytes = tokio::fs::read(&path).await?;
-        let _ = tokio::fs::remove_file(&path).await;
-        Ok(bytes)
+        Ok(path)
     }
 
-    /// Stage an inspected archive under the modpack staging
-    /// directory so the background import can read it. This is
-    /// deliberately *not* under the instance's Vanilla staging
-    /// directory (`staging/<instance-id>`): the Vanilla installer
-    /// clears that directory when its version marker differs,
-    /// which would delete the archive before the overrides are
-    /// extracted.
-    pub async fn stage_archive(
+    /// Stage an archive file under the modpack staging directory
+    /// so the background import can read it. A temporary
+    /// provider download is moved (`take` — a rename inside the
+    /// data root, so no second copy is written); the user's ZIP
+    /// is copied, so the original is never moved or deleted.
+    /// This is deliberately *not* under the instance's Vanilla
+    /// staging directory (`staging/<instance-id>`): the Vanilla
+    /// installer clears that directory when its version marker
+    /// differs, which would delete the archive before the
+    /// overrides are extracted.
+    pub async fn stage_archive_file(
         &self,
         instance_id: Uuid,
-        bytes: &[u8],
+        source: &Path,
+        take: bool,
     ) -> launcher_core::Result<PathBuf> {
         let dir = self
             .config
@@ -671,9 +697,15 @@ impl ModpackInstaller {
             .await
             .map_err(|e| LauncherError::Io(e.to_string()))?;
         let path = dir.join("archive.zip");
-        tokio::fs::write(&path, bytes)
-            .await
-            .map_err(|e| LauncherError::Io(e.to_string()))?;
+        if take {
+            tokio::fs::rename(source, &path)
+                .await
+                .map_err(|e| LauncherError::Io(e.to_string()))?;
+        } else {
+            tokio::fs::copy(source, &path)
+                .await
+                .map_err(|e| LauncherError::Io(e.to_string()))?;
+        }
         Ok(path)
     }
 
@@ -818,10 +850,13 @@ impl ModpackInstaller {
             self.set_stage(job_id, "Aplicando arquivos do modpack")
                 .await?;
             self.check_cancelled(job_id).await?;
-            let archive_bytes = tokio::fs::read(archive_path).await?;
+            // The archive stays on disk: extraction streams from
+            // the staged file instead of loading the whole archive
+            // into memory a second time.
+            let archive_path = archive_path.to_path_buf();
             let overrides_dir = manifest.overrides_dir.clone();
             let extracted = tokio::task::spawn_blocking(move || {
-                modpack_manager::extract_overrides(&archive_bytes, &overrides_dir, &mc_dir)
+                extract_overrides_file(&archive_path, &overrides_dir, &mc_dir)
             })
             .await
             .map_err(|e| ModpackInstallError::Io(e.to_string()))??;
@@ -1050,8 +1085,14 @@ impl ModpackInstaller {
                     )))
                 })?;
             counter.add(file.reference.size.unwrap_or(0));
-            let bytes = tokio::fs::read(&destination).await?;
-            let sha1 = download_manager::sha1_hex(&bytes);
+            // Hash the downloaded file by streaming it (64 KiB
+            // chunks) instead of reading it whole into memory:
+            // a mod file can be tens of megabytes, and the
+            // download already validated the hash when the
+            // manifest or provider supplied one — this re-hash
+            // records the real hash/size of what is on disk.
+            let sha1 = sha1_file(&destination).await?;
+            let size = tokio::fs::metadata(&destination).await?.len();
             // D-7: no upstream hash for this file — the download
             // could not be verified against anything. The hash
             // computed here is recorded, but the record flags the
@@ -1079,7 +1120,7 @@ impl ModpackInstaller {
                 path: file.path.clone(),
                 url: file.url.clone(),
                 sha1: Some(sha1),
-                size: Some(bytes.len() as u64),
+                size: Some(size),
                 unverified,
             });
         }

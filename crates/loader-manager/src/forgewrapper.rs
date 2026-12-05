@@ -1,0 +1,513 @@
+//! ForgeWrapper launch protocol (Forge/NeoForge via the Prism
+//! Meta).
+//!
+//! The Prism Meta version JSON is **not** a game profile: its
+//! `mainClass` is ForgeWrapper's
+//! (`io.github.zekerzhayard.forgewrapper.installer.Main`), its
+//! `libraries` are the *install* classpath (ForgeWrapper itself
+//! plus ModLauncher, ASM, …) and its `mavenFiles` are the
+//! installer jar plus the installer tooling (installertools and
+//! the processor libraries). The game is launched **through**
+//! the ForgeWrapper, exactly like Prism Launcher does —
+//! Aether never runs the official standalone installer
+//! (`SimpleInstaller --install-client`), and never reimplements
+//! the installer's processor pipeline (DOWNLOAD_MOJMAPS,
+//! MCP_DATA, MERGE_MAPPING, BUNDLER_EXTRACT, …): the wrapper
+//! runs the Forge installer's own code, loaded from the
+//! installer jar, at first launch.
+//!
+//! At launch the wrapper (verified against the real
+//! `ForgeWrapper-prism-2026-08-01.jar` shipped by the Meta) does,
+//! in order:
+//!
+//! 1. read the Forge/NeoForge version from the game arguments
+//!    (`--fml.neoForgeVersion` / `--fml.forgeVersion` plus
+//!    `--fml.mcVersion`, and `--fml.forgeGroup` for Forge);
+//! 2. locate the installer jar under the libraries directory at
+//!    its Maven path (`<group>/<artifact>/<version>/<artifact>-<version>-installer.jar`);
+//! 3. locate the Vanilla client jar at the Maven path
+//!    `com/mojang/minecraft/<mc>/minecraft-<mc>-client.jar`
+//!    (the MultiMC/Prism layout — **not** the Vanilla
+//!    `versions/<mc>/<mc>.jar` path Aether installs to, which
+//!    the wrapper never looks at);
+//! 4. read `install_profile.json` from the installer jar and
+//!    run the install (processors, mappings, libraries) when
+//!    its output files are missing;
+//! 5. add the generated profile's libraries to the classpath
+//!    and invoke `BootstrapLauncher`.
+//!
+//! Steps 2 and 3 are what failed before this module existed:
+//! Aether never downloaded `mavenFiles` and never placed the
+//! client jar at the Maven path, so the wrapper threw
+//! `RuntimeException: Unable to detect the forge installer!`
+//! at launch — after the install had "succeeded". The install
+//! now downloads the `mavenFiles` and copies the Vanilla client
+//! jar to the Maven path, and [`check_wrapper_prerequisites`]
+//! verifies all three detection inputs (main class, `--fml.*`
+//! arguments, installer jar on disk, client jar on disk) before
+//! anything is promoted — and again in `verify_loader_install`
+//! against the real instance directory, so an install left
+//! behind by the old code fails verification honestly instead
+//! of crashing at launch.
+//!
+//! Running the installer jar's code inside the wrapper at
+//! launch executes third-party Java (Forge/NeoForge's own
+//! installer) in the game process. That is exactly what Prism
+//! Launcher does and the only way the Meta was designed to
+//! work; the alternative is no automatic Forge/NeoForge
+//! install at all. The official standalone installer is still
+//! never invoked. Forge asks users who automate its
+//! installation to support the project:
+//! <https://www.patreon.com/LexManos/>.
+
+use launcher_core::LoaderType;
+use metadata_parser::ArgumentValue;
+
+use crate::error::{LoaderError, Result};
+use crate::maven::maven_path;
+use crate::model::LoaderProfile;
+
+/// The ForgeWrapper launch main class — the main class of every
+/// Forge/NeoForge profile installed from the Prism Meta.
+pub const FORGEWRAPPER_MAIN_CLASS: &str = "io.github.zekerzhayard.forgewrapper.installer.Main";
+
+/// Maven coordinates of the installer jar for a loader version,
+/// e.g. `net.neoforged:neoforge:21.1.133:installer` or
+/// `net.minecraftforge:forge:1.20.1-47.2.0:installer`. Fabric/
+/// Quilt have no installer: `None`.
+pub fn installer_coordinate(
+    kind: LoaderType,
+    mc_version: &str,
+    loader_version: &str,
+) -> Option<String> {
+    match kind {
+        LoaderType::Forge => Some(format!(
+            "net.minecraftforge:forge:{mc_version}-{loader_version}:installer"
+        )),
+        LoaderType::NeoForge => Some(format!("net.neoforged:neoforge:{loader_version}:installer")),
+        _ => None,
+    }
+}
+
+/// Maven path of the installer jar under a libraries directory,
+/// e.g. `net/neoforged/neoforge/21.1.133/neoforge-21.1.133-installer.jar`.
+/// This is the path the ForgeWrapper detector builds from the
+/// `--fml.*` arguments.
+pub fn installer_maven_path(
+    kind: LoaderType,
+    mc_version: &str,
+    loader_version: &str,
+) -> Option<String> {
+    installer_coordinate(kind, mc_version, loader_version)
+        .and_then(|coordinate| maven_path(&coordinate))
+}
+
+/// Maven path of the Vanilla client jar as the ForgeWrapper
+/// detector expects it:
+/// `com/mojang/minecraft/<mc>/minecraft-<mc>-client.jar`.
+/// Aether's Vanilla install puts the client at
+/// `versions/<mc>/<mc>.jar` instead, so the loader install
+/// copies it to this path (see `install_steps` in
+/// `instance-manager`).
+pub fn minecraft_client_maven_path(mc_version: &str) -> String {
+    format!("com/mojang/minecraft/{mc_version}/minecraft-{mc_version}-client.jar")
+}
+
+/// The installer entry of a parsed profile's `maven_files`
+/// (classifier `installer`), if the profile carries any.
+pub fn installer_library(profile: &LoaderProfile) -> Option<&metadata_parser::Library> {
+    profile.maven_files.iter().find(|library| {
+        crate::maven::parse_coordinates(&library.name)
+            .map(|(_, _, _, classifier)| classifier.as_deref() == Some("installer"))
+            .unwrap_or(false)
+    })
+}
+
+/// Value of a `--flag <value>` game argument, from the profile's
+/// plain game arguments (`ArgumentValue::Plain` only — the Meta
+/// publishes plain tokens).
+fn arg_value<'a>(args: &'a [ArgumentValue], flag: &str) -> Option<&'a str> {
+    let plain: Vec<&str> = args
+        .iter()
+        .filter_map(|a| match a {
+            ArgumentValue::Plain(s) => Some(s.as_str()),
+            _ => None,
+        })
+        .collect();
+    plain
+        .iter()
+        .position(|token| *token == flag)
+        .and_then(|i| plain.get(i + 1).copied())
+}
+
+/// Check the `--fml.*` game arguments the ForgeWrapper needs to
+/// locate the installer jar: `--fml.mcVersion` must equal the
+/// game version, and the loader version flag must equal the
+/// loader version (`--fml.neoForgeVersion` for NeoForge,
+/// `--fml.forgeVersion` plus `--fml.forgeGroup` for Forge).
+fn check_forgewrapper_args(
+    kind: LoaderType,
+    profile: &LoaderProfile,
+    mc_version: &str,
+    loader_version: &str,
+) -> Result<()> {
+    let args = &profile.arguments.game;
+    let mc = arg_value(args, "--fml.mcVersion");
+    if mc != Some(mc_version) {
+        return Err(LoaderError::Validation(format!(
+            "the {} profile has no --fml.mcVersion {mc_version} game argument, \
+             so the ForgeWrapper cannot locate the installer jar at launch",
+            kind.as_str()
+        )));
+    }
+    match kind {
+        LoaderType::NeoForge => {
+            if arg_value(args, "--fml.neoForgeVersion") != Some(loader_version) {
+                return Err(LoaderError::Validation(format!(
+                    "the NeoForge profile has no --fml.neoForgeVersion {loader_version} \
+                     game argument, so the ForgeWrapper cannot locate the installer jar at launch"
+                )));
+            }
+        }
+        LoaderType::Forge => {
+            if arg_value(args, "--fml.forgeVersion") != Some(loader_version) {
+                return Err(LoaderError::Validation(format!(
+                    "the Forge profile has no --fml.forgeVersion {loader_version} \
+                     game argument, so the ForgeWrapper cannot locate the installer jar at launch"
+                )));
+            }
+            if arg_value(args, "--fml.forgeGroup") != Some("net.minecraftforge") {
+                return Err(LoaderError::Validation(
+                    "the Forge profile has no --fml.forgeGroup net.minecraftforge game \
+                     argument, so the ForgeWrapper cannot locate the installer jar at launch"
+                        .to_string(),
+                ));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Verify everything the ForgeWrapper needs to launch, against
+/// a `.minecraft` directory (staging during install, the real
+/// instance directory in `verify_loader_install`):
+///
+/// - the profile's main class is the ForgeWrapper (the Meta
+///   profile is a *launch-through-the-wrapper* profile, never a
+///   `BootstrapLauncher` profile);
+/// - the `--fml.*` arguments are present (see
+///   [`check_forgewrapper_args`]);
+/// - the installer jar is present at its Maven path under
+///   `<mc_dir>/libraries`;
+/// - the Vanilla client jar is present at its Maven path under
+///   `<mc_dir>/libraries`.
+///
+/// Fabric/Quilt have no wrapper: always `Ok` for them. Any
+/// failure is a `Validation` error naming the missing piece and
+/// telling the user to reinstall the loader — the install must
+/// never be marked complete when the launch would fail with
+/// "Unable to detect the forge installer!".
+pub fn check_wrapper_prerequisites(
+    kind: LoaderType,
+    profile: &LoaderProfile,
+    mc_dir: &std::path::Path,
+    mc_version: &str,
+    loader_version: &str,
+) -> Result<()> {
+    if !matches!(kind, LoaderType::Forge | LoaderType::NeoForge) {
+        return Ok(());
+    }
+    if profile.main_class != FORGEWRAPPER_MAIN_CLASS {
+        return Err(LoaderError::Validation(format!(
+            "the {} profile has main class {}, expected the ForgeWrapper launch class {}; \
+             the Prism Meta profile launches through the ForgeWrapper, it is not a game profile",
+            kind.as_str(),
+            profile.main_class,
+            FORGEWRAPPER_MAIN_CLASS
+        )));
+    }
+    check_forgewrapper_args(kind, profile, mc_version, loader_version)?;
+    let Some(installer_path) = installer_maven_path(kind, mc_version, loader_version) else {
+        return Err(LoaderError::Validation(format!(
+            "cannot build the installer path for {} {loader_version}",
+            kind.as_str()
+        )));
+    };
+    let installer_jar = mc_dir.join("libraries").join(&installer_path);
+    if !installer_jar.is_file() {
+        return Err(LoaderError::Validation(format!(
+            "the {} installer jar is missing at libraries/{installer_path} — \
+             the ForgeWrapper cannot launch without it; install the loader again",
+            kind.as_str()
+        )));
+    }
+    let client_path = minecraft_client_maven_path(mc_version);
+    let client_jar = mc_dir.join("libraries").join(&client_path);
+    if !client_jar.is_file() {
+        return Err(LoaderError::Validation(format!(
+            "the Minecraft client jar is missing at libraries/{client_path} — \
+             the ForgeWrapper cannot locate the Minecraft jar at launch; install the loader again"
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use metadata_parser::Arguments;
+
+    fn profile_with_args(main_class: &str, game_args: &[&str]) -> LoaderProfile {
+        LoaderProfile {
+            id: "x".to_string(),
+            inherits_from: "1.21.1".to_string(),
+            main_class: main_class.to_string(),
+            libraries: vec![],
+            maven_files: vec![],
+            arguments: Arguments {
+                jvm: vec![],
+                game: game_args
+                    .iter()
+                    .map(|a| ArgumentValue::Plain(a.to_string()))
+                    .collect(),
+            },
+        }
+    }
+
+    #[test]
+    fn installer_coordinates_and_paths() {
+        assert_eq!(
+            installer_coordinate(LoaderType::NeoForge, "1.21.1", "21.1.133").as_deref(),
+            Some("net.neoforged:neoforge:21.1.133:installer")
+        );
+        assert_eq!(
+            installer_maven_path(LoaderType::NeoForge, "1.21.1", "21.1.133").as_deref(),
+            Some("net/neoforged/neoforge/21.1.133/neoforge-21.1.133-installer.jar")
+        );
+        assert_eq!(
+            installer_coordinate(LoaderType::Forge, "1.20.1", "47.2.0").as_deref(),
+            Some("net.minecraftforge:forge:1.20.1-47.2.0:installer")
+        );
+        assert_eq!(
+            installer_maven_path(LoaderType::Forge, "1.20.1", "47.2.0").as_deref(),
+            Some("net/minecraftforge/forge/1.20.1-47.2.0/forge-1.20.1-47.2.0-installer.jar")
+        );
+        assert_eq!(
+            installer_coordinate(LoaderType::Fabric, "1.21.1", "0.16.9"),
+            None
+        );
+        assert_eq!(
+            installer_maven_path(LoaderType::Quilt, "1.21.1", "0.27.1"),
+            None
+        );
+    }
+
+    #[test]
+    fn minecraft_client_maven_path_matches_multimc_layout() {
+        assert_eq!(
+            minecraft_client_maven_path("1.21.1"),
+            "com/mojang/minecraft/1.21.1/minecraft-1.21.1-client.jar"
+        );
+        assert_eq!(
+            minecraft_client_maven_path("1.20.1"),
+            "com/mojang/minecraft/1.20.1/minecraft-1.20.1-client.jar"
+        );
+    }
+
+    #[test]
+    fn forgewrapper_args_accept_the_real_meta_arguments() {
+        let neoforge = profile_with_args(
+            FORGEWRAPPER_MAIN_CLASS,
+            &[
+                "--fml.neoForgeVersion",
+                "21.1.133",
+                "--fml.fmlVersion",
+                "4.0.38",
+                "--fml.mcVersion",
+                "1.21.1",
+                "--launchTarget",
+                "forgeclient",
+            ],
+        );
+        assert!(
+            check_forgewrapper_args(LoaderType::NeoForge, &neoforge, "1.21.1", "21.1.133").is_ok()
+        );
+
+        let forge = profile_with_args(
+            FORGEWRAPPER_MAIN_CLASS,
+            &[
+                "--launchTarget",
+                "forgeclient",
+                "--fml.forgeVersion",
+                "47.2.0",
+                "--fml.mcVersion",
+                "1.20.1",
+                "--fml.forgeGroup",
+                "net.minecraftforge",
+            ],
+        );
+        assert!(check_forgewrapper_args(LoaderType::Forge, &forge, "1.20.1", "47.2.0").is_ok());
+    }
+
+    #[test]
+    fn forgewrapper_args_reject_missing_or_wrong_flags() {
+        let no_mc = profile_with_args(
+            FORGEWRAPPER_MAIN_CLASS,
+            &[
+                "--fml.neoForgeVersion",
+                "21.1.133",
+                "--launchTarget",
+                "forgeclient",
+            ],
+        );
+        assert!(
+            check_forgewrapper_args(LoaderType::NeoForge, &no_mc, "1.21.1", "21.1.133").is_err()
+        );
+
+        let wrong_version = profile_with_args(
+            FORGEWRAPPER_MAIN_CLASS,
+            &[
+                "--fml.neoForgeVersion",
+                "21.1.130",
+                "--fml.mcVersion",
+                "1.21.1",
+            ],
+        );
+        assert!(
+            check_forgewrapper_args(LoaderType::NeoForge, &wrong_version, "1.21.1", "21.1.133")
+                .is_err()
+        );
+
+        let no_group = profile_with_args(
+            FORGEWRAPPER_MAIN_CLASS,
+            &["--fml.forgeVersion", "47.2.0", "--fml.mcVersion", "1.20.1"],
+        );
+        assert!(check_forgewrapper_args(LoaderType::Forge, &no_group, "1.20.1", "47.2.0").is_err());
+    }
+
+    #[test]
+    fn prerequisites_accept_a_complete_wrapper_setup() {
+        let dir = std::env::temp_dir().join("aether-forgewrapper-ok");
+        let _ = std::fs::remove_dir_all(&dir);
+        let installer = dir.join("libraries/net/neoforged/neoforge/21.1.133");
+        std::fs::create_dir_all(&installer).unwrap();
+        std::fs::write(
+            installer.join("neoforge-21.1.133-installer.jar"),
+            b"installer",
+        )
+        .unwrap();
+        let client = dir.join("libraries/com/mojang/minecraft/1.21.1");
+        std::fs::create_dir_all(&client).unwrap();
+        std::fs::write(client.join("minecraft-1.21.1-client.jar"), b"client").unwrap();
+        let profile = profile_with_args(
+            FORGEWRAPPER_MAIN_CLASS,
+            &[
+                "--fml.neoForgeVersion",
+                "21.1.133",
+                "--fml.mcVersion",
+                "1.21.1",
+            ],
+        );
+        assert!(
+            check_wrapper_prerequisites(LoaderType::NeoForge, &profile, &dir, "1.21.1", "21.1.133")
+                .is_ok()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prerequisites_reject_a_bootstrap_launcher_profile() {
+        // The generated profile (BootstrapLauncher) is what the
+        // installer writes — it is NOT what the Meta install
+        // persists. Accepting it here would reintroduce the
+        // original bug in the other direction.
+        let dir = std::env::temp_dir().join("aether-forgewrapper-bad-main");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let profile = profile_with_args(
+            "cpw.mods.bootstraplauncher.BootstrapLauncher",
+            &[
+                "--fml.neoForgeVersion",
+                "21.1.133",
+                "--fml.mcVersion",
+                "1.21.1",
+            ],
+        );
+        let err =
+            check_wrapper_prerequisites(LoaderType::NeoForge, &profile, &dir, "1.21.1", "21.1.133")
+                .unwrap_err();
+        assert!(err.to_string().contains("ForgeWrapper"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prerequisites_reject_a_missing_installer_jar() {
+        let dir = std::env::temp_dir().join("aether-forgewrapper-no-installer");
+        let _ = std::fs::remove_dir_all(&dir);
+        // Client jar present, installer jar missing: the exact
+        // state the old install left behind.
+        let client = dir.join("libraries/com/mojang/minecraft/1.21.1");
+        std::fs::create_dir_all(&client).unwrap();
+        std::fs::write(client.join("minecraft-1.21.1-client.jar"), b"client").unwrap();
+        let profile = profile_with_args(
+            FORGEWRAPPER_MAIN_CLASS,
+            &[
+                "--fml.neoForgeVersion",
+                "21.1.133",
+                "--fml.mcVersion",
+                "1.21.1",
+            ],
+        );
+        let err =
+            check_wrapper_prerequisites(LoaderType::NeoForge, &profile, &dir, "1.21.1", "21.1.133")
+                .unwrap_err();
+        assert!(
+            err.to_string().contains("installer jar is missing"),
+            "{err}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prerequisites_reject_a_missing_client_jar() {
+        let dir = std::env::temp_dir().join("aether-forgewrapper-no-client");
+        let _ = std::fs::remove_dir_all(&dir);
+        let installer = dir.join("libraries/net/neoforged/neoforge/21.1.133");
+        std::fs::create_dir_all(&installer).unwrap();
+        std::fs::write(
+            installer.join("neoforge-21.1.133-installer.jar"),
+            b"installer",
+        )
+        .unwrap();
+        let profile = profile_with_args(
+            FORGEWRAPPER_MAIN_CLASS,
+            &[
+                "--fml.neoForgeVersion",
+                "21.1.133",
+                "--fml.mcVersion",
+                "1.21.1",
+            ],
+        );
+        let err =
+            check_wrapper_prerequisites(LoaderType::NeoForge, &profile, &dir, "1.21.1", "21.1.133")
+                .unwrap_err();
+        assert!(err.to_string().contains("client jar is missing"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prerequisites_are_a_noop_for_fabric_and_quilt() {
+        let profile = profile_with_args("net.fabricmc.loader.impl.launch.knot.KnotClient", &[]);
+        assert!(
+            check_wrapper_prerequisites(
+                LoaderType::Fabric,
+                &profile,
+                std::path::Path::new("/nonexistent"),
+                "1.21.1",
+                "0.16.9"
+            )
+            .is_ok()
+        );
+    }
+}

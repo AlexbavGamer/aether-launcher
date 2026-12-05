@@ -46,6 +46,10 @@ pub const MODPACKS_CLASS_ID: u32 = 4471;
 /// answers are small JSON documents; anything larger is not a
 /// legitimate API response.
 pub const MAX_API_RESPONSE_BYTES: u64 = 8 * 1024 * 1024;
+/// Files fetched per page from the versions endpoint.
+const PAGE_SIZE: u32 = 50;
+/// Cap on versions collected across pages of `get_versions`.
+const MAX_VERSIONS: usize = 500;
 
 /// Environment variable holding the CurseForge Core API key.
 pub const CURSEFORGE_API_KEY_ENV: &str = "CURSEFORGE_API_KEY";
@@ -308,22 +312,40 @@ impl ModpackProvider for CurseForgeClient {
         game_version: Option<&str>,
         loader: Option<LoaderType>,
     ) -> Result<Vec<ModpackVersion>> {
-        let mut url = format!(
-            "{}/v1/mods/{project_id}/files?pageSize=50&index=0",
-            self.base_url
-        );
-        if let Some(game_version) = game_version {
-            url.push_str(&format!("&gameVersion={}", url_encode(game_version)));
+        // The files endpoint is paginated (50 per page): walk
+        // the pages until a short page, so a version beyond the
+        // first page is findable. The old code fetched only the
+        // first page, so `prepare_import` failed honestly ("was
+        // not found") for any version past the first 50. Cap the
+        // walk at 500 versions so a pathological listing cannot
+        // loop forever.
+        let mut all: Vec<ModpackVersion> = Vec::new();
+        let mut index = 0u32;
+        loop {
+            let mut url = format!(
+                "{}/v1/mods/{project_id}/files?pageSize={PAGE_SIZE}&index={index}",
+                self.base_url
+            );
+            if let Some(game_version) = game_version {
+                url.push_str(&format!("&gameVersion={}", url_encode(game_version)));
+            }
+            if let Some(loader) = loader {
+                url.push_str(&format!("&modLoaderType={}", loader_type_id(loader)));
+            }
+            let response: ModFilesResponse = self.get_json(&url).await?;
+            let page_len = response.data.len();
+            all.extend(
+                response
+                    .data
+                    .into_iter()
+                    .map(|f| f.into_version(project_id)),
+            );
+            if page_len < PAGE_SIZE as usize || all.len() >= MAX_VERSIONS {
+                break;
+            }
+            index += PAGE_SIZE;
         }
-        if let Some(loader) = loader {
-            url.push_str(&format!("&modLoaderType={}", loader_type_id(loader)));
-        }
-        let response: ModFilesResponse = self.get_json(&url).await?;
-        Ok(response
-            .data
-            .into_iter()
-            .map(|f| f.into_version(project_id))
-            .collect())
+        Ok(all)
     }
 
     async fn get_file(&self, project_id: &str, file_id: &str) -> Result<ModpackFile> {
@@ -693,5 +715,70 @@ mod tests {
             client.get_file("1", "2").await,
             Err(ModpackError::NotConfigured(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn get_versions_walks_past_the_first_page() {
+        // Regression test: get_versions used to fetch only the
+        // first 50 files, so a version past the first page was
+        // "not found" at import time. The fixture server answers
+        // 50 files on page 0 and 1 file on page 1.
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 8192];
+                    let Ok(n) = socket.read(&mut buf).await else {
+                        return;
+                    };
+                    let request = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let target = request.split_whitespace().nth(1).unwrap_or("/").to_string();
+                    let index: usize = target
+                        .split("index=")
+                        .nth(1)
+                        .and_then(|s| s.split('&').next())
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or(0);
+                    let count = if index == 0 { 50 } else { 1 };
+                    let data: Vec<serde_json::Value> = (0..count)
+                        .map(|i| {
+                            serde_json::json!({
+                                "id": index + i + 1,
+                                "displayName": format!("Pack {}", index + i + 1),
+                                "fileName": format!("pack-{}.zip", index + i + 1),
+                                "fileLength": 1000,
+                                "downloadUrl": format!("https://edge.forgecdn.net/files/{}.zip", index + i + 1),
+                                "hashes": [],
+                                "gameVersions": ["1.21.1"],
+                                "modLoaderType": 0
+                            })
+                        })
+                        .collect();
+                    let body = serde_json::to_vec(&serde_json::json!({"data": data})).unwrap();
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                    let _ = socket.write_all(&body).await;
+                });
+            }
+        });
+        let client = CurseForgeClient::with_options(
+            format!("http://127.0.0.1:{}", addr.port()),
+            Some("test-key".to_string()),
+            true,
+        );
+        let versions = client.get_versions("123456", None, None).await.unwrap();
+        assert_eq!(versions.len(), 51);
+        assert_eq!(versions.first().unwrap().version_id, "1");
+        assert_eq!(versions.last().unwrap().version_id, "51");
     }
 }

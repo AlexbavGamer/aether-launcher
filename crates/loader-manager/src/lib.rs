@@ -14,8 +14,12 @@
 //! - **Forge** — Prism Meta (`meta.prismlauncher.org/v1`,
 //!   package `net.minecraftforge`): version list from the
 //!   index, ready-made profile per version (main class,
-//!   libraries with SHA-1/size, game arguments). Fully
-//!   automated install — no installer is downloaded or run.
+//!   libraries with SHA-1/size, game arguments) **plus** the
+//!   installer jar and installer tooling from the Meta's
+//!   `mavenFiles`. The game launches *through* the ForgeWrapper
+//!   (see `forgewrapper`): the wrapper runs the Forge
+//!   installer's own code at first launch. The official
+//!   standalone installer is never invoked.
 //! - **NeoForge** — Prism Meta, package `net.neoforged`
 //!   (versions encode the game version: `21.1.x` is Minecraft
 //!   1.21.1). Same shape as Forge.
@@ -37,6 +41,7 @@
 pub mod error;
 pub mod fabric;
 pub mod forge;
+pub mod forgewrapper;
 pub mod http;
 pub mod maven;
 pub mod meta;
@@ -55,6 +60,10 @@ use crate::error::Result;
 use crate::http::Http;
 
 pub use error::LoaderError;
+pub use forgewrapper::{
+    FORGEWRAPPER_MAIN_CLASS, check_wrapper_prerequisites, installer_library, installer_maven_path,
+    minecraft_client_maven_path,
+};
 pub use model::{LoaderProfile, LoaderVersion, merge_into_version, profile_id};
 pub use profile::{parse_loader_profile, sha1_hex};
 
@@ -247,7 +256,11 @@ impl LoaderManager {
     /// Fetch and normalize the installable profile for a game +
     /// loader version. Fabric/Quilt come from their meta APIs;
     /// Forge/NeoForge come from the Prism Meta (see `meta.rs`) —
-    /// no installer is downloaded or run for any loader.
+    /// the profile carries the installer files (`mavenFiles`)
+    /// in `maven_files`, which the installer downloads alongside
+    /// the libraries so the ForgeWrapper can launch the game
+    /// (see `forgewrapper`). The official standalone installer
+    /// is never invoked for any loader.
     pub async fn fetch_profile(
         &self,
         kind: LoaderType,

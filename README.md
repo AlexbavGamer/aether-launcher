@@ -331,24 +331,33 @@ confirmação do CSP da skin no WebView real.
   real após o download.
 - **Forge e NeoForge** — instalação automática via **Meta do
   PrismLauncher** (`https://meta.prismlauncher.org/v1/`,
-  pacotes `net.minecraftforge` / `net.neoforged`), sem baixar
-  nem executar o instalador oficial: o launcher baixa o JSON da
-  versão e, a partir dele, baixa cada biblioteca do Maven
-  oficial com validação SHA-1/tamanho, montando o perfil de
-  lançamento como já fazia para Fabric/Quilt. O Meta do Prism é
-  uma dependência externa de terceiros; se ele estiver fora do
-  ar ou a versão não existir lá, a instalação falha
+  pacotes `net.minecraftforge` / `net.neoforged`): o launcher
+  baixa o JSON da versão e, a partir dele, baixa cada
+  biblioteca do Maven oficial com validação SHA-1/tamanho,
+  mais o instalador e as ferramentas do `mavenFiles`, e copia
+  o jar do cliente Vanilla para o caminho Maven que o
+  ForgeWrapper espera
+  (`libraries/com/mojang/minecraft/<mc>/minecraft-<mc>-client.jar`).
+  O jogo é lançado *através* do ForgeWrapper, que roda o código
+  do instalador do Forge no primeiro lançamento (como o Prism
+  Launcher faz) e depois invoca o `BootstrapLauncher`. O
+  instalador oficial standalone nunca é executado. O Meta do
+  Prism é uma dependência externa de terceiros; se ele estiver
+  fora do ar ou a versão não existir lá, a instalação falha
   honestamente ("serviço de metadados indisponível") — sem
   fallback para o instalador. O instalador do Forge pede
   explicitamente para não automatizar o download e a instalação
   ("Please do not automate the download and installation of
-  Forge"); essa decisão é atendida por construção, pois o
-  instalador nem é baixado — e quem quiser apoiar o projeto pode
-  fazê-lo em https://www.patreon.com/LexManos/.
+  Forge"): o instalador standalone nunca roda, mas o seu código
+  é executado dentro do ForgeWrapper no lançamento — é a única
+  forma que o Meta foi desenhado para funcionar — e quem quiser
+  apoiar o projeto pode fazê-lo em https://www.patreon.com/LexManos/.
   `verify_loader_install` confere o perfil e as bibliotecas
   (id, `inheritsFrom`, mainClass comparada com a conhecida do
-  loader e SHA-1 de cada biblioteca com hash) antes de marcar o
-  loader como instalado.
+  loader e SHA-1 de cada biblioteca com hash) e, para
+  Forge/NeoForge lançados pelo ForgeWrapper, os pré-requisitos
+  do wrapper (instalador e jar do cliente nos caminhos Maven,
+  argumentos `--fml.*`) antes de marcar o loader como instalado.
 - Validação de combinação Minecraft / loader / Java na
   instalação: o Java exigido é o maior entre o do version JSON
   do Minecraft e o `min_java_version` publicado pelo loader;
@@ -848,6 +857,22 @@ Diretório de dados: por padrão, o diretório de dados do SO
 defina `AETHER_DATA_DIR=/tmp/aether-dev` — o app nunca toca o
 diretório real do usuário quando essa variável está definida.
 
+## Logs e relatórios de crash
+
+O app registra tudo em `<diretório-de-dados>/logs/`:
+
+- `aether.log` — log contínuo (rotação por tamanho: 10 MiB por
+  arquivo, 2 arquivos antigos mantidos). No Windows o diretório
+  de dados é `%APPDATA%\aether-launcher`, então o log fica em
+  `%APPDATA%\aether-launcher\logs\aether.log`.
+- `crash-<milissegundos>.log` — um arquivo por crash, com hora,
+  thread, mensagem do panic, localização e backtrace. Se o app
+  fechar sozinho, este é o primeiro arquivo a olhar; envie ele
+  junto com o `aether.log` no relato do bug.
+
+Nem o log nem o relatório de crash contêm tokens, senhas ou
+chaves de API — o launcher nunca registra credenciais.
+
 ## Testar
 
 ```sh
@@ -1124,26 +1149,38 @@ instalação completa, o próximo passo é abrir o jogo de verdade e
 confirmar a janela — a Fase 4 (contas) depende disso para o modo
 online, mas o modo offline já deve funcionar.
 
-## Forge e NeoForge via Meta do PrismLauncher (sem instalador)
+## Forge e NeoForge via Meta do PrismLauncher (ForgeWrapper)
 
-Forge e NeoForge instalam no Aether **sem o instalador
-oficial**: o launcher consulta o serviço Meta do
+Forge e NeoForge instalam no Aether via o serviço Meta do
 PrismLauncher (`https://meta.prismlauncher.org/v1/`, pacotes
-`net.minecraftforge` / `net.neoforged`, público e gratuito),
-baixa o JSON da versão escolhida e, a partir dele, baixa cada
-biblioteca do Maven oficial (`maven.minecraftforge.net` /
-`maven.neoforged.net`) com validação SHA-1/tamanho — o mesmo
-fluxo transacional (staging → validação → promoção) de
-Fabric/Quilt. Nenhum `installer.jar` é baixado nem executado
-em nenhum caminho; se o Meta estiver fora do ar ou a versão
-não existir lá, a instalação falha honestamente ("serviço de
-metadados indisponível").
+`net.minecraftforge` / `net.neoforged`, público e gratuito):
+o launcher baixa o JSON da versão escolhida e, a partir dele,
+baixa cada biblioteca do Maven oficial
+(`maven.minecraftforge.net` / `maven.neoforged.net`) com
+validação SHA-1/tamanho — o mesmo fluxo transacional (staging
+→ validação → promoção) de Fabric/Quilt — **mais** o instalador
+e as ferramentas do `mavenFiles` do JSON, e uma cópia do jar do
+cliente Vanilla no caminho Maven que o ForgeWrapper espera
+(`libraries/com/mojang/minecraft/<mc>/minecraft-<mc>-client.jar`).
+O jogo é lançado *através* do ForgeWrapper
+(`io.github.zekerzhayard.forgewrapper.installer.Main`, a
+mainClass do perfil instalado): no primeiro lançamento ele
+localiza o instalador e o jar do cliente, lê o
+`install_profile.json` do instalador e roda o código do
+instalador do Forge (processadores, mapeamentos, bibliotecas),
+depois invoca o `BootstrapLauncher`. O instalador oficial
+standalone nunca é executado em nenhum caminho; se o Meta
+estiver fora do ar ou a versão não existir lá, a instalação
+falha honestamente ("serviço de metadados indisponível").
 
 O instalador do Forge traz um pedido explícito para não
 automatizar o download e a instalação ("Please do not automate
-the download and installation of Forge"); esse pedido é
-atendido por construção, pois o instalador nem é baixado. Quem
-quiser apoiar o projeto Forge pode fazê-lo em
+the download and installation of Forge"); o instalador
+standalone nunca roda, mas o seu código é executado dentro do
+ForgeWrapper no lançamento, como o Prism Launcher faz — é a
+única forma que o Meta foi desenhado para funcionar (o
+ForgeWrapper atual nem tem mais um modo de instalação
+separado). Quem quiser apoiar o projeto Forge pode fazê-lo em
 https://www.patreon.com/LexManos/.
 
 O Meta do Prism é uma **dependência externa de terceiros**:
@@ -1152,12 +1189,13 @@ do Maven oficial. A instalação de Forge/NeoForge de ponta a
 ponta **não foi testada neste VM** (sem Java e sem instalação
 real do jogo); o que está provado são a listagem de versões
 reais, a instalação via Meta contra fixtures locais (JSONs
-verbatim ao vivo: Forge 47.2.0 com 30 bibliotecas, NeoForge
-21.1.133 com 45) e a verificação do perfil instalado. Numa
+verbatim ao vivo: Forge 47.2.0 com 30 bibliotecas + 47 arquivos
+do instalador, NeoForge 21.1.133 com 45 + 86) e a verificação
+dos pré-requisitos do ForgeWrapper antes da promoção. Numa
 máquina com Java e o jogo instalado, o próximo passo é instalar
-Forge/NeoForge de verdade e confirmar o lançamento — incluindo
-confirmar os argumentos JVM que o Meta não publica (o
-`ForgeWrapper` presume que os define; ver AUDIT.md, D-10).
+Forge/NeoForge de verdade e confirmar o lançamento — o primeiro
+lançamento precisa de rede (o instalador baixa mapeamentos e
+bibliotecas do jogo) e os seguintes reutilizam os arquivos.
 
 ## Limitação conhecida: instalação e lançamento reais de loaders neste VM
 

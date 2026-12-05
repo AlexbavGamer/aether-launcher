@@ -10,6 +10,10 @@
 //!   base `url` — no hash, no size.
 //! - Forge/NeoForge `version.json` (from the installer JAR):
 //!   libraries carry full `downloads.artifact` entries.
+//! - Forge/NeoForge Prism Meta documents: the `mavenFiles`
+//!   (installer jar + installer tooling) are parsed by `meta.rs`
+//!   into `LoaderProfile::maven_files`, not here — this module
+//!   only parses the launch profile itself.
 //!
 //! Validation is strict about shape (empty ids, missing
 //! `inheritsFrom`, unparseable coordinates, unsafe artifact paths,
@@ -104,6 +108,10 @@ pub fn parse_loader_profile(text: &str, allow_insecure: bool) -> Result<LoaderPr
         inherits_from: inherits_from.to_string(),
         main_class: raw.main_class,
         libraries,
+        // No installer files: only the Prism Meta adapter
+        // (`meta.rs`) populates `maven_files`, from the Meta
+        // document's `mavenFiles`.
+        maven_files: Vec::new(),
         arguments: raw.arguments.unwrap_or_default(),
     })
 }

@@ -4,10 +4,13 @@
 //! - List: `GET {meta}/net.minecraftforge/index.json`,
 //!   filtered by the `net.minecraft` requirement, newest first.
 //! - Install: `GET {meta}/net.minecraftforge/{version}.json`
-//!   (ready-made profile: main class, libraries with SHA-1/size,
-//!   game arguments). Fully automated — no installer is
-//!   downloaded or run. See `meta.rs` for the schema and what is
-//!   (and is not) mapped.
+//!   (profile: main class, libraries with SHA-1/size, game
+//!   arguments) **plus** the installer jar and installer
+//!   tooling from the Meta's `mavenFiles` — the game launches
+//!   through the ForgeWrapper (see `forgewrapper`), which runs
+//!   the Forge installer's own code at first launch. The
+//!   official standalone installer is never invoked. See
+//!   `meta.rs` for the schema and what is (and is not) mapped.
 //!
 //! A Forge version is written `{mc}-{forge}`, e.g. `47.2.0` for
 //! Minecraft `1.20.1` (full coordinate `1.20.1-47.2.0`).

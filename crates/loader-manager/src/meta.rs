@@ -7,7 +7,18 @@
 //! the same way it installs Fabric/Quilt from their meta APIs:
 //! download the version JSON, download each library it lists
 //! (SHA-1/size verified), write the profile, validate, promote.
-//! **No installer is downloaded or run anywhere in this flow.**
+//!
+//! The Meta document is **not** a game profile — see
+//! `forgewrapper` for the full protocol. In short: its
+//! `mainClass` is ForgeWrapper's launch class, its `libraries`
+//! are the install classpath, and its `mavenFiles` are the
+//! installer jar plus the installer tooling. Aether downloads
+//! both lists (hash/size verified) and launches the game
+//! *through* the ForgeWrapper, which runs the Forge installer's
+//! own code at first launch. The official standalone installer
+//! (`SimpleInstaller --install-client`) is never invoked, and
+//! there is no fallback to it: if the Meta is down or a version
+//! is not listed there, the install fails honestly.
 //!
 //! Schema (verified live against the real Meta on 2026-12-05;
 //! the fixtures under `tests/fixtures/loaders/forge-meta-*` and
@@ -38,9 +49,15 @@
 //! What is mapped, and what is deliberately not:
 //!
 //! - Libraries: every entry of `libraries` (full
-//!   `downloads.artifact` with SHA-1/size/URL). `mavenFiles`
-//!   is **ignored**: it lists the installer jar and installer
-//!   tooling, which Aether never downloads or runs.
+//!   `downloads.artifact` with SHA-1/size/URL).
+//! - `mavenFiles`: every entry, normalized exactly like the
+//!   libraries (SHA-1/size/URL validated, path derived from the
+//!   coordinates) into `LoaderProfile::maven_files`. The first
+//!   entry is always the installer jar (`...:installer`); the
+//!   rest is the installer tooling. They are downloaded to the
+//!   libraries directory but never added to the launch
+//!   classpath — the ForgeWrapper loads them from disk at
+//!   launch (see `forgewrapper`).
 //! - `mainClass` and `minecraftArguments`: the argument string
 //!   repeats the standard Vanilla game arguments
 //!   (`--username`, `--version`, ...), which the Vanilla base
@@ -148,9 +165,8 @@ struct MetaUid {
 }
 
 /// A Prism Meta version document. Only the fields Aether maps;
-/// `mavenFiles` (installer jar + installer tooling) and
-/// `+tweakers` (pre-1.13 LaunchWrapper flow) are deliberately
-/// not read. Unknown fields are ignored.
+/// `+tweakers` (pre-1.13 LaunchWrapper flow) is deliberately not
+/// read. Unknown fields are ignored.
 #[derive(Debug, Deserialize)]
 struct MetaVersion {
     #[serde(default)]
@@ -167,6 +183,9 @@ struct MetaVersion {
     conflicts: Vec<MetaUid>,
     #[serde(default)]
     libraries: Vec<MetaLibrary>,
+    /// Installer jar + installer tooling (see `forgewrapper`).
+    #[serde(rename = "mavenFiles", default)]
+    maven_files: Vec<MetaLibrary>,
 }
 
 /// One Meta library entry: Maven coordinates plus the
@@ -359,6 +378,16 @@ fn to_profile(
             "Prism Meta version {loader_version} has no libraries"
         )));
     }
+    // The installer jar + tooling are mandatory: without them
+    // the ForgeWrapper cannot launch (it would throw "Unable to
+    // detect the forge installer!"). A Meta document without
+    // `mavenFiles` is rejected here, at fetch time, instead of
+    // producing an install that only fails at launch.
+    if meta.maven_files.is_empty() {
+        return Err(LoaderError::Validation(format!(
+            "Prism Meta version {loader_version} has no mavenFiles (installer jar + installer tooling)"
+        )));
+    }
     // Conflicts are parsed (shape validated above) and logged;
     // the single-loader rule in `install_loader` enforces them.
     let conflict_uids: Vec<&str> = meta
@@ -376,6 +405,17 @@ fn to_profile(
         libraries.push(normalize_meta_library(library)?);
     }
     let profile_id = crate::profile_id(kind, mc_version, loader_version);
+    // The installer files are normalized through the same
+    // validation as the libraries (SHA-1/size/HTTPS/safe path)
+    // by parsing them as a profile document — but they are kept
+    // separate from `libraries`: they are not launch classpath.
+    let maven_files = meta_files_as_libraries(
+        &meta.maven_files,
+        &profile_id,
+        mc_version,
+        &meta.main_class,
+        allow_insecure,
+    )?;
     let doc = serde_json::json!({
         "id": profile_id,
         "inheritsFrom": mc_version,
@@ -384,7 +424,48 @@ fn to_profile(
         "libraries": libraries,
     });
     let text = serde_json::to_string(&doc).map_err(|e| LoaderError::Parse(e.to_string()))?;
-    crate::parse_loader_profile(&text, allow_insecure)
+    let mut profile = crate::parse_loader_profile(&text, allow_insecure)?;
+    profile.maven_files = maven_files;
+    // The installer jar itself must be among the installer
+    // files: a `mavenFiles` list of pure tooling leaves the
+    // wrapper with nothing to detect.
+    if crate::forgewrapper::installer_library(&profile).is_none() {
+        return Err(LoaderError::Validation(format!(
+            "Prism Meta version {loader_version} has mavenFiles but no installer jar entry"
+        )));
+    }
+    Ok(profile)
+}
+
+/// Normalize the Meta's `mavenFiles` into `Library` entries
+/// with the exact validation `parse_loader_profile` applies to
+/// profile libraries: each entry is turned into the profile
+/// document shape `normalize_meta_library` produces and parsed
+/// back, so a bad hash, a non-HTTPS URL or an unsafe path is
+/// rejected the same way. The installer jar is expected to be
+/// the first entry (the Meta publishes it first); anything
+/// without the `:installer` classifier is still accepted here —
+/// the installer is located by coordinate at install time.
+fn meta_files_as_libraries(
+    files: &[MetaLibrary],
+    profile_id: &str,
+    mc_version: &str,
+    main_class: &str,
+    allow_insecure: bool,
+) -> Result<Vec<metadata_parser::Library>> {
+    let mut values = Vec::with_capacity(files.len());
+    for file in files {
+        values.push(normalize_meta_library(file)?);
+    }
+    let doc = serde_json::json!({
+        "id": profile_id,
+        "inheritsFrom": mc_version,
+        "mainClass": main_class,
+        "libraries": values,
+    });
+    let text = serde_json::to_string(&doc).map_err(|e| LoaderError::Parse(e.to_string()))?;
+    let profile = crate::parse_loader_profile(&text, allow_insecure)?;
+    Ok(profile.libraries)
 }
 
 /// Normalize one Meta library into the profile form
@@ -569,6 +650,43 @@ mod tests {
                 library.name
             );
         }
+        // The installer files come from `mavenFiles`, kept
+        // separate from the launch libraries: the first entry is
+        // the installer jar, every entry carries a real SHA-1
+        // and size, and the installer path is the Maven path the
+        // ForgeWrapper detector builds.
+        assert_eq!(profile.maven_files.len(), 47);
+        let installer = crate::forgewrapper::installer_library(&profile)
+            .expect("no installer entry in mavenFiles");
+        assert_eq!(
+            installer.name,
+            "net.minecraftforge:forge:1.20.1-47.2.0:installer"
+        );
+        let artifact = installer
+            .downloads
+            .as_ref()
+            .and_then(|d| d.artifact.as_ref())
+            .unwrap();
+        assert_eq!(
+            artifact.path,
+            "net/minecraftforge/forge/1.20.1-47.2.0/forge-1.20.1-47.2.0-installer.jar"
+        );
+        assert_eq!(artifact.sha1.len(), 40);
+        assert!(artifact.size > 0);
+        for file in &profile.maven_files {
+            let artifact = file
+                .downloads
+                .as_ref()
+                .and_then(|d| d.artifact.as_ref())
+                .expect("maven file without artifact");
+            assert_eq!(artifact.sha1.len(), 40, "maven file {}", file.name);
+            assert!(artifact.size > 0, "maven file {}", file.name);
+            assert!(
+                artifact.url.starts_with("https://"),
+                "maven file {}",
+                file.name
+            );
+        }
         // The installer jar (mavenFiles) never leaks into the
         // libraries: nothing here is downloaded to be executed.
         assert!(
@@ -612,6 +730,31 @@ mod tests {
             assert_eq!(artifact.sha1.len(), 40, "library {}", library.name);
             assert!(artifact.size > 0, "library {}", library.name);
         }
+        // Installer files from `mavenFiles`: the installer jar
+        // first, tooling after it — none of them on the launch
+        // classpath (they live in `maven_files`).
+        assert_eq!(profile.maven_files.len(), 86);
+        let installer = crate::forgewrapper::installer_library(&profile)
+            .expect("no installer entry in mavenFiles");
+        assert_eq!(installer.name, "net.neoforged:neoforge:21.1.133:installer");
+        let artifact = installer
+            .downloads
+            .as_ref()
+            .and_then(|d| d.artifact.as_ref())
+            .unwrap();
+        assert_eq!(
+            artifact.path,
+            "net/neoforged/neoforge/21.1.133/neoforge-21.1.133-installer.jar"
+        );
+        assert_eq!(artifact.sha1, "d95c93887af2897a31c628dc9ea065ee1e880c0e");
+        assert_eq!(artifact.size, 6886674);
+        assert!(
+            profile
+                .maven_files
+                .iter()
+                .any(|f| f.name == "net.neoforged.installertools:installertools:2.1.2"),
+            "installertools missing from mavenFiles"
+        );
         let installer_text =
             include_str!("../../../tests/fixtures/loaders/neoforge-version-21.1.133.json");
         let installer = crate::parse_loader_profile(installer_text, false).unwrap();
@@ -635,6 +778,34 @@ mod tests {
         let mut meta: MetaVersion = serde_json::from_str(text).unwrap();
         meta.version = "47.3.0".to_string();
         assert!(to_profile(&meta, LoaderType::Forge, "1.20.1", "47.2.0", false).is_err());
+    }
+
+    #[test]
+    fn meta_version_without_maven_files_is_rejected() {
+        // A Meta document without `mavenFiles` would produce an
+        // install the ForgeWrapper cannot launch ("Unable to
+        // detect the forge installer!") — reject it at fetch time.
+        let text = include_str!("../../../tests/fixtures/loaders/forge-meta-47.2.0.json");
+        let mut value: serde_json::Value = serde_json::from_str(text).unwrap();
+        value.as_object_mut().unwrap().remove("mavenFiles");
+        let meta: MetaVersion = serde_json::from_value(value).unwrap();
+        let err = to_profile(&meta, LoaderType::Forge, "1.20.1", "47.2.0", false).unwrap_err();
+        assert!(matches!(err, LoaderError::Validation(_)), "{err}");
+        assert!(err.to_string().contains("mavenFiles"), "{err}");
+    }
+
+    #[test]
+    fn meta_version_without_installer_entry_is_rejected() {
+        // `mavenFiles` without the installer jar is just as
+        // unusable: the wrapper has nothing to detect.
+        let text = include_str!("../../../tests/fixtures/loaders/neoforge-meta-21.1.133.json");
+        let mut value: serde_json::Value = serde_json::from_str(text).unwrap();
+        let files = value["mavenFiles"].as_array_mut().unwrap();
+        files.retain(|f| !f["name"].as_str().unwrap_or("").ends_with(":installer"));
+        let meta: MetaVersion = serde_json::from_value(value).unwrap();
+        let err = to_profile(&meta, LoaderType::NeoForge, "1.21.1", "21.1.133", false).unwrap_err();
+        assert!(matches!(err, LoaderError::Validation(_)), "{err}");
+        assert!(err.to_string().contains("installer"), "{err}");
     }
 
     #[test]

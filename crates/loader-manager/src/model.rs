@@ -60,6 +60,16 @@ pub struct LoaderProfile {
     /// Libraries the loader adds (appended after the Vanilla
     /// libraries at launch, in this order).
     pub libraries: Vec<Library>,
+    /// Installer files (Forge/NeoForge only): the installer jar
+    /// plus the installer tooling from the Prism Meta's
+    /// `mavenFiles`, downloaded to the libraries directory with
+    /// the same hash/size validation as `libraries` — but **not**
+    /// part of the launch classpath and **not** persisted in the
+    /// profile JSON. The ForgeWrapper loads them from the
+    /// libraries directory at launch (see `forgewrapper`); the
+    /// installer records them in SQLite, which is the record
+    /// `verify_loader_install` checks. Empty for Fabric/Quilt.
+    pub maven_files: Vec<Library>,
     /// Extra JVM / game arguments (appended after the Vanilla
     /// arguments at launch).
     pub arguments: Arguments,

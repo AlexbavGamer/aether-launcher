@@ -543,3 +543,29 @@ async fn import_zip_with_traversal_is_rejected_before_creating() {
     assert!(manager.list_instances().unwrap().is_empty());
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[tokio::test]
+async fn import_oversized_zip_is_rejected_without_reading_it() {
+    // A sparse file over the 2 GiB limit: `set_len` allocates
+    // no disk blocks, so the test is cheap — and the import
+    // must refuse it from the metadata alone, without ever
+    // reading the file into memory (the old code read the whole
+    // archive into a `Vec<u8>` first).
+    let server = FixtureServer::start().await;
+    let (root, manager) = setup("oversized", &server).await;
+    let zip_path = root.join("huge.mrpack");
+    let file = std::fs::File::create(&zip_path).unwrap();
+    file.set_len((2u64 << 30) + 1).unwrap();
+    drop(file);
+    let result = manager
+        .import_modpack(ImportModpackRequest {
+            source: ImportSource::Zip {
+                zip_path: zip_path.clone(),
+            },
+            name: None,
+        })
+        .await;
+    assert!(result.is_err(), "oversized archive must be rejected");
+    assert!(manager.list_instances().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&root);
+}

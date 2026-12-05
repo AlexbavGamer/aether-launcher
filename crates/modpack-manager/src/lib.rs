@@ -50,7 +50,10 @@ pub use share::{
     SHARE_LINK_PREFIX, ShareCodeOutcome, ShareCodePayload, ShareFile, decode_share_code,
     encode_share_code, encode_share_code_for_record, parsed_modpack_from_share_code, share_link,
 };
-pub use zip::{InspectedArchive, extract_overrides, inspect_archive};
+pub use zip::{
+    InspectedArchive, extract_overrides, extract_overrides_file, inspect_archive,
+    inspect_archive_file,
+};
 
 /// Registry of modpack providers. Holds one client per provider
 /// (a client may be absent); search and version lookups fan out
