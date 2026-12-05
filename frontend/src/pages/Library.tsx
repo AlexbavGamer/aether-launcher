@@ -5,6 +5,8 @@ import {
   Copy,
   Download,
   FolderOpen,
+  LayoutGrid,
+  List,
   Pencil,
   Play,
   Plus,
@@ -27,6 +29,36 @@ import { FeaturedCard } from "../components/common/FeaturedCard";
 import { Modal } from "../components/common/Modal";
 import { Hero } from "../components/layout/Hero";
 import { InstanceGrid } from "../components/instances/InstanceGrid";
+import { InstanceList } from "../components/instances/InstanceList";
+
+/** Sorting options for the Library. There is no "last played"
+ * option: the instance model has no last-played field, so
+ * sorting by it would need a backend change. */
+type LibrarySort = "name" | "game_version" | "created_new" | "created_old";
+type LibraryView = "grid" | "list";
+
+const SORT_OPTIONS: { value: LibrarySort; label: string }[] = [
+  { value: "name", label: "Nome (A–Z)" },
+  { value: "game_version", label: "Versão do jogo" },
+  { value: "created_new", label: "Criação: mais recente" },
+  { value: "created_old", label: "Criação: mais antiga" },
+];
+
+function readStored<T extends string>(
+  key: string,
+  fallback: T,
+  allowed: readonly T[],
+): T {
+  try {
+    const value = window.localStorage.getItem(key);
+    if (value && (allowed as readonly string[]).includes(value)) {
+      return value as T;
+    }
+  } catch {
+    // Persistence is best-effort.
+  }
+  return fallback;
+}
 
 /**
  * One auto-install chain, started right after an instance is
@@ -79,6 +111,16 @@ export function Library({
   } = useGameVersions();
   const [versionFilter, setVersionFilter] = useState("all");
   const [loaderFilter, setLoaderFilter] = useState("all");
+  const [sort, setSort] = useState<LibrarySort>(() =>
+    readStored<LibrarySort>(
+      "aether-library-sort",
+      "name",
+      SORT_OPTIONS.map((o) => o.value),
+    ),
+  );
+  const [view, setView] = useState<LibraryView>(() =>
+    readStored<LibraryView>("aether-library-view", "grid", ["grid", "list"]),
+  );
   const [showCreate, setShowCreate] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [playError, setPlayError] = useState<string | null>(null);
@@ -186,6 +228,56 @@ export function Library({
     if (loaderFilter !== "all" && i.loader_label !== loaderFilter) return false;
     return true;
   });
+
+  const sorted = useMemo(() => {
+    const list = [...filtered];
+    switch (sort) {
+      case "game_version":
+        list.sort((a, b) =>
+          b.game_version.localeCompare(a.game_version, "pt-BR", {
+            numeric: true,
+          }),
+        );
+        break;
+      case "created_new":
+        list.sort(
+          (a, b) =>
+            Date.parse(b.created_at) - Date.parse(a.created_at),
+        );
+        break;
+      case "created_old":
+        list.sort(
+          (a, b) =>
+            Date.parse(a.created_at) - Date.parse(b.created_at),
+        );
+        break;
+      case "name":
+      default:
+        list.sort((a, b) =>
+          a.name.localeCompare(b.name, "pt-BR", { sensitivity: "base" }),
+        );
+        break;
+    }
+    return list;
+  }, [filtered, sort]);
+
+  function handleSortChange(value: LibrarySort) {
+    setSort(value);
+    try {
+      window.localStorage.setItem("aether-library-sort", value);
+    } catch {
+      // Persistence is best-effort.
+    }
+  }
+
+  function handleViewChange(next: LibraryView) {
+    setView(next);
+    try {
+      window.localStorage.setItem("aether-library-view", next);
+    } catch {
+      // Persistence is best-effort.
+    }
+  }
 
   async function handleCreate() {
     setBusy(true);
@@ -567,13 +659,59 @@ export function Library({
               </option>
             ))}
           </select>
+          <select
+            value={sort}
+            onChange={(e) => handleSortChange(e.target.value as LibrarySort)}
+            aria-label="Ordenar instâncias"
+          >
+            {SORT_OPTIONS.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+          <div
+            className="view-toggle"
+            role="group"
+            aria-label="Visualização das instâncias"
+          >
+            <button
+              type="button"
+              className={view === "grid" ? "active" : ""}
+              aria-pressed={view === "grid"}
+              aria-label="Visualização em grade"
+              title="Visualização em grade"
+              onClick={() => handleViewChange("grid")}
+            >
+              <LayoutGrid size={16} />
+            </button>
+            <button
+              type="button"
+              className={view === "list" ? "active" : ""}
+              aria-pressed={view === "list"}
+              aria-label="Visualização em lista"
+              title="Visualização em lista"
+              onClick={() => handleViewChange("list")}
+            >
+              <List size={16} />
+            </button>
+          </div>
           <Button variant="primary" onClick={() => setShowCreate(true)}>
             <Plus size={16} /> Criar instância
           </Button>
         </div>
 
         {status === "loading" && (
-          <div className="card state-box">Carregando instâncias…</div>
+          <div className="grid" aria-label="Carregando instâncias">
+            {Array.from({ length: 6 }).map((_, i) => (
+              <div key={i} className="card skeleton-card" aria-hidden="true">
+                <div className="skeleton skeleton-icon" />
+                <div className="skeleton skeleton-line" />
+                <div className="skeleton skeleton-line short" />
+                <div className="skeleton skeleton-button" />
+              </div>
+            ))}
+          </div>
         )}
         {status === "error" && (
           <div className="card state-box error">
@@ -598,7 +736,7 @@ export function Library({
             </Button>
           </div>
         )}
-        {status === "ready" && filtered.length === 0 && (
+        {status === "ready" && sorted.length === 0 && (
           <div className="card state-box">
             Nenhuma instância corresponde à busca ou aos filtros.
           </div>
@@ -617,16 +755,26 @@ export function Library({
             Não foi possível iniciar a instalação: {autoInstallError}
           </div>
         )}
-        {filtered.length > 0 && (
-          <InstanceGrid
-            instances={filtered}
-            selectedId={selected?.id ?? null}
-            runningIds={runningIds}
-            onSelect={(i) => onSelect(i)}
-            onOpenMenu={openInstanceContextMenu}
-            onPlay={(i) => void handlePlay(i)}
-          />
-        )}
+        {sorted.length > 0 &&
+          (view === "list" ? (
+            <InstanceList
+              instances={sorted}
+              selectedId={selected?.id ?? null}
+              runningIds={runningIds}
+              onSelect={(i) => onSelect(i)}
+              onOpenMenu={openInstanceContextMenu}
+              onPlay={(i) => void handlePlay(i)}
+            />
+          ) : (
+            <InstanceGrid
+              instances={sorted}
+              selectedId={selected?.id ?? null}
+              runningIds={runningIds}
+              onSelect={(i) => onSelect(i)}
+              onOpenMenu={openInstanceContextMenu}
+              onPlay={(i) => void handlePlay(i)}
+            />
+          ))}
 
         {instanceContextMenu && (
           <div
@@ -757,7 +905,15 @@ export function Library({
           </button>
         </div>
         {featuredStatus === "loading" && (
-          <div className="card state-box">Buscando modpacks em destaque…</div>
+          <div className="featured-grid" aria-label="Carregando modpacks em destaque">
+            {Array.from({ length: 3 }).map((_, i) => (
+              <div key={i} className="card skeleton-card" aria-hidden="true">
+                <div className="skeleton skeleton-cover" />
+                <div className="skeleton skeleton-line" />
+                <div className="skeleton skeleton-line short" />
+              </div>
+            ))}
+          </div>
         )}
         {featuredStatus === "error" && (
           <div className="card state-box">

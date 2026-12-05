@@ -3,6 +3,7 @@ import type { JobDto } from "../../types";
 import { Button } from "../common/Button";
 import { ProgressBar } from "../common/ProgressBar";
 import { formatBytes } from "./DownloadBar";
+import { formatEta, useJobSpeed } from "../../hooks/useJobSpeed";
 
 const STATE_LABEL: Record<string, string> = {
   queued: "Na fila",
@@ -27,6 +28,7 @@ export function DownloadCard({
   onChanged: () => void;
 }) {
   const cancellable = job.state === "queued" || job.state === "running";
+  const { speed, etaSeconds } = useJobSpeed(job);
   return (
     <article className="card">
       <h2>{job.label ?? job.job_type}</h2>
@@ -43,6 +45,12 @@ export function DownloadCard({
         <p>
           {formatBytes(job.progress_current)}
           {job.progress_total != null && ` / ${formatBytes(job.progress_total)}`}
+        </p>
+      )}
+      {cancellable && speed !== null && (
+        <p>
+          {formatBytes(Math.round(speed))}/s
+          {etaSeconds !== null && ` · ${formatEta(etaSeconds)}`}
         </p>
       )}
       {job.progress_unit != null &&

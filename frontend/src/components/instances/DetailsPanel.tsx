@@ -32,6 +32,7 @@ import { useLaunch } from "../../hooks/useLaunch";
 import { Button } from "../common/Button";
 import { ProgressBar } from "../common/ProgressBar";
 import { instanceCoverGradient, InstanceIcon } from "./InstanceIcon";
+import { formatMemoryMb } from "./instanceStatus";
 import { ContentManager, type ContentCounts } from "./ContentManager";
 
 /**
@@ -462,6 +463,7 @@ export function DetailsPanel({
           type="button"
           className="details-edit"
           aria-label="Editar nome"
+          title="Editar nome"
           onClick={() => setRenaming((v) => !v)}
         >
           <Pencil size={16} />
@@ -815,7 +817,8 @@ export function DetailsPanel({
             <Box size={15} /> Memória
           </span>
           <span>
-            {Math.round(instance.memory_max_mb / 1024)} GB
+            {formatMemoryMb(instance.memory_min_mb)} –{" "}
+            {formatMemoryMb(instance.memory_max_mb)}
             {instance.memory_max_mb >= 4096 ? " (Recomendado)" : ""}
           </span>
         </div>
@@ -835,6 +838,44 @@ export function DetailsPanel({
           </span>
           <span title={instance.game_directory}>{instance.game_directory}</span>
         </div>
+        <div className="details-row">
+          <span>Criada em</span>
+          <span>
+            {new Date(instance.created_at).toLocaleString("pt-BR")}
+          </span>
+        </div>
+        <div className="details-args-block">
+          <span className="details-args-label">Argumentos JVM</span>
+          <code
+            className="details-args"
+            title={
+              instance.jvm_arguments.length > 0
+                ? instance.jvm_arguments.join(" ")
+                : undefined
+            }
+          >
+            {instance.jvm_arguments.length > 0
+              ? instance.jvm_arguments.join(" ")
+              : "Padrão do launcher"}
+          </code>
+        </div>
+        {instance.game_arguments.length > 0 && (
+          <div className="details-args-block">
+            <span className="details-args-label">Argumentos do jogo</span>
+            <code
+              className="details-args"
+              title={instance.game_arguments.join(" ")}
+            >
+              {instance.game_arguments.join(" ")}
+            </code>
+          </div>
+        )}
+        <p style={{ fontSize: 12 }}>
+          Memória, resolução e argumentos JVM são só leitura aqui —
+          ainda não existe comando no backend para alterá-los por
+          instância (só o Java pode ser trocado, na seção Java
+          acima).
+        </p>
       </div>
 
       <div className="details-section">

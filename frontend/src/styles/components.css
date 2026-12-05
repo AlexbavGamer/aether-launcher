@@ -1088,3 +1088,213 @@
   font-size: 12px;
   color: var(--text-muted);
 }
+
+/* ---- Melhorias de UI (ordenação, lista, skeletons, busca) ---- */
+
+/* Alternador grade/lista na barra da Biblioteca. */
+.view-toggle {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  flex: none;
+}
+
+.view-toggle button {
+  background: transparent;
+  border: none;
+  color: var(--text-secondary);
+  padding: 7px 10px;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+
+.view-toggle button.active {
+  background: var(--primary-soft);
+  color: var(--primary-hover);
+}
+
+/* Abas de filtro da página Downloads. */
+.filter-tabs {
+  display: inline-flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.filter-tab-active {
+  border-color: var(--primary) !important;
+  color: var(--primary-hover) !important;
+}
+
+/* Dica de atalho no campo de busca do cabeçalho. */
+.search-kbd {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-family: inherit;
+  font-size: 11px;
+  color: var(--text-muted);
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 2px 6px;
+  pointer-events: none;
+}
+
+/* Lista compacta de instâncias (alternativa à grade). */
+.instance-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.instance-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.instance-row:hover {
+  background: var(--surface-hover);
+}
+
+.instance-row.selected {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 1px var(--primary);
+}
+
+.instance-row-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+}
+
+.instance-row-icon .instance-icon {
+  width: 40px;
+  height: 40px;
+  margin: 0;
+  border-radius: 10px;
+}
+
+.instance-row-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.instance-row-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.instance-row-meta {
+  font-size: 12px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.instance-row .badge {
+  flex: none;
+}
+
+.instance-row .btn {
+  flex: none;
+}
+
+.instance-row-menu {
+  flex: none;
+  background: transparent;
+  border: none;
+  color: var(--text-secondary);
+  padding: 4px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+/* Skeletons de carregamento (Biblioteca e Downloads). */
+@keyframes skeleton-pulse {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.skeleton {
+  animation: skeleton-pulse 1.4s ease-in-out infinite;
+  background: var(--surface-hover);
+  border-radius: 8px;
+}
+
+.skeleton-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 18px 16px;
+}
+
+.skeleton-icon {
+  width: 84px;
+  height: 84px;
+  margin: 6px auto 2px;
+  border-radius: 14px;
+}
+
+.skeleton-cover {
+  height: 120px;
+  border-radius: 10px;
+}
+
+.skeleton-line {
+  height: 14px;
+  width: 80%;
+}
+
+.skeleton-line.short {
+  width: 50%;
+}
+
+.skeleton-button {
+  height: 36px;
+  border-radius: 10px;
+}
+
+/* Argumentos JVM / do jogo no painel de detalhes (só leitura). */
+.details-args-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 10px 0;
+}
+
+.details-args-label {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.details-args {
+  display: block;
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: 12px;
+  color: var(--text-secondary);
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 8px;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}

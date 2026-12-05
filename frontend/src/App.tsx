@@ -43,6 +43,23 @@ export default function App() {
       .catch(() => setDefaultAccount(null));
   }, [page]);
 
+  // Ctrl+K (ou Cmd+K) abre a Biblioteca e foca a busca do
+  // cabeçalho. A busca filtra as instâncias por nome, versão e
+  // loader — nas outras páginas ela não faria nada visível.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPage("library");
+        requestAnimationFrame(() => {
+          document.getElementById("global-search")?.focus();
+        });
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     try {

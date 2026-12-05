@@ -23,12 +23,19 @@ export function Header({
       <div className="header-search">
         <Search size={16} />
         <input
+          id="global-search"
           type="search"
           value={query}
           onChange={(e) => onQueryChange(e.target.value)}
           placeholder="Buscar instâncias, modpacks ou versões..."
           aria-label="Buscar instâncias, modpacks ou versões"
         />
+        <kbd
+          className="search-kbd"
+          title="Atalho: Ctrl+K (ou Cmd+K) foca a busca"
+        >
+          Ctrl K
+        </kbd>
       </div>
       <div className="header-user">
         <span className="avatar" aria-hidden="true">

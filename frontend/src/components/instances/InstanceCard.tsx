@@ -1,6 +1,7 @@
 import { MoreVertical, Play } from "lucide-react";
 import type { InstanceDto } from "../../types";
 import { InstanceIcon } from "./InstanceIcon";
+import { installStatusLabel } from "./instanceStatus";
 
 export function InstanceCard({
   instance,
@@ -17,6 +18,7 @@ export function InstanceCard({
   onOpenMenu: (instance: InstanceDto, x: number, y: number) => void;
   onPlay: (instance: InstanceDto) => void;
 }) {
+  const status = installStatusLabel(instance.install_status);
   return (
     <article
       className={`card instance-card${selected ? " selected" : ""}`}
@@ -37,6 +39,7 @@ export function InstanceCard({
         type="button"
         className="instance-card-menu"
         aria-label={`Ações de ${instance.name}`}
+        title={`Ações de ${instance.name}`}
         onClick={(e) => {
           e.stopPropagation();
           const bounds = e.currentTarget.getBoundingClientRect();
@@ -48,8 +51,15 @@ export function InstanceCard({
       <InstanceIcon instance={instance} size={40} />
       <h3>{instance.name}</h3>
       <p className="instance-meta">
-        {instance.loader_type ? instance.loader_label : "Vanilla"}
+        {instance.loader_type ? instance.loader_label : "Vanilla"} ·
+        Minecraft {instance.game_version}
       </p>
+      <p>
+        <span className={`badge ${status.badge}`}>{status.label}</span>
+      </p>
+      {instance.modpack_name && (
+        <p className="instance-meta">Modpack: {instance.modpack_name}</p>
+      )}
       <div className="play-split">
         <button
           type="button"

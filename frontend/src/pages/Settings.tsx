@@ -79,6 +79,25 @@ export function Settings() {
     setSaving(true);
     setSaveError(null);
     setSaveMessage(null);
+    if (memoryMin < 256 || memoryMax < 256) {
+      setSaveError(
+        "A memória mínima e a máxima precisam ser pelo menos 256 MB.",
+      );
+      setSaving(false);
+      return;
+    }
+    if (memoryMin > memoryMax) {
+      setSaveError(
+        "A memória mínima não pode ser maior que a memória máxima.",
+      );
+      setSaving(false);
+      return;
+    }
+    if (concurrentDownloads < 1 || concurrentDownloads > 16) {
+      setSaveError("Downloads simultâneos precisam estar entre 1 e 16.");
+      setSaving(false);
+      return;
+    }
     try {
       const updated = await api.updateConfig({
         language,
@@ -277,6 +296,30 @@ export function Settings() {
           </form>
         )}
       </div>
+
+      {config && (
+        <div className="card state-box" style={{ marginTop: 20 }}>
+          <h2>Diretórios</h2>
+          <p>
+            Onde o launcher guarda instâncias, bibliotecas e dados.
+            Estes caminhos são definidos pelo sistema e só podem ser
+            alterados por variável de ambiente — não há opção para
+            mudá-los por aqui.
+          </p>
+          <div className="form-field">
+            <label>Diretório de dados</label>
+            <code className="details-args">
+              {config.data_root ?? "Padrão do sistema"}
+            </code>
+          </div>
+          <div className="form-field">
+            <label>Diretório das instâncias</label>
+            <code className="details-args">
+              {config.instances_root ?? "Padrão do sistema"}
+            </code>
+          </div>
+        </div>
+      )}
 
       <div className="card state-box" style={{ marginTop: 20 }}>
         <h2>Runtimes Java (Mojang)</h2>
