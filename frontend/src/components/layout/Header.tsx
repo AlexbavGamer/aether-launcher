@@ -26,8 +26,8 @@ export function Header({
           type="search"
           value={query}
           onChange={(e) => onQueryChange(e.target.value)}
-          placeholder="Buscar instâncias..."
-          aria-label="Buscar instâncias"
+          placeholder="Buscar instâncias, modpacks ou versões..."
+          aria-label="Buscar instâncias, modpacks ou versões"
         />
       </div>
       <div className="header-user">

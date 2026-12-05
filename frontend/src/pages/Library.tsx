@@ -12,8 +12,8 @@ import type {
   Page,
 } from "../types";
 import { Button } from "../components/common/Button";
+import { FeaturedCard } from "../components/common/FeaturedCard";
 import { Modal } from "../components/common/Modal";
-import { PackIcon } from "../components/common/PackIcon";
 import { Hero } from "../components/layout/Hero";
 import { InstanceGrid } from "../components/instances/InstanceGrid";
 
@@ -304,7 +304,7 @@ export function Library({
             ))}
           </select>
           <Button variant="primary" onClick={() => setShowCreate(true)}>
-            <Plus size={16} /> Create Instance
+            <Plus size={16} /> Criar instância
           </Button>
         </div>
 
@@ -320,10 +320,18 @@ export function Library({
           </div>
         )}
         {status === "empty" && (
-          <div className="card state-box">
-            Nenhuma instância ainda. Crie a primeira com o botão acima
-            e depois instale o jogo Vanilla no painel de detalhes da
-            instância.
+          <div className="empty-state">
+            <div className="empty-state-icon" aria-hidden="true">
+              <Box size={28} />
+            </div>
+            <h3>Nenhuma instância ainda</h3>
+            <p>
+              Crie sua primeira instância para instalar o Minecraft e
+              começar a jogar.
+            </p>
+            <Button variant="primary" onClick={() => setShowCreate(true)}>
+              <Plus size={16} /> Criar primeira instância
+            </Button>
           </div>
         )}
         {status === "ready" && filtered.length === 0 && (
@@ -374,33 +382,18 @@ export function Library({
         {featuredStatus === "ready" && (
           <div className="featured-grid">
             {featured.map((pack) => (
-              <button
+              <FeaturedCard
                 key={`${pack.provider}:${pack.project_id}`}
-                type="button"
-                className="card featured-card"
-                onClick={() => onNavigate("modpacks")}
-              >
-                <div className="featured-cover">
-                  <PackIcon iconUrl={pack.icon_url} name={pack.name} size={64} />
-                </div>
-                <div className="featured-body">
-                  <h3>{pack.name}</h3>
-                  <p>
-                    Modpack
-                    {pack.game_versions.length > 0 &&
-                      ` • ${pack.game_versions[0]}`}
-                    {pack.downloads != null &&
-                      ` • ${pack.downloads.toLocaleString("pt-BR")} downloads`}
-                  </p>
-                </div>
-              </button>
+                pack={pack}
+                onOpen={() => onNavigate("modpacks")}
+              />
             ))}
           </div>
         )}
       </section>
 
       {showCreate && (
-        <Modal title="Create Instance" onClose={() => setShowCreate(false)}>
+        <Modal title="Criar instância" onClose={() => setShowCreate(false)}>
           <div className="form-field">
             <label htmlFor="create-name">Nome</label>
             <input
