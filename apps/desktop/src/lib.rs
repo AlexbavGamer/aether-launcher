@@ -32,7 +32,24 @@ pub fn run() {
     let logs_dir = launcher_core::crash_log::ensure_logs_dir(&data_root)
         .unwrap_or_else(|_| launcher_core::crash_log::logs_dir(&data_root));
     launcher_core::install_panic_hook(&logs_dir);
+    // Allocation failures abort the process instead of
+    // unwinding, so the panic hook never sees them: record the
+    // directory the reporting allocator writes its report to.
+    // (Stable Rust has no alloc-error hook API; see
+    // `crash_log::ReportingAllocator`.)
+    launcher_core::crash_log::install_alloc_error_hook(&logs_dir);
     init_logging(&logs_dir);
+
+    // Previous-session crash evidence: a heartbeat without a
+    // clean-shutdown marker means the last run died
+    // unexpectedly — preserve the last step (and log it) before
+    // this run overwrites the heartbeat. Every run starts
+    // "unclean": the marker is removed here and only recreated
+    // when the event loop exits normally.
+    if let Some(unexpected) = launcher_core::crash_log::check_unexpected_exit(&logs_dir) {
+        tracing::error!("{}", unexpected.summary);
+    }
+    launcher_core::crash_log::remove_shutdown_marker(&logs_dir);
 
     // Data root can be overridden for development / tests:
     // `AETHER_DATA_DIR=/tmp/aether-dev`
@@ -41,12 +58,18 @@ pub fn run() {
         tracing::error!("invalid configuration: {err}");
     }
 
+    // The setup closure and the run-event closure each need the
+    // logs directory: clone it up front, since both closures
+    // capture by move.
+    let heartbeat_dir = logs_dir.clone();
+    let exit_logs_dir = logs_dir.clone();
+
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(move |app| {
             let sink = TauriEventSink::new(app.handle().clone()).into_arc();
             let jobs = match JobManager::new(config.database_path(), Arc::clone(&sink)) {
-                Ok(jobs) => jobs,
+                Ok(jobs) => jobs.with_heartbeat_dir(heartbeat_dir),
                 Err(err) => {
                     tracing::error!("failed to open job database: {err}");
                     return Err(Box::new(err) as Box<dyn std::error::Error>);
@@ -136,7 +159,11 @@ pub fn run() {
             commands::get_launch_status,
             commands::get_game_logs,
             commands::begin_account_login,
-            commands::complete_account_login,
+            commands::finish_account_login,
+            commands::cancel_account_login,
+            commands::begin_device_code_login,
+            commands::finish_device_code_login,
+            commands::cancel_device_code_login,
             commands::list_accounts,
             commands::get_default_account,
             commands::set_default_account,
@@ -179,10 +206,19 @@ pub fn run() {
             commands::install_java_runtime,
             commands::install_java_runtime_for_instance,
         ])
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
         .unwrap_or_else(|err| {
             tracing::error!("Tauri failed to start: {err}");
             std::process::exit(1);
+        })
+        .run(move |_app_handle, event| {
+            // Clean shutdown only: the marker is what tells the
+            // next start that this run ended normally. It is
+            // NOT created on `ExitRequested` (which can be
+            // prevented and is not a clean shutdown).
+            if let tauri::RunEvent::Exit = event {
+                let _ = launcher_core::crash_log::mark_clean_shutdown(&exit_logs_dir);
+            }
         });
 }
 

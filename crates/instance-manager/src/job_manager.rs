@@ -2,7 +2,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use launcher_core::{
-    AetherEvent, EventPayload, Job, JobError, JobProgress, JobState, JobType, LauncherError, Result,
+    AetherEvent, EventPayload, Job, JobError, JobProgress, JobState, JobType, LauncherError,
+    Result, crash_log,
 };
 use launcher_storage::jobs as job_store;
 use rusqlite::Connection;
@@ -31,6 +32,10 @@ pub struct JobManager {
     jobs: Arc<RwLock<HashMap<Uuid, Job>>>,
     db_path: std::path::PathBuf,
     sink: Arc<dyn EventSink>,
+    /// Directory for the crash-evidence heartbeat
+    /// (`last-step.json`), when the app configured one. `None`
+    /// (tests, headless use) disables heartbeat writes.
+    heartbeat_dir: Option<std::path::PathBuf>,
 }
 
 impl JobManager {
@@ -39,9 +44,37 @@ impl JobManager {
             jobs: Arc::new(RwLock::new(HashMap::new())),
             db_path,
             sink,
+            heartbeat_dir: None,
         };
         manager.load_from_db()?;
         Ok(manager)
+    }
+
+    /// Enable the crash-evidence heartbeat: every job stage
+    /// change records the last step in
+    /// `<dir>/last-step.json`, so a later start can tell where
+    /// a previous session died. Best effort — a heartbeat
+    /// failure never fails the job.
+    pub fn with_heartbeat_dir(mut self, dir: std::path::PathBuf) -> Self {
+        self.heartbeat_dir = Some(dir);
+        self
+    }
+
+    /// Record the job's current step in the heartbeat file, when
+    /// one is configured. Called only on stage changes (job
+    /// created, stage set, job finished) — never on progress
+    /// ticks, which would rewrite the file constantly.
+    fn record_step(&self, job: &Job, stage: &str) {
+        if let Some(dir) = &self.heartbeat_dir {
+            let step = crash_log::LastStep {
+                job_id: job.id,
+                job_kind: job.kind.as_str().to_string(),
+                stage: stage.to_string(),
+                instance_id: job.instance_id,
+                timestamp: chrono::Utc::now(),
+            };
+            let _ = crash_log::write_heartbeat(dir, &step);
+        }
     }
 
     pub fn with_noop_sink(db_path: std::path::PathBuf) -> Result<Self> {
@@ -122,6 +155,7 @@ impl JobManager {
         info!(job_id = %job.id, kind = ?job.kind, "job created");
         let (event, payload) = EventPayload::job_created(job.clone());
         self.sink.emit(event, payload);
+        self.record_step(&job, "created");
         Ok(job)
     }
 
@@ -185,6 +219,9 @@ impl JobManager {
         let conn = self.connect()?;
         job_store::update(&conn, &job)?;
         self.jobs.write().await.insert(id, job.clone());
+        // Record before emitting: the stage string moves into
+        // the payload below.
+        self.record_step(&job, &stage);
         self.sink.emit(
             AetherEvent::JobStageChanged,
             EventPayload::JobStageChanged {
@@ -296,6 +333,13 @@ impl JobManager {
         info!(job_id = %id, state = ?state, "job finished");
         let (event, payload) = EventPayload::job_terminal(job.clone());
         self.sink.emit(event, payload);
+        let terminal_stage = match state {
+            JobState::Completed => "completed",
+            JobState::Failed => "failed",
+            JobState::Cancelled => "cancelled",
+            _ => "finished",
+        };
+        self.record_step(&job, terminal_stage);
         Ok(job)
     }
 }
@@ -422,5 +466,79 @@ mod tests {
         let job = reloaded.get(job.id).await.unwrap();
         assert_eq!(job.state, JobState::Failed);
         assert_eq!(job.error.as_ref().unwrap().code, "interrupted");
+    }
+
+    #[tokio::test]
+    async fn heartbeat_is_written_on_stage_changes_only() {
+        use launcher_core::crash_log;
+
+        let dir = std::env::temp_dir().join("aether-jobs-heartbeat");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let logs = dir.join("logs");
+        let manager = JobManager::with_noop_sink(tmp_db("heartbeat"))
+            .unwrap()
+            .with_heartbeat_dir(logs.clone());
+
+        // No heartbeat before any job starts.
+        assert!(crash_log::read_heartbeat(&logs).is_none());
+
+        let job = manager
+            .create(
+                JobType::InstallGame,
+                Some(Uuid::new_v4()),
+                Some("Vanilla 1.21.1".to_string()),
+            )
+            .await
+            .unwrap();
+        let step = crash_log::read_heartbeat(&logs).expect("heartbeat after create");
+        assert_eq!(step.job_id, job.id);
+        assert_eq!(step.job_kind, "install_game");
+        assert_eq!(step.stage, "created");
+        assert_eq!(step.instance_id, job.instance_id);
+
+        manager
+            .set_stage(job.id, "Baixando assets".to_string())
+            .await
+            .unwrap();
+        let step = crash_log::read_heartbeat(&logs).expect("heartbeat after set_stage");
+        assert_eq!(step.stage, "Baixando assets");
+
+        // Progress ticks do NOT rewrite the heartbeat.
+        manager
+            .update_progress(
+                job.id,
+                JobProgress {
+                    current: 42,
+                    total: Some(100),
+                    unit: Some("files".to_string()),
+                    stage: Some("Baixando assets".to_string()),
+                },
+            )
+            .await
+            .unwrap();
+        let step = crash_log::read_heartbeat(&logs).expect("heartbeat after progress tick");
+        assert_eq!(step.stage, "Baixando assets");
+
+        manager.complete(job.id).await.unwrap();
+        let step = crash_log::read_heartbeat(&logs).expect("heartbeat after complete");
+        assert_eq!(step.stage, "completed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn heartbeat_stays_silent_without_a_dir() {
+        // Without a heartbeat dir configured, creating jobs,
+        // changing stages and finishing them must work exactly
+        // as before — the heartbeat is a no-op, never an error.
+        // (The tests above already run this way; this one pins
+        // the behaviour explicitly.)
+        let manager = JobManager::with_noop_sink(tmp_db("heartbeat-none")).unwrap();
+        let job = manager.create(JobType::Download, None, None).await.unwrap();
+        manager
+            .set_stage(job.id, "Downloading".to_string())
+            .await
+            .unwrap();
+        manager.complete(job.id).await.unwrap();
     }
 }

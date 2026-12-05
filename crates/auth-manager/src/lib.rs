@@ -22,21 +22,35 @@
 //! (`<data-root>/accounts/accounts.json`) holds only public
 //! profile data: name, UUID, skin URL and status.
 //!
-//! **Redirect URI.** The app is registered with the fixed native
-//! redirect `https://login.microsoftonline.com/common/oauth2/nativeclient`
-//! (see `AUTH_MICROSOFT.md` in the project root). That URI is not a
-//! loopback address, so no local HTTP listener can receive the
-//! code: the authorization URL is opened in the **system browser**,
-//! Microsoft redirects the browser to the native-client page whose
-//! URL carries `?code=...&state=...`, and the user pastes that
-//! full URL back into the launcher ([`AccountManager::complete_login`]).
-//! A bare code is not accepted: without the `state` there is
-//! nothing to check against the pending login, so the CSRF check
-//! would be skipped. The PKCE verifier and the `state` are kept in
-//! memory only for the pending login and are verified when the URL
-//! is pasted. This is the documented approach for this fixed
-//! redirect; a loopback redirect would require re-registering the
-//! app with a different redirect URI.
+//! **Redirect URI (OAuth loopback).** The app is registered with
+//! the loopback redirect `http://localhost` (Mobile and desktop
+//! applications platform; Entra accepts any ephemeral port for a
+//! loopback redirect — see `AUTH_MICROSOFT.md` in the project
+//! root). Each login attempt binds a temporary HTTP server on
+//! `127.0.0.1` with a free port ([`loopback::LoopbackLogin`]),
+//! opens the authorization URL (with
+//! `redirect_uri=http://localhost:<porta>`) in the **system
+//! browser**, and the server receives the `?code=...&state=...`
+//! callback directly — no copy/paste step. The exact same
+//! redirect URI is sent again when the code is exchanged, or
+//! Microsoft refuses the exchange. The PKCE verifier and the
+//! `state` are kept in memory only for the pending login and are
+//! verified when the callback arrives; a callback with a wrong
+//! `state` is ignored. The old native-client redirect
+//! (`https://login.microsoftonline.com/common/oauth2/nativeclient`)
+//! stays registered in Entra for older launcher versions, but
+//! this codebase no longer sends it.
+//!
+//! **Device-code alternative.** [`device_code::DeviceCodeLogin`]
+//! is the second way in: the launcher asks Microsoft for a
+//! device code, shows the short `user_code` (with a link to
+//! `microsoft.com/link`), and polls the token endpoint until the
+//! user types the code in another device. No redirect URI, no
+//! PKCE — it works where a local HTTP server cannot listen.
+//! After Microsoft returns tokens, the SAME chain runs
+//! (Xbox Live -> XSTS -> Minecraft Services -> profile).
+//! The loopback flow stays the primary login; the device code
+//! is the fallback for when loopback fails.
 //!
 //! **Approval.** New apps need Microsoft/Mojang approval for the
 //! Minecraft API (`https://aka.ms/mce-reviewappid`). Until it is
@@ -47,14 +61,17 @@
 
 pub mod accounts;
 pub mod config;
+pub mod device_code;
 pub mod error;
 pub mod flow;
+pub mod loopback;
 pub mod models;
 pub mod pkce;
 pub mod store;
 
 pub use accounts::{AccountManager, LoginStart};
-pub use config::{AuthConfig, DEFAULT_MICROSOFT_CLIENT_ID, REDIRECT_URI};
+pub use config::{AuthConfig, DEFAULT_MICROSOFT_CLIENT_ID, LOOPBACK_REDIRECT_BASE, REDIRECT_URI};
+pub use device_code::DeviceCodeStart;
 pub use error::AuthError;
 pub use models::{Account, AccountStatus, MinecraftProfile};
 pub use store::{KeyringTokenStore, MemoryTokenStore, TokenStore};

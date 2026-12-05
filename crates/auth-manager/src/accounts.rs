@@ -35,6 +35,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use chrono::{DateTime, Duration, Utc};
 use launch_engine::AuthInfo;
@@ -44,14 +45,22 @@ use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::config::AuthConfig;
+use crate::device_code::{DeviceCodeLogin, DeviceCodeStart};
 use crate::error::{AuthError, Result};
 use crate::flow::{AuthFlow, FullLogin};
+use crate::loopback::{CallbackOutcome, LoopbackLogin};
 use crate::models::{Account, AccountStatus};
-use crate::pkce::{build_authorize_url, extract_code_and_state, generate_state, generate_verifier};
+use crate::pkce::{build_authorize_url, generate_state, generate_verifier};
 use crate::store::TokenStore;
 
 /// How long a pending login (PKCE verifier + state) stays valid.
 const PENDING_LOGIN_TTL: Duration = Duration::minutes(10);
+
+/// The same TTL as a `std` duration, for the loopback server
+/// bound in `begin_login`. Keep in sync with
+/// [`PENDING_LOGIN_TTL`]: the server must not outlive the login
+/// it belongs to.
+const PENDING_LOGIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 /// Refresh the Minecraft session when it has less than this much
 /// life left.
@@ -61,21 +70,29 @@ const SESSION_REFRESH_MARGIN: Duration = Duration::seconds(60);
 /// same pattern: unknown fields preserved, newer rejected).
 const ACCOUNTS_SCHEMA_VERSION: u32 = 1;
 
-/// What `begin_login` returns: the URL to open in the system
-/// browser. The code comes back pasted by the user (see the crate
-/// docs — the fixed native redirect cannot be received by a
-/// loopback listener).
+/// What `begin_login` returns: the URL opened in the system
+/// browser, the loopback redirect URI of this attempt (for
+/// diagnostics and tests) and the `state` (kept here so tests can
+/// simulate the browser callback; the frontend never sees it —
+/// the loopback server validates the callback's `state`
+/// internally).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LoginStart {
     pub auth_url: String,
+    pub redirect_uri: String,
     pub state: String,
 }
 
 #[derive(Debug)]
 struct PendingLogin {
-    state: String,
     verifier: String,
+    redirect_uri: String,
     created_at: DateTime<Utc>,
+    /// The loopback server of this attempt. It was started with
+    /// this attempt's `state`, so any code it delivers already
+    /// passed the CSRF check — the check lives in the server, not
+    /// in a second comparison here.
+    loopback: LoopbackLogin,
 }
 
 #[derive(Debug, Clone)]
@@ -132,7 +149,17 @@ struct ManagerState {
     accounts: Vec<Account>,
     default_account_id: Option<Uuid>,
     pending: Option<PendingLogin>,
+    /// Pending device-code login, if one was started (see
+    /// `begin_device_code_login`). Dropping it stops its poll.
+    pending_device_code: Option<DeviceCodeLogin>,
     sessions: HashMap<Uuid, CachedSession>,
+    /// Cancel flag of the login attempt currently in flight
+    /// (pending or already taken by `finish_login` while it
+    /// waits for the callback). Shared with the attempt's
+    /// `LoopbackLogin`, so `cancel_login` and a new `begin_login`
+    /// can stop it even after `finish_login` took the pending
+    /// out of this struct. Cleared when the attempt ends.
+    login_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// Unknown fields from the accounts file, preserved on
     /// round-trip (see `AccountsFile::extra`).
     extra: BTreeMap<String, serde_json::Value>,
@@ -161,7 +188,9 @@ impl AccountManager {
             accounts: Vec::new(),
             default_account_id: None,
             pending: None,
+            pending_device_code: None,
             sessions: HashMap::new(),
+            login_cancel: None,
             extra: BTreeMap::new(),
         };
         if let Ok(text) = std::fs::read_to_string(&file_path) {
@@ -202,64 +231,184 @@ impl AccountManager {
 
     // -- login ----------------------------------------------------
 
-    /// Start a login: generate PKCE + state, keep them in memory,
-    /// and return the authorization URL for the system browser.
-    /// Also tries to open the URL in the system browser; if that
-    /// fails the URL is still returned so the user can open it
-    /// manually.
+    /// Start a login: bind the temporary loopback server, generate
+    /// PKCE + state, keep them in memory, and return the
+    /// authorization URL for the system browser. The browser is
+    /// opened here; if that fails the URL is still returned so the
+    /// UI can offer it as a link. The login finishes with
+    /// [`finish_login`](Self::finish_login), which waits for the
+    /// loopback callback — the user never copies anything.
+    /// Starting a new login cancels a previous pending one: its
+    /// loopback server is shut down (dropping the handle cancels
+    /// it), so the new attempt gets a fresh port and `state` and
+    /// the old attempt's callback can never be reused.
     pub async fn begin_login(&self) -> Result<LoginStart> {
         let verifier = generate_verifier();
         let state = generate_state();
-        let auth_url = build_authorize_url(&self.config, &verifier, &state)?;
+        let loopback = LoopbackLogin::start(&state, PENDING_LOGIN_TIMEOUT)?;
+        let redirect_uri = loopback.redirect_uri().to_string();
+        let auth_url = build_authorize_url(&self.config, &verifier, &state, &redirect_uri)?;
         {
             let mut guard = self.state.lock().await;
+            // A new login supersedes a previous attempt (either
+            // flow): stop it even if `finish_*` already took
+            // that attempt's pending out of this struct (the flag
+            // is shared with the attempt). Replacing the pending
+            // also drops the previous attempt when it is still
+            // here, whose `Drop` cancels it.
+            supersede_pending(&mut guard);
+            guard.login_cancel = Some(loopback.cancel_flag());
             guard.pending = Some(PendingLogin {
-                state: state.clone(),
                 verifier,
+                redirect_uri: redirect_uri.clone(),
                 created_at: Utc::now(),
+                loopback,
             });
         }
         match open_url_in_browser(&auth_url) {
             Ok(()) => info!("authorization URL opened in the system browser"),
             Err(err) => warn!("could not open the browser ({err}); the URL is returned instead"),
         }
-        Ok(LoginStart { auth_url, state })
+        Ok(LoginStart {
+            auth_url,
+            redirect_uri,
+            state,
+        })
     }
 
-    /// Finish a login with the full redirect URL the user pasted
-    /// after signing in in the browser. The URL must carry the
-    /// `state` of the pending login (AU-3): a bare code — or a URL
-    /// without `state` — is rejected, so the CSRF check cannot be
-    /// skipped by pasting only the code. Runs the full chain
-    /// (Microsoft -> Xbox Live -> XSTS -> Minecraft -> profile),
-    /// stores the refresh token in the OS keyring, and saves the
-    /// account (making it the default if it is the first). The
-    /// pending login is consumed either way.
-    pub async fn complete_login(&self, pasted: &str) -> Result<Account> {
-        let (code, pasted_state) = extract_code_and_state(pasted)?;
+    /// Finish the login started by [`begin_login`](Self::begin_login):
+    /// wait for the loopback callback (authorization code or
+    /// Microsoft's error), then run the full chain (Microsoft ->
+    /// Xbox Live -> XSTS -> Minecraft -> profile), store the
+    /// refresh token in the OS keyring, and save the account
+    /// (making it the default if it is the first). The pending
+    /// login is consumed either way, so a second call needs a new
+    /// `begin_login`. A callback whose `state` does not match the
+    /// pending login never reaches this point — the loopback
+    /// server rejects it (AU-3).
+    pub async fn finish_login(&self) -> Result<Account> {
         let pending = {
             let mut guard = self.state.lock().await;
             guard.pending.take().ok_or(AuthError::NoPendingLogin)?
         };
         if pending.created_at + PENDING_LOGIN_TTL < Utc::now() {
+            self.clear_login_cancel(&pending.loopback.cancel_flag())
+                .await;
             return Err(AuthError::LoginExpired);
         }
-        // `extract_code_and_state` already requires a `state`, so
-        // this is belt-and-braces — but the comparison itself is
-        // the CSRF check, and it must never be skippable.
-        let pasted_state = pasted_state.ok_or_else(|| {
-            AuthError::InvalidCode(
-                "the pasted URL has no state parameter; paste the full redirect URL".to_string(),
-            )
-        })?;
-        if pasted_state != pending.state {
-            return Err(AuthError::InvalidCode(
-                "the pasted URL belongs to a different login attempt; start the login again"
-                    .to_string(),
-            ));
-        }
-        let login = self.flow.full_login(&code, &pending.verifier).await?;
+        let flag = pending.loopback.cancel_flag();
+        let outcome = pending.loopback.wait().await;
+        self.clear_login_cancel(&flag).await;
+        let code = match outcome? {
+            CallbackOutcome::Code(code) => code,
+            CallbackOutcome::OAuthError { error, description } => {
+                return Err(AuthError::InvalidCode(format!(
+                    "Microsoft returned an error: {error} {description}"
+                )));
+            }
+        };
+        // The `state` check already happened inside the loopback
+        // server: it only delivers a code for a callback carrying
+        // the `state` this attempt was started with (AU-3), and
+        // the pending login was consumed above, so no second
+        // attempt can reuse this verifier.
+        let login = self
+            .flow
+            .full_login(&code, &pending.verifier, &pending.redirect_uri)
+            .await?;
         self.store_login(login).await
+    }
+
+    /// Cancel the login started by [`begin_login`](Self::begin_login):
+    /// the loopback server stops listening and a
+    /// [`finish_login`](Self::finish_login) waiting for the
+    /// callback fails with [`AuthError::LoginCancelled`]. Always
+    /// succeeds — cancelling when no login is in progress is a
+    /// no-op, so the UI can call it unconditionally. Works even
+    /// when `finish_login` already took the pending login: the
+    /// cancel flag is shared with the attempt's loopback server
+    /// (see `ManagerState::login_cancel`).
+    pub async fn cancel_login(&self) {
+        let guard = self.state.lock().await;
+        if let Some(flag) = &guard.login_cancel {
+            flag.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Start a device-code login (the alternative to the loopback
+    /// flow): ask Microsoft for a device code and return the
+    /// public answer the UI shows — `user_code`, verification
+    /// link, lifetime and poll interval. The private
+    /// `device_code` stays in the pending login (it never reaches
+    /// the frontend). The login finishes with
+    /// [`finish_device_code_login`](Self::finish_device_code_login),
+    /// which polls the token endpoint until the user authorizes
+    /// the code at microsoft.com/link. Starting a new login
+    /// (either flow) cancels a previous pending one.
+    pub async fn begin_device_code_login(&self) -> Result<DeviceCodeStart> {
+        let (login, start) = DeviceCodeLogin::start(&self.flow).await?;
+        {
+            let mut guard = self.state.lock().await;
+            supersede_pending(&mut guard);
+            guard.login_cancel = Some(login.cancel_flag());
+            guard.pending_device_code = Some(login);
+        }
+        info!(user_code = %start.user_code, "device-code login started");
+        Ok(start)
+    }
+
+    /// Finish the device-code login started by
+    /// [`begin_device_code_login`](Self::begin_device_code_login):
+    /// poll the token endpoint until the user authorizes the code
+    /// (or it expires, is denied, or the login is cancelled),
+    /// then run the full chain (Microsoft -> Xbox Live -> XSTS
+    /// -> Minecraft -> profile — the same chain as the loopback
+    /// flow), store the refresh token in the OS keyring, and
+    /// save the account (making it the default if it is the
+    /// first). The pending login is consumed either way, so a
+    /// second call needs a new `begin_device_code_login`.
+    pub async fn finish_device_code_login(&self) -> Result<Account> {
+        let login = {
+            let mut guard = self.state.lock().await;
+            guard
+                .pending_device_code
+                .take()
+                .ok_or(AuthError::NoPendingLogin)?
+        };
+        if login.is_expired() {
+            self.clear_login_cancel(&login.cancel_flag()).await;
+            return Err(AuthError::DeviceCodeExpired);
+        }
+        let flag = login.cancel_flag();
+        let full = login.wait().await;
+        self.clear_login_cancel(&flag).await;
+        self.store_login(full?).await
+    }
+
+    /// Cancel the device-code login started by
+    /// [`begin_device_code_login`](Self::begin_device_code_login):
+    /// the poll stops and a
+    /// [`finish_device_code_login`](Self::finish_device_code_login)
+    /// waiting for the authorization fails with
+    /// [`AuthError::LoginCancelled`]. Cancelling when no login is
+    /// in progress is a no-op. Delegates to
+    /// [`cancel_login`](Self::cancel_login): the cancel flag is
+    /// shared by both flows, so one cancel stops whichever login
+    /// is in flight.
+    pub async fn cancel_device_code_login(&self) {
+        self.cancel_login().await;
+    }
+
+    /// Forget the stored cancel flag of the login attempt that
+    /// just ended — but only when it is still this attempt's
+    /// flag (a newer login may already have stored its own).
+    async fn clear_login_cancel(&self, flag: &Arc<std::sync::atomic::AtomicBool>) {
+        let mut guard = self.state.lock().await;
+        if let Some(stored) = &guard.login_cancel {
+            if Arc::ptr_eq(stored, flag) {
+                guard.login_cancel = None;
+            }
+        }
     }
 
     async fn store_login(&self, login: FullLogin) -> Result<Account> {
@@ -550,6 +699,20 @@ impl AccountManager {
     }
 }
 
+/// Cancel whatever login is currently in progress (loopback or
+/// device code): set its shared cancel flag and drop both
+/// pendings. Dropping a `LoopbackLogin` shuts its server down;
+/// dropping a `DeviceCodeLogin` stops its poll — so a new login
+/// cancels the previous one, whichever flow it used. Callers
+/// store the new attempt's flag and pending right after.
+fn supersede_pending(guard: &mut ManagerState) {
+    if let Some(previous) = guard.login_cancel.take() {
+        previous.store(true, Ordering::SeqCst);
+    }
+    guard.pending.take();
+    guard.pending_device_code.take();
+}
+
 /// Copy a corrupt (or newer-schema) accounts file next to the
 /// original before it is ignored, so no account metadata is ever
 /// silently lost (same idea as `AppConfig`'s corrupt-config
@@ -570,13 +733,14 @@ fn backup_corrupt_accounts_file(path: &Path) {
     }
 }
 
-/// Open a URL in the system browser (`xdg-open` / `open` /
-/// `cmd /C start`), without a shell. The caller still returns the
-/// URL when this fails so the user can open it manually.
-/// `AETHER_NO_BROWSER=1` skips the open (used by tests).
 /// Build the OS command that opens `url` in the default browser,
 /// without going through a shell. Exposed for testing so the
 /// Windows path can be asserted not to split the URL on `&`.
+/// (On Windows the old `cmd /C start "" <url>` treated every `&`
+/// in the authorize URL as a command separator, so the browser
+/// only received `.../authorize?client_id=...` and Microsoft
+/// answered AADSTS900144 — the loopback flow still opens the
+/// authorize URL in the browser, so this matters for it too.)
 pub fn browser_open_command(url: &str) -> std::process::Command {
     #[cfg(target_os = "windows")]
     {
@@ -598,6 +762,11 @@ pub fn browser_open_command(url: &str) -> std::process::Command {
     }
 }
 
+/// Open a URL in the system browser (`xdg-open` / `open` /
+/// `rundll32 url.dll,FileProtocolHandler`), without a shell. The
+/// caller still returns the URL when this fails so the user can
+/// open it manually. `AETHER_NO_BROWSER=1` skips the open (used
+/// by tests).
 pub fn open_url_in_browser(url: &str) -> Result<()> {
     if std::env::var("AETHER_NO_BROWSER").as_deref() == Ok("1") {
         return Ok(());
@@ -637,22 +806,6 @@ mod tests {
         let round_tripped: AccountsFile =
             serde_json::from_str(&serde_json::to_string(&file).unwrap()).unwrap();
         assert_eq!(round_tripped.extra.get("future_field").unwrap(), "keep-me");
-    }
-
-    #[test]
-    fn browser_open_command_keeps_url_intact() {
-        let url = "https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize?client_id=3f7878b8-0689-4b1e-89b4-44e468963294&response_type=code&redirect_uri=https://login.microsoftonline.com/common/oauth2/nativeclient&scope=XboxLive.signin+offline_access&code_challenge=abc&state=xyz";
-        let cmd = browser_open_command(url);
-        let prog = cmd.get_program().to_string_lossy();
-        assert!(!prog.eq_ignore_ascii_case("cmd"), "must not use cmd shell");
-        let args: Vec<String> = cmd
-            .get_args()
-            .map(|a| a.to_string_lossy().to_string())
-            .collect();
-        assert!(
-            args.iter().any(|a| a == url),
-            "URL must be passed intact as one arg"
-        );
     }
 
     #[test]
@@ -704,6 +857,25 @@ mod tests {
             "corrupt file should be kept, not deleted"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn browser_open_command_keeps_url_intact() {
+        // The loopback authorize URL is full of `&` parameters:
+        // it must reach the browser as one argument, or
+        // Microsoft only sees `client_id` (AADSTS900144).
+        let url = "https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize?client_id=3f7878b8-0689-4b1e-89b4-44e468963294&response_type=code&redirect_uri=http://localhost:54321&scope=XboxLive.signin+offline_access&code_challenge=abc&state=xyz";
+        let cmd = browser_open_command(url);
+        let prog = cmd.get_program().to_string_lossy();
+        assert!(!prog.eq_ignore_ascii_case("cmd"), "must not use cmd shell");
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().to_string())
+            .collect();
+        assert!(
+            args.iter().any(|a| a == url),
+            "URL must be passed intact as one arg"
+        );
     }
 
     #[test]

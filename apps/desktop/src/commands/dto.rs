@@ -577,19 +577,14 @@ impl AccountDto {
 }
 
 /// What `begin_account_login` returns: the authorization URL
-/// (already opened in the system browser when possible) for the
-/// user to complete in the browser, then paste the full redirect
-/// URL back via `complete_account_login` (a bare code is not
-/// accepted — see `state`).
+/// (already opened in the system browser when possible). The UI
+/// shows it only as a fallback link in case the browser did not
+/// open; the login itself completes automatically through the
+/// loopback callback, via `finish_account_login`.
 #[derive(Debug, Clone, Serialize)]
 pub struct LoginStartDto {
     pub api_version: u32,
     pub auth_url: String,
-    /// The CSRF `state` for this login attempt. The Accounts
-    /// screen shows it, and the redirect URL the user pastes must
-    /// carry the same value — `complete_login` rejects a URL
-    /// without it or with a different one.
-    pub state: String,
 }
 
 impl LoginStartDto {
@@ -597,7 +592,34 @@ impl LoginStartDto {
         Self {
             api_version: API_VERSION,
             auth_url: start.auth_url.clone(),
-            state: start.state.clone(),
+        }
+    }
+}
+
+/// What `begin_device_code_login` returns: the public part of
+/// the device-code answer — the short code the user types at
+/// microsoft.com/link, the verification URLs, the code's
+/// lifetime and the poll interval. The private `device_code`
+/// never crosses IPC (it stays in the pending login).
+#[derive(Debug, Clone, Serialize)]
+pub struct DeviceCodeStartDto {
+    pub api_version: u32,
+    pub user_code: String,
+    pub verification_uri: String,
+    pub verification_uri_complete: String,
+    pub expires_in: u64,
+    pub interval: u64,
+}
+
+impl DeviceCodeStartDto {
+    pub fn from_start(start: &auth_manager::DeviceCodeStart) -> Self {
+        Self {
+            api_version: API_VERSION,
+            user_code: start.user_code.clone(),
+            verification_uri: start.verification_uri.clone(),
+            verification_uri_complete: start.verification_uri_complete.clone(),
+            expires_in: start.expires_in,
+            interval: start.interval,
         }
     }
 }

@@ -5,6 +5,7 @@ import type {
   AppConfigDto,
   BackupSelection,
   CreateInstanceRequest,
+  DeviceCodeStartDto,
   ExportModpackDto,
   FileOutputDto,
   GameLogDto,
@@ -87,6 +88,11 @@ export const api = {
     invoke<AccountDto>("complete_account_login", { codeOrUrl }),
   finishAccountLogin: () => invoke<AccountDto>("finish_account_login"),
   cancelAccountLogin: () => invoke<void>("cancel_account_login"),
+  beginDeviceCodeLogin: () =>
+    invoke<DeviceCodeStartDto>("begin_device_code_login"),
+  finishDeviceCodeLogin: () =>
+    invoke<AccountDto>("finish_device_code_login"),
+  cancelDeviceCodeLogin: () => invoke<void>("cancel_device_code_login"),
   listAccounts: () => invoke<AccountDto[]>("list_accounts"),
   getDefaultAccount: () => invoke<AccountDto | null>("get_default_account"),
   setDefaultAccount: (id: string) =>

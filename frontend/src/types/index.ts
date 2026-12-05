@@ -169,6 +169,20 @@ export interface LoginStartDto {
   state: string;
 }
 
+/** What `begin_device_code_login` returns: the public part of the device-code answer. */
+export interface DeviceCodeStartDto {
+  api_version: number;
+  /** Short code the user types at microsoft.com/link. */
+  user_code: string;
+  verification_uri: string;
+  /** Verification URL with the code pre-filled. */
+  verification_uri_complete: string;
+  /** Lifetime of the code, in seconds (usually 900). */
+  expires_in: number;
+  /** How often the launcher polls, in seconds (usually 5). */
+  interval: number;
+}
+
 /**
  * Navigation pages — the mockup's Portuguese sidebar. There is no
  * separate Dashboard page: Biblioteca is the home screen (hero +

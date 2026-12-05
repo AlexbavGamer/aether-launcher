@@ -236,6 +236,13 @@ impl InstanceManager {
             java_executable: &java.executable,
             version,
             instance: &instance,
+            // The Vanilla client JAR is always passed here;
+            // `build_launch_command` leaves it off the classpath
+            // for Forge/NeoForge launches (the Forge-patched
+            // client JAR is the game JAR there, and the Vanilla
+            // JAR would duplicate it as a JPMS module). The file
+            // itself stays installed — the loader install still
+            // copies it to its Maven path for the ForgeWrapper.
             client_jar: &mc_dir
                 .join("versions")
                 .join(&instance.game_version)

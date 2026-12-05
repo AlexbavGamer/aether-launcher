@@ -103,23 +103,45 @@ fn build_runtime_fixtures(server: &FixtureServer) {
     let tool_bytes = b"tool payload".to_vec();
     let tool_xz = xz_compress(&tool_bytes);
     let base = &server.base_url;
-    let manifest = json!({
-        "files": {
-            "bin": {"type": "directory"},
-            "bin/java.exe": {
-                "type": "file", "executable": true,
-                "downloads": {"raw": {
-                    "sha1": sha1_hex(&java_bytes), "size": java_bytes.len(),
-                    "url": format!("{base}/bin-java")}}
-            },
-            "bin/tool": {
-                "type": "file",
-                "downloads": {"lzma": {
-                    "sha1": sha1_hex(&tool_xz), "size": tool_xz.len(),
-                    "url": format!("{base}/bin-tool")}}
-            }
-        }
-    });
+    // The executable entry must match what `java_executable_path`
+    // looks for on this platform (`bin/java.exe` on Windows,
+    // `bin/java` elsewhere). The Windows agent's fix (commit
+    // 84011918) served `bin/java.exe` unconditionally, which broke
+    // this test on Linux: the install "succeeded" but no
+    // `bin/java` existed. The symlink entry only exists off
+    // Windows (a `link` entry has nothing to link to on Windows).
+    let java_entry = if cfg!(target_os = "windows") {
+        "bin/java.exe"
+    } else {
+        "bin/java"
+    };
+    let mut files = serde_json::Map::new();
+    files.insert("bin".to_string(), json!({"type": "directory"}));
+    files.insert(
+        java_entry.to_string(),
+        json!({
+            "type": "file", "executable": true,
+            "downloads": {"raw": {
+                "sha1": sha1_hex(&java_bytes), "size": java_bytes.len(),
+                "url": format!("{base}/bin-java")}}
+        }),
+    );
+    if !cfg!(target_os = "windows") {
+        files.insert(
+            "bin/java-link".to_string(),
+            json!({"type": "link", "target": "java"}),
+        );
+    }
+    files.insert(
+        "bin/tool".to_string(),
+        json!({
+            "type": "file",
+            "downloads": {"lzma": {
+                "sha1": sha1_hex(&tool_xz), "size": tool_xz.len(),
+                "url": format!("{base}/bin-tool")}}
+        }),
+    );
+    let manifest = json!({ "files": files });
     let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
     let platform_key = if cfg!(target_os = "windows") {
         "windows-x64"

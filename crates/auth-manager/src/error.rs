@@ -40,7 +40,25 @@ pub enum AuthError {
     )]
     LoginExpired,
 
-    #[error("the authorization code or URL pasted is invalid: {0}")]
+    #[error(
+        "o login expirou: o navegador não retornou em 10 minutos; clique em “Adicionar conta Microsoft” de novo"
+    )]
+    LoginTimedOut,
+
+    #[error("o login foi cancelado")]
+    LoginCancelled,
+
+    #[error(
+        "o código expirou antes de ser autorizado no microsoft.com/link; clique em “Entrar com código” de novo"
+    )]
+    DeviceCodeExpired,
+
+    #[error(
+        "a autorização foi negada no microsoft.com/link; clique em “Entrar com código” de novo se foi engano"
+    )]
+    DeviceCodeDenied,
+
+    #[error("the authorization code or redirect URL is invalid: {0}")]
     InvalidCode(String),
 
     #[error("secure storage (OS keyring) is unavailable: {0}")]

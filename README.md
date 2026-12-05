@@ -78,13 +78,13 @@ aprovação da Microsoft e de máquina real — ver abaixo).
   implementado (ver Fase 3). **Settings:** comandos
   `get_config`/`update_config` reais + formulário na UI.
 - **Auth:** refresh sem token rotacionado, `state` obrigatório
-  no código colado, `uhs` conferido, mapa XErr completo,
+  no callback loopback, `uhs` conferido, mapa XErr completo,
   tokens redigidos em `Debug`, `accounts.json` com migração e
   backup de corrompido. Falta só a validação ao vivo (AU-1).
 - **Desktop:** `cargo check -p aether-launcher-desktop`
   continua bloqueado neste VM (faltam `gdk`/`webkit`; apt com
   pacotes quebrados — ver "Limitação conhecida" abaixo), mas
-  os 58 comandos, DTOs e `AppState` foram verificados por
+  os 59 comandos, DTOs e `AppState` foram verificados por
   compilação num crate temporário com as dependências reais.
 - **Dependências:** `cargo audit` rodado (7 vulnerabilidades:
   `libsqlite3-sys` e `zip` 4.6.1; 4 "unmaintained" sem
@@ -249,22 +249,41 @@ confirmação do CSP da skin no WebView real.
   teste da RFC 7636 verificado), cliente público, sem secret.
   Valores fixos do app registrado (ver `AUTH_MICROSOFT.md`):
   client ID `3f7878b8-0689-4b1e-89b4-44e468963294`, redirect URI
-  `https://login.microsoftonline.com/common/oauth2/nativeclient`,
-  endpoints `consumers` de autorização/token, escopo
+  loopback `http://localhost` (qualquer porta efêmera; registrado
+  no Entra em Mobile and desktop applications), endpoints
+  `consumers` de autorização/token, escopo
   `XboxLive.signin offline_access`. O client ID é configurável
   por instalação em `config.json` (`auth.microsoft_client_id`)
   caso o app seja recriado no Entra — o redirect registrado tem
-  que continuar sendo o mesmo.
-- **Como o código volta:** o redirect registrado é o valor
-  nativo da Microsoft, não um endereço loopback — nenhum
-  listener local poderia recebê-lo. Por isso a URL de
-  autorização é aberta no **navegador do sistema** e, depois do
-  login, o usuário cola de volta no launcher a URL de retorno
-  (que carrega `?code=...&state=...`) ou só o código. O
-  `state` é conferido com o do login pendente (que expira em
-  10 minutos) e o verifier PKCE fica só na memória do login
-  pendente. Essa abordagem está documentada no `auth-manager`
-  (`src/lib.rs`).
+  que continuar sendo o mesmo. O redirect antigo
+  (`https://login.microsoftonline.com/common/oauth2/nativeclient`)
+  continua registrado no Entra só para versões antigas do
+  launcher; o código atual não o envia mais.
+- **Como o código volta (OAuth loopback):** cada tentativa de
+  login abre um servidor HTTP temporário em `127.0.0.1` com uma
+  porta livre e usa `http://localhost:<porta>` como redirect URI
+  — o mesmo valor na URL de autorização e na troca do código.
+  A URL de autorização é aberta no **navegador do sistema** e,
+  depois do login, a Microsoft devolve o navegador para o
+  endereço local, onde o servidor recebe o `?code=...&state=...`
+  diretamente: não há nada para copiar ou colar. O `state` é
+  conferido com o do login pendente (que expira em 10 minutos),
+  callbacks com `state` errado são ignorados, só o primeiro
+  callback válido é aceito e o servidor é encerrado depois dele
+  (ou por timeout/cancelamento). O verifier PKCE fica só na
+  memória do login pendente. Essa abordagem está documentada no
+  `auth-manager` (`src/lib.rs`, `src/loopback.rs`).
+- **Login por device code (alternativa):** se o login pelo
+  navegador não funcionar (por exemplo, se o endereço local
+  estiver bloqueado), a tela de Contas oferece "Entrar com
+  código": o launcher mostra um código curto, você o digita em
+  `microsoft.com/link` em outro aparelho ou aba do navegador e
+  autoriza o app — o login completa sozinho. Não usa redirect
+  URI nem PKCE, e a cadeia de login (Xbox Live → XSTS →
+  Minecraft Services → perfil) é a mesma do login pelo
+  navegador. O erro 403 de "aguardando aprovação" da API do
+  Minecraft vale para os dois métodos. Implementação em
+  `auth-manager` (`src/device_code.rs`).
 - Erros XSTS (`XErr`) mapeados para mensagens legíveis — conta
   sem Xbox Live (2148916233), região sem Xbox Live
   (2148916235), conta infantil precisando de permissão de adulto
@@ -294,7 +313,7 @@ confirmação do CSP da skin no WebView real.
   login não pode ser renovado, o lançamento falha com erro
   explicativo em vez de cair silenciosamente para offline.
 - Comandos Tauri (Fase 4): `begin_account_login`,
-  `complete_account_login`, `list_accounts`,
+  `finish_account_login`, `cancel_account_login`, `list_accounts`,
   `get_default_account`, `set_default_account`, `remove_account`,
   `refresh_account`.
 - Frontend: tela Contas com avatar (skin do perfil), nome,
@@ -750,8 +769,10 @@ confirmação do CSP da skin no WebView real.
 - **Consistência com os docs de planejamento**: conferido que
   `AUTH_MICROSOFT.md` e o código usam o mesmo client ID
   (`3f7878b8-0689-4b1e-89b4-44e468963294`) e redirect URI
-  (`https://login.microsoftonline.com/common/oauth2/nativeclient`)
-  — valores **não alterados**. O frontend segue o doc 14 v1.1
+  loopback (`http://localhost`, porta efêmera por tentativa) —
+  o client ID **não foi alterado**; o redirect mudou do valor
+  nativo antigo para o loopback em 2026-12-05 (ver
+  `AUTH_MICROSOFT.md`). O frontend segue o doc 14 v1.1
   (sidebar PT-BR, hero com arte própria, estados honestos). A
   versão exibida vem de fonte única (`__APP_VERSION__`,
   `0.1.0`) — a divergência antiga (`v1.0.0-dev` na sidebar vs
@@ -870,6 +891,27 @@ O app registra tudo em `<diretório-de-dados>/logs/`:
   thread, mensagem do panic, localização e backtrace. Se o app
   fechar sozinho, este é o primeiro arquivo a olhar; envie ele
   junto com o `aether.log` no relato do bug.
+- `alloc-error-<milissegundos>.log` — falha de alocação de
+  memória (o processo aborta sem unwind, então o hook de pânico
+  não a vê): hora, thread, tamanho e alinhamento da alocação que
+  falhou. É o relatório que cobre o crash de "o app fechou sem
+  erro" por falta de memória.
+- `unexpected-exit-<milissegundos>.log` — a sessão anterior
+  terminou sem desligamento limpo: hora e o último passo de job
+  registrado (qual job, qual etapa). Gerado na abertura seguinte,
+  junto com uma linha `ERROR` no `aether.log`.
+- `last-step.json` — último passo de job registrado (job, tipo,
+  etapa, instância, hora). É sobrescrito a cada mudança de etapa;
+  serve de base para o relatório acima. Não é um log de erro por
+  si só.
+- `shutdown-clean` — marcador interno: existe apenas se a última
+  sessão fechou normalmente. Não é um log; a ausência dele junto
+  com um `last-step.json` é o que caracteriza uma saída
+  inesperada.
+
+Ao reportar um crash, envie os arquivos `crash-*.log`,
+`alloc-error-*.log` ou `unexpected-exit-*.log` que existirem,
+junto com o `aether.log` da mesma pasta.
 
 Nem o log nem o relatório de crash contêm tokens, senhas ou
 chaves de API — o launcher nunca registra credenciais.
@@ -1031,7 +1073,7 @@ Resultado verificado nesta máquina (2026-12-05):
   `export_diagnostics`) são exercitados pelos testes de
   integração de `instance-manager` (o mesmo caminho que os
   comandos Tauri usam, exceto a camada fina de IPC);
-  `commands/mod.rs` (58 comandos), `dto.rs` e `state.rs` foram
+  `commands/mod.rs` (59 comandos), `dto.rs` e `state.rs` foram
   verificados por compilação num crate temporário com as mesmas
   dependências (harness em `/tmp/aether-desktop-typecheck/`,
   após a estabilização) — o que falta provar é só a macro
@@ -1052,7 +1094,8 @@ nem o build do frontend, ambos verificados acima. Consequência
 para as Fases 2, 3, 4, 5, 6 e 7: os comandos novos (`get_game_versions`,
 `install_vanilla`, `get_java_installations`, `set_instance_java`,
 `launch_instance`, `stop_instance`, `get_launch_status`,
-`get_game_logs`, `begin_account_login`, `complete_account_login`,
+`get_game_logs`, `begin_account_login`, `finish_account_login`,
+`cancel_account_login`,
 `list_accounts`, `get_default_account`, `set_default_account`,
 `remove_account`, `refresh_account`, `get_loader_versions`,
 `install_loader`, `verify_loader_install`, `remove_loader`,
@@ -1075,7 +1118,7 @@ caminho que eles usam (`InstanceManager::get_game_versions` /
 `export_modpack` / `list_mods` / `duplicate_instance` /
 `backup_instance` / `restore_instance` / `export_diagnostics` /
 … e
-`AccountManager::begin_login` / `complete_login` / …) é
+`AccountManager::begin_login` / `finish_login` / `cancel_login` / …) é
 exercitado pelos testes de integração.
 
 ## Limitação conhecida: gestão de conteúdo com o jogo real neste VM
@@ -1173,6 +1216,24 @@ depois invoca o `BootstrapLauncher`. O instalador oficial
 standalone nunca é executado em nenhum caminho; se o Meta
 estiver fora do ar ou a versão não existir lá, a instalação
 falha honestamente ("serviço de metadados indisponível").
+
+Ao lançar uma instância Forge/NeoForge, o Aether **não** coloca
+o cliente Vanilla (`versions/<mc>/<mc>.jar`) no classpath. O
+jar do jogo é o cliente patchado produzido pelo instalador do
+Forge (`forge-<mc>-<versão>-client.jar`), que o FML localiza
+pelo marcador `.forge_patched_minecraft` e registra como o
+módulo `minecraft`. O cliente Vanilla continuaria no classpath
+como o módulo JPMS `_1._20._1` (nome automático derivado do
+nome do arquivo), e as classes do jogo existiriam em dois
+módulos ao mesmo tempo — o primeiro mod que lesse um pacote
+`net.minecraft.*` abortaria o lançamento com
+`ResolutionException: Modules minecraft and _1._20._1 export
+package ...`. O cliente Vanilla continua instalado e continua
+sendo copiado para o caminho Maven
+(`libraries/com/mojang/minecraft/<mc>/minecraft-<mc>-client.jar`),
+onde o ForgeWrapper o encontra como insumo do instalador.
+Vanilla, Fabric e Quilt não mudam: neles o cliente Vanilla é o
+jar do jogo e continua no classpath.
 
 O instalador do Forge traz um pedido explícito para não
 automatizar o download e a instalação ("Please do not automate

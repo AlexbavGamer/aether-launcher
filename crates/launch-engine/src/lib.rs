@@ -7,7 +7,9 @@
 //! same public metadata (docs/05):
 //!
 //! - classpath: the client JAR plus the platform's library artifacts
-//!   in version-JSON order (via `library-resolver`);
+//!   in version-JSON order (via `library-resolver`) — except for
+//!   Forge/NeoForge launches, where the Vanilla client JAR is left
+//!   out (see [`build_launch_command`]);
 //! - JVM arguments: the version's rule-guarded JVM arguments with
 //!   `${placeholders}` substituted, plus `-Xms`/`-Xmx` from the
 //!   instance and the instance's custom JVM arguments;
@@ -38,7 +40,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use launcher_core::{Instance, Platform};
+use launcher_core::{Instance, LoaderType, Platform};
 use library_resolver::resolve_libraries;
 use metadata_parser::{VersionJson, expand_arguments};
 use serde::{Deserialize, Serialize};
@@ -175,7 +177,13 @@ pub struct LaunchRequest<'a> {
     pub java_executable: &'a Path,
     pub version: &'a VersionJson,
     pub instance: &'a Instance,
-    /// `<game>/.minecraft/versions/<id>/<id>.jar`.
+    /// `<game>/.minecraft/versions/<id>/<id>.jar`. The game JAR for
+    /// Vanilla, Fabric and Quilt launches — but NOT for Forge/
+    /// NeoForge launches: there the Forge-patched client JAR is
+    /// the game JAR (FML locates it by its marker file) and this
+    /// Vanilla JAR is left off the launch classpath, or the JPMS
+    /// module layer sees the game classes twice (see
+    /// [`build_launch_command`]).
     pub client_jar: &'a Path,
     /// `<game>/.minecraft/libraries`.
     pub libraries_root: &'a Path,
@@ -235,6 +243,19 @@ fn prefer_javaw(executable: &Path) -> PathBuf {
     }
 }
 
+/// `true` when the instance launches through Forge/NeoForge
+/// (ForgeWrapper or a hand-installed Forge profile). The loader
+/// kind on the instance is the signal — not the merged version's
+/// main class, which is `BootstrapLauncher` for a hand-installed
+/// Forge profile and would be missed by a main-class check (see
+/// `expected_main_classes` in instance-manager).
+fn launches_through_forge(instance: &Instance) -> bool {
+    matches!(
+        instance.loader.as_ref().map(|loader| loader.kind),
+        Some(LoaderType::Forge | LoaderType::NeoForge)
+    )
+}
+
 /// Build the full Java command for a launch. Pure and testable:
 /// no process is started here.
 pub fn build_launch_command(request: &LaunchRequest<'_>) -> Result<LaunchCommand> {
@@ -253,9 +274,33 @@ pub fn build_launch_command(request: &LaunchRequest<'_>) -> Result<LaunchCommand
     }
 
     // Classpath: client JAR first, then the platform's library
-    // artifacts in version-JSON order.
+    // artifacts in version-JSON order — except for Forge/NeoForge
+    // launches, where the Vanilla client JAR is left out entirely.
+    //
+    // Why: Forge/NeoForge launch through the ForgeWrapper, and
+    // FML registers the Forge-patched client JAR as the `minecraft`
+    // module of the game layer (it locates it by the
+    // `.forge_patched_minecraft` marker). BootstrapLauncher also
+    // turns every non-ignored classpath JAR into a module of the
+    // `MC-BOOTSTRAP` layer, and the Vanilla client JAR
+    // (`<mc>.jar`, e.g. `1.20.1.jar`) matches nothing in the
+    // ignore list — the list only covers the Maven-path name
+    // (`minecraft-<mc>-client.jar`), the layout Prism uses. The
+    // Vanilla JAR has no `Automatic-Module-Name` and no
+    // `module-info.class`, so JPMS derives the automatic module
+    // name `_1._20._1` from its file name. The game classes then
+    // exist in two modules at once, and the first mod that reads
+    // a `net.minecraft.*` package fails the launch with
+    // `ResolutionException: Modules minecraft and _1._20._1 export
+    // package ...`. The Vanilla JAR is still the installer's
+    // input (the Maven-path copy under `libraries/`), it is only
+    // kept off the launch classpath here. Vanilla, Fabric and
+    // Quilt keep it: for them it IS the game JAR.
     let resolved = resolve_libraries(version, request.platform);
-    let mut classpath_entries: Vec<String> = vec![request.client_jar.to_string_lossy().to_string()];
+    let mut classpath_entries: Vec<String> = Vec::new();
+    if !launches_through_forge(instance) {
+        classpath_entries.push(request.client_jar.to_string_lossy().to_string());
+    }
     for entry in &resolved.classpath {
         classpath_entries.push(
             request
@@ -723,7 +768,7 @@ async fn terminate_gracefully(child: &Arc<Mutex<Child>>, pid: Option<u32>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use launcher_core::{Arch, Os, Resolution};
+    use launcher_core::{Arch, Loader, LoaderType, Os, Resolution};
     use metadata_parser::parse_version_json;
 
     fn fixture_version() -> VersionJson {
@@ -1057,5 +1102,150 @@ mod tests {
             "no placeholder may survive: {args:?}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn instance_with_loader(kind: LoaderType, version: &str) -> Instance {
+        let mut instance = test_instance();
+        instance.loader = Some(Loader {
+            kind,
+            version: version.to_string(),
+        });
+        instance
+    }
+
+    fn version_with_main_class(main_class: &str) -> VersionJson {
+        let mut version = fixture_version();
+        version.main_class = main_class.to_string();
+        version
+    }
+
+    /// Build a launch command with a fake java executable that
+    /// exists only for the build (the command keeps the path as
+    /// a string afterwards). The temp dir is unique per call so
+    /// parallel tests cannot race on it.
+    fn build_command_for(
+        version: &VersionJson,
+        instance: &Instance,
+        client_jar: &Path,
+    ) -> LaunchCommand {
+        static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("aether-launch-test-java-forge-{n}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let java = dir.join("java");
+        std::fs::write(&java, b"").unwrap();
+        let auth = AuthInfo::offline("Player");
+        let mut req = request(version, instance, &auth);
+        req.java_executable = &java;
+        req.client_jar = client_jar;
+        let command = build_launch_command(&req).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        command
+    }
+
+    fn classpath_of(command: &LaunchCommand) -> &str {
+        let args = &command.args;
+        let cp_idx = args.iter().position(|a| a == "-cp").unwrap();
+        &args[cp_idx + 1]
+    }
+
+    #[test]
+    fn build_command_excludes_vanilla_client_jar_for_neoforge() {
+        // The live report: a Forge/NeoForge launch with mods
+        // failed with `ResolutionException: Modules minecraft and
+        // _1._20._1 export package ...` — the Vanilla client JAR
+        // on the classpath becomes the `_1._20._1` JPMS module
+        // and duplicates the Forge-patched `minecraft` module.
+        let version = version_with_main_class("io.github.zekerzhayard.forgewrapper.installer.Main");
+        let instance = instance_with_loader(LoaderType::NeoForge, "21.1.133");
+        let command = build_command_for(
+            &version,
+            &instance,
+            Path::new("/game/.minecraft/versions/1.21.1/1.21.1.jar"),
+        );
+        assert!(
+            command
+                .args
+                .contains(&"io.github.zekerzhayard.forgewrapper.installer.Main".to_string())
+        );
+        let cp = classpath_of(&command);
+        assert!(
+            !cp.contains("1.21.1.jar"),
+            "Vanilla client JAR must not be on a NeoForge launch classpath: {cp}"
+        );
+        assert!(
+            cp.contains("logging-1.4.0.jar"),
+            "loader libraries must still be on the classpath: {cp}"
+        );
+    }
+
+    #[test]
+    fn build_command_excludes_vanilla_client_jar_for_forge() {
+        let version = version_with_main_class("io.github.zekerzhayard.forgewrapper.installer.Main");
+        let instance = instance_with_loader(LoaderType::Forge, "47.4.10");
+        let command = build_command_for(
+            &version,
+            &instance,
+            Path::new("/game/.minecraft/versions/1.20.1/1.20.1.jar"),
+        );
+        let cp = classpath_of(&command);
+        assert!(
+            !cp.contains("1.20.1.jar"),
+            "Vanilla client JAR must not be on a Forge launch classpath: {cp}"
+        );
+        assert!(
+            cp.contains("logging-1.4.0.jar"),
+            "loader libraries must still be on the classpath: {cp}"
+        );
+    }
+
+    #[test]
+    fn build_command_excludes_vanilla_client_jar_for_hand_installed_forge() {
+        // A hand-installed Forge profile launches through
+        // BootstrapLauncher directly (see `expected_main_classes`
+        // in instance-manager): the loader kind, not the main
+        // class, decides the classpath.
+        let version = version_with_main_class("cpw.mods.bootstraplauncher.BootstrapLauncher");
+        let instance = instance_with_loader(LoaderType::Forge, "47.4.10");
+        let command = build_command_for(
+            &version,
+            &instance,
+            Path::new("/game/.minecraft/versions/1.20.1/1.20.1.jar"),
+        );
+        let cp = classpath_of(&command);
+        assert!(
+            !cp.contains("1.20.1.jar"),
+            "Vanilla client JAR must not be on a hand-installed Forge launch classpath: {cp}"
+        );
+    }
+
+    #[test]
+    fn build_command_keeps_vanilla_client_jar_for_fabric_and_quilt() {
+        // Regression: Fabric/Quilt launch the Vanilla client JAR
+        // itself — it must stay first on the classpath.
+        for (kind, main_class) in [
+            (
+                LoaderType::Fabric,
+                "net.fabricmc.loader.impl.launch.knot.KnotClient",
+            ),
+            (
+                LoaderType::Quilt,
+                "org.quiltmc.loader.impl.launch.knot.KnotClient",
+            ),
+        ] {
+            let version = version_with_main_class(main_class);
+            let instance = instance_with_loader(kind, "0.16.9");
+            let command = build_command_for(
+                &version,
+                &instance,
+                Path::new("/game/.minecraft/versions/1.21.1/1.21.1.jar"),
+            );
+            let cp = classpath_of(&command);
+            assert!(
+                cp.starts_with("/game/.minecraft/versions/1.21.1/1.21.1.jar:"),
+                "{kind:?} must keep the Vanilla client JAR first on the classpath: {cp}"
+            );
+        }
     }
 }

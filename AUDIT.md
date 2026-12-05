@@ -31,6 +31,44 @@ das decisões abaixo. Nenhum código do PrismLauncher foi copiado
 - **Comandos órfãos / Settings:** **ligados na UI** (não removidos); Settings com `get_config`/`update_config` reais e seção de runtimes Java.
 - **Fonte da verdade:** **`instance.json`**, SQLite como índice, com reconciliação na startup.
 
+### OAuth Loopback (2026-12-05, após a estabilização)
+
+O login manual (colar a URL de retorno do redirect nativo) foi
+substituído por **OAuth loopback**: servidor HTTP temporário em
+`127.0.0.1` com porta efêmera, redirect `http://localhost:<porta>`
+(registrado no Entra desde 2026-12-05 ~12:04; nenhuma mudança no
+portal foi necessária), PKCE S256 + `state` preservados. O
+redirect nativo continua registrado no Entra só para versões
+antigas. A checagem de `state` do AU-3 mudou de lugar — passou
+do `complete_login` (removido) para o servidor loopback, que
+ignora callbacks com `state` errado e só aceita o primeiro
+callback válido. Comandos Tauri: `complete_account_login`
+removido; `finish_account_login` (aguarda o callback e roda a
+cadeia) e `cancel_account_login` adicionados (**59 comandos** no
+total). Abertura do navegador no Windows usa `rundll32
+url.dll,FileProtocolHandler` (trazido do `main`, commit
+`5d872eb6`): o `cmd /C start` antigo truncava a URL de
+autorização nos `&` e continua relevante, porque o loopback
+também abre a URL no navegador. Também reconciliados do `main`:
+`tauri.conf.json` (`frontendDist` na raiz do repo), remoção do
+feature `protocol-asset`, `use tauri::Manager;` em `lib.rs`,
+fixture `install_java_runtime.rs` — com uma correção: o fixture
+do `main` servia `bin/java.exe` até no Linux, o que quebrava o
+teste aqui; o manifesto agora é condicional por plataforma
+(`bin/java.exe` no Windows, `bin/java` + symlink fora dele).
+Ícones placeholder em `apps/desktop/icons/` foram gerados
+localmente (o commit do Windows os criou como binários, que o
+conector não transfere como texto).
+
+| Comando | Resultado |
+|---|---|
+| `cargo test --workspace --exclude aether-launcher-desktop` | **295 passando, 0 falhando, 5 ignorados** (eram 283; +12 testes: 10 do servidor loopback, 1 de redirect por tentativa, 1 do comando de abertura do navegador) |
+| `cargo fmt --check` | PASS |
+| `cargo clippy --workspace --exclude aether-launcher-desktop --all-targets` | **0 erros, 0 warnings** |
+| `npm run build` (frontend) | PASS (`tsc -b && vite build`, 1613 módulos) |
+| Typecheck do desktop (harness) | PASS — `commands/mod.rs` + `dto.rs` + `state.rs` + `events/mod.rs` compilados contra os crates reais num crate temporário com stub mínimo do Tauri (`~/workspace/aether-desktop-typecheck/`); o `cargo check -p aether-launcher-desktop` real continua bloqueado pelo ambiente (ver B-1) |
+| Comandos Tauri registrados | **59** (58 − `complete_account_login` + `finish_account_login` + `cancel_account_login`) |
+
 ### Status por achado
 Legenda: ✅ corrigido · ⚠️ parcial · ❌ não corrigido. S-1–S-8 são os mesmos achados de D-1/S-2/D-2/D-3/D-6/D-7/AU-3/D-9 (ver §7); só S-9/S-10/S-11 têm linha própria.
 

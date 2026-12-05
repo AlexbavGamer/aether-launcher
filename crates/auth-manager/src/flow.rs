@@ -13,6 +13,7 @@ use serde::Deserialize;
 use tracing::{debug, info};
 
 use crate::config::AuthConfig;
+use crate::device_code::{DeviceCodeIssued, DeviceCodeStart, DeviceCodeWireResponse};
 use crate::error::{AuthError, Result};
 use crate::models::MinecraftProfile;
 
@@ -121,6 +122,16 @@ impl std::fmt::Debug for FullLogin {
     }
 }
 
+/// One answer of a device-code poll: the user has authorized
+/// the code (with the Microsoft tokens), the code is still
+/// waiting, or Microsoft asked the launcher to slow down.
+#[derive(Debug)]
+pub(crate) enum DeviceCodePoll {
+    Authorized(MicrosoftTokenResponse),
+    Pending,
+    SlowDown,
+}
+
 /// Known XSTS error codes and what they mean for the user.
 /// Source: the public Xbox Live / Minecraft auth documentation
 /// (wording cross-checked against PrismLauncher's
@@ -193,16 +204,21 @@ impl AuthFlow {
 
     /// Exchange an authorization code for Microsoft tokens
     /// (Authorization Code + PKCE, public client, no secret).
+    /// `redirect_uri` must be the exact loopback redirect this
+    /// login attempt authorized with
+    /// (`http://localhost:<porta>`): Microsoft refuses the
+    /// exchange when it differs from the authorize request.
     pub(crate) async fn exchange_code(
         &self,
         code: &str,
         verifier: &str,
+        redirect_uri: &str,
     ) -> Result<MicrosoftTokenResponse> {
         let body = urlencoded(&[
             ("client_id", self.config.client_id.as_str()),
             ("grant_type", "authorization_code"),
             ("code", code),
-            ("redirect_uri", self.config.redirect_uri.as_str()),
+            ("redirect_uri", redirect_uri),
             ("code_verifier", verifier),
             ("scope", self.config.scope.as_str()),
         ]);
@@ -280,6 +296,103 @@ impl AuthFlow {
             ));
         }
         Ok(parsed)
+    }
+
+    // -- Device code ---------------------------------------------
+
+    /// Start the device-code flow: ask Microsoft for a device
+    /// code (no redirect URI, no PKCE). Returns the public
+    /// answer the UI shows plus the private `device_code` the
+    /// launcher polls with.
+    pub(crate) async fn request_device_code(&self) -> Result<DeviceCodeIssued> {
+        let body = urlencoded(&[
+            ("client_id", self.config.client_id.as_str()),
+            ("scope", self.config.scope.as_str()),
+        ]);
+        let response = self
+            .client
+            .post(&self.config.devicecode_url)
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .body(body)
+            .send()
+            .await?;
+        let status = response.status();
+        let text = response.text().await?;
+        let parsed: DeviceCodeWireResponse = serde_json::from_str(&text).map_err(|e| {
+            AuthError::InvalidResponse(format!(
+                "the Microsoft device-code endpoint answered {status} with an unreadable body: {e}"
+            ))
+        })?;
+        let (start, device_code) = DeviceCodeStart::from_wire(parsed)?;
+        Ok(DeviceCodeIssued { start, device_code })
+    }
+
+    /// One device-code poll: ask the token endpoint whether the
+    /// user has authorized the code yet. `authorization_pending`
+    /// means "keep polling"; `slow_down` means "poll less
+    /// often"; `expired_token` / `access_denied` are terminal
+    /// errors (mapped to [`AuthError::DeviceCodeExpired`] /
+    /// [`AuthError::DeviceCodeDenied`]). A successful answer
+    /// must carry a refresh token (the whole point of
+    /// `offline_access`).
+    pub(crate) async fn poll_device_code(&self, device_code: &str) -> Result<DeviceCodePoll> {
+        let body = urlencoded(&[
+            ("client_id", self.config.client_id.as_str()),
+            ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+            ("device_code", device_code),
+        ]);
+        let response = self
+            .client
+            .post(&self.config.token_url)
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .body(body)
+            .send()
+            .await?;
+        let status = response.status();
+        let text = response.text().await?;
+        let parsed: MicrosoftTokenResponse = serde_json::from_str(&text).map_err(|e| {
+            AuthError::InvalidResponse(format!(
+                "the Microsoft token endpoint answered {status} with an unreadable body: {e}"
+            ))
+        })?;
+        if status.is_success() {
+            return self.parse_microsoft_token_success(parsed, true);
+        }
+        match parsed.error.as_deref() {
+            Some("authorization_pending") => Ok(DeviceCodePoll::Pending),
+            Some("slow_down") => Ok(DeviceCodePoll::SlowDown),
+            Some("expired_token") => Err(AuthError::DeviceCodeExpired),
+            Some("access_denied") => Err(AuthError::DeviceCodeDenied),
+            _ => {
+                let detail = parsed
+                    .error_description
+                    .or(parsed.error)
+                    .unwrap_or_else(|| format!("HTTP {status}"));
+                Err(AuthError::TokenExchange(detail))
+            }
+        }
+    }
+
+    /// Validate a successful token-endpoint answer (shared by
+    /// the device-code poll; the code/refresh grants use
+    /// `parse_microsoft_token` instead because they also need
+    /// the error-body mapping).
+    fn parse_microsoft_token_success(
+        &self,
+        parsed: MicrosoftTokenResponse,
+        require_refresh: bool,
+    ) -> Result<DeviceCodePoll> {
+        if parsed.access_token.is_none() {
+            return Err(AuthError::InvalidResponse(
+                "the Microsoft token endpoint did not return an access token".to_string(),
+            ));
+        }
+        if require_refresh && parsed.refresh_token.is_none() {
+            return Err(AuthError::InvalidResponse(
+                "the Microsoft token endpoint did not return a refresh token".to_string(),
+            ));
+        }
+        Ok(DeviceCodePoll::Authorized(parsed))
     }
 
     // -- Xbox Live / XSTS ----------------------------------------
@@ -469,9 +582,17 @@ impl AuthFlow {
         })
     }
 
-    /// Complete sign-in from an authorization code + PKCE verifier.
-    pub async fn full_login(&self, code: &str, verifier: &str) -> Result<FullLogin> {
-        let ms_token = self.exchange_code(code, verifier).await?;
+    /// Complete sign-in from an authorization code + PKCE
+    /// verifier, using the loopback redirect URI the code was
+    /// authorized with (it must match the authorize request
+    /// exactly).
+    pub async fn full_login(
+        &self,
+        code: &str,
+        verifier: &str,
+        redirect_uri: &str,
+    ) -> Result<FullLogin> {
+        let ms_token = self.exchange_code(code, verifier, redirect_uri).await?;
         self.full_login_from_ms_token(ms_token).await
     }
 

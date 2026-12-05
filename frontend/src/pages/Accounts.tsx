@@ -1,21 +1,26 @@
 import { useCallback, useEffect, useState } from "react";
-import { Check, RefreshCw, Trash2, User, UserPlus } from "lucide-react";
+import { Check, Copy, RefreshCw, Trash2, User, UserPlus } from "lucide-react";
 import { api, invokeErrorMessage } from "../services/tauri";
-import type { AccountDto, LoginStartDto } from "../types";
+import type { AccountDto, DeviceCodeStartDto, LoginStartDto } from "../types";
 
 /**
- * Contas Microsoft (Fase 4).
+ * Contas Microsoft (Fase 4, login por OAuth loopback, com
+ * device code como alternativa).
  *
- * The login is two steps, because the registered redirect URI is
- * the fixed native-client value (not a loopback address, so no
- * local listener can receive the code): "Adicionar conta" opens
- * the Microsoft sign-in in the system browser; after signing in,
- * Microsoft sends the browser to the native-client page whose URL
- * carries `?code=...&state=...`, and the user pastes that full URL
- * here. The pasted URL must carry the same `state` returned by
- * `begin_login` (shown below); a bare code is rejected so the
- * CSRF check cannot be skipped. No token is ever shown or stored
- * in the UI — the refresh token lives in the OS keyring only.
+ * "Entrar pelo navegador" (primário) abre o login da Microsoft
+ * no navegador do sistema; depois do login, a Microsoft devolve
+ * o navegador para o endereço local do launcher
+ * (`http://localhost:<porta>`) e o launcher completa o login
+ * sozinho — não há nada para copiar ou colar.
+ *
+ * "Entrar com código" (alternativa, para quando o loopback não
+ * funciona) mostra um código curto: o usuário digita o código em
+ * microsoft.com/link em outro aparelho ou aba, e o launcher
+ * completa o login sozinho quando a autorização chega. Não usa
+ * redirect URI nem PKCE.
+ *
+ * Nenhum token é exibido ou guardado na UI: o refresh token
+ * fica só no keyring do sistema.
  *
  * A 403 from api.minecraftservices.com is shown as
  * "aguardando aprovação": new apps need Microsoft/Mojang approval
@@ -27,7 +32,9 @@ export function Accounts() {
   const [error, setError] = useState<string | null>(null);
   const [awaitingApproval, setAwaitingApproval] = useState(false);
   const [login, setLogin] = useState<LoginStartDto | null>(null);
-  const [pasted, setPasted] = useState("");
+  const [deviceCode, setDeviceCode] = useState<DeviceCodeStartDto | null>(null);
+  const [codeCopied, setCodeCopied] = useState(false);
+  const [loginSuccess, setLoginSuccess] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
@@ -49,37 +56,102 @@ export function Accounts() {
   async function handleBegin() {
     setError(null);
     setAwaitingApproval(false);
-    setBusy("begin");
+    setLoginSuccess(null);
+    setBusy("login");
     try {
       const start = await api.beginAccountLogin();
       setLogin(start);
-      setPasted("");
-    } catch (err) {
-      setError(invokeErrorMessage(err));
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  async function handleComplete() {
-    if (!pasted.trim()) return;
-    setError(null);
-    setAwaitingApproval(false);
-    setBusy("complete");
-    try {
-      await api.completeAccountLogin(pasted.trim());
+      // Waits for the browser callback (code or error) and runs
+      // the whole Microsoft -> Xbox -> XSTS -> Minecraft chain.
+      // The call only returns when the login finishes, is
+      // cancelled or times out.
+      const account = await api.finishAccountLogin();
       setLogin(null);
-      setPasted("");
+      setLoginSuccess(`Conta ${account.minecraft_name} adicionada.`);
       await refresh();
     } catch (err) {
       const message = invokeErrorMessage(err);
+      setLogin(null);
       if (message.includes("minecraft_not_approved")) {
         setAwaitingApproval(true);
+      } else if (
+        message.includes("cancelado") ||
+        message.includes("cancelled") ||
+        message.includes("LoginCancelled")
+      ) {
+        // Cancelled by the user: no error box, just back to idle.
       } else {
         setError(message);
       }
     } finally {
       setBusy(null);
+    }
+  }
+
+  async function handleCancelLogin() {
+    try {
+      await api.cancelAccountLogin();
+    } catch {
+      // The waiting `finishAccountLogin` call reports the
+      // cancellation itself; a failure here is not shown.
+    }
+  }
+
+  async function handleBeginDeviceCode() {
+    setError(null);
+    setAwaitingApproval(false);
+    setLoginSuccess(null);
+    setCodeCopied(false);
+    setBusy("device-code");
+    try {
+      const start = await api.beginDeviceCodeLogin();
+      setDeviceCode(start);
+      // Waits for the user to type the code at
+      // microsoft.com/link, then runs the whole Microsoft ->
+      // Xbox -> XSTS -> Minecraft chain. The call only returns
+      // when the login finishes, is cancelled or the code
+      // expires (usually 15 minutes).
+      const account = await api.finishDeviceCodeLogin();
+      setDeviceCode(null);
+      setLoginSuccess(`Conta ${account.minecraft_name} adicionada.`);
+      await refresh();
+    } catch (err) {
+      const message = invokeErrorMessage(err);
+      setDeviceCode(null);
+      if (message.includes("minecraft_not_approved")) {
+        setAwaitingApproval(true);
+      } else if (
+        message.includes("cancelado") ||
+        message.includes("cancelled") ||
+        message.includes("LoginCancelled")
+      ) {
+        // Cancelled by the user: no error box, just back to idle.
+      } else {
+        setError(message);
+      }
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handleCancelDeviceCode() {
+    try {
+      await api.cancelDeviceCodeLogin();
+    } catch {
+      // The waiting `finishDeviceCodeLogin` call reports the
+      // cancellation itself; a failure here is not shown.
+    }
+  }
+
+  async function handleCopyCode() {
+    if (!deviceCode) return;
+    try {
+      await navigator.clipboard.writeText(deviceCode.user_code);
+      setCodeCopied(true);
+      window.setTimeout(() => setCodeCopied(false), 2000);
+    } catch {
+      // Clipboard unavailable (e.g. permissions): the code is
+      // still visible on screen to type by hand.
     }
   }
 
@@ -149,6 +221,13 @@ export function Accounts() {
         <div className="card state-box error" style={{ marginTop: 20 }}>
           <h2>Não foi possível concluir</h2>
           <p>{error}</p>
+        </div>
+      )}
+
+      {loginSuccess && (
+        <div className="card state-box" style={{ marginTop: 20 }}>
+          <h2>Login concluído</h2>
+          <p>{loginSuccess}</p>
         </div>
       )}
 
@@ -234,51 +313,116 @@ export function Accounts() {
           </ul>
         )}
 
-        <div style={{ marginTop: 20 }}>
+        <div style={{ marginTop: 20, display: "flex", gap: 8, flexWrap: "wrap" }}>
           <button
             className="btn btn-primary"
             disabled={busy !== null}
             onClick={() => void handleBegin()}
           >
-            <UserPlus size={16} /> Adicionar conta Microsoft
+            <UserPlus size={16} /> Entrar pelo navegador
+          </button>
+          <button
+            className="btn"
+            disabled={busy !== null}
+            onClick={() => void handleBeginDeviceCode()}
+          >
+            Entrar com código
           </button>
         </div>
 
+        {deviceCode && (
+          <div className="card state-box" style={{ marginTop: 20 }}>
+            <h2>Entrar com código</h2>
+            <p>
+              Em outro aparelho (ou em outra aba do navegador), abra{" "}
+              <a
+                href={deviceCode.verification_uri_complete}
+                target="_blank"
+                rel="noreferrer"
+              >
+                microsoft.com/link
+              </a>{" "}
+              e digite o código abaixo. O login completa sozinho
+              quando você autorizar — não precisa copiar nada para
+              cá.
+            </p>
+            <div
+              style={{
+                fontSize: 32,
+                fontWeight: 700,
+                letterSpacing: 4,
+                textAlign: "center",
+                margin: "16px 0 8px",
+                fontFamily: "monospace",
+                userSelect: "all",
+              }}
+            >
+              {deviceCode.user_code}
+            </div>
+            <p style={{ textAlign: "center", opacity: 0.75, fontSize: 13 }}>
+              O código expira em{" "}
+              {Math.max(1, Math.round(deviceCode.expires_in / 60))}{" "}
+              minutos.
+            </p>
+            <div
+              style={{
+                display: "flex",
+                gap: 8,
+                marginTop: 12,
+                flexWrap: "wrap",
+              }}
+            >
+              <a
+                className="btn btn-primary"
+                href={deviceCode.verification_uri_complete}
+                target="_blank"
+                rel="noreferrer"
+              >
+                Abrir microsoft.com/link
+              </a>
+              <button className="btn" onClick={() => void handleCopyCode()}>
+                <Copy size={14} /> {codeCopied ? "Copiado!" : "Copiar código"}
+              </button>
+              <button
+                className="btn"
+                disabled={busy === null}
+                onClick={() => void handleCancelDeviceCode()}
+              >
+                Cancelar login
+              </button>
+            </div>
+            <p style={{ marginTop: 12, opacity: 0.75, fontSize: 13 }}>
+              Aguardando a autorização… Se o código expirar ou a
+              autorização for negada, comece de novo com “Entrar com
+              código”. Use este método quando o login pelo navegador
+              não funcionar: ele não depende do endereço local.
+            </p>
+          </div>
+        )}
+
         {login && (
           <div className="card state-box" style={{ marginTop: 20 }}>
-            <h2>Concluir o login</h2>
+            <h2>Aguardando a autenticação…</h2>
             <p>
-              O login foi aberto no navegador. Depois de entrar com a
-              conta Microsoft, o navegador vai para a página do
-              launcher — copie a URL completa da barra de endereços
-              (ela contém o código e o estado) e cole abaixo. Só o
-              código não é aceito: a URL precisa trazer o mesmo
-              estado desta tentativa.
+              O login foi aberto no navegador. Entre com a conta
+              Microsoft e autorize o aplicativo; o launcher completa
+              o login sozinho quando você voltar — não precisa
+              copiar nada.
             </p>
             <p style={{ wordBreak: "break-all", fontSize: 13 }}>
-              Estado esperado (state): <code>{login.state}</code>
-            </p>
-            <p style={{ wordBreak: "break-all", fontSize: 13 }}>
-              URL de autorização:{" "}
+              Se o navegador não abriu,{" "}
               <a href={login.auth_url} target="_blank" rel="noreferrer">
-                {login.auth_url}
+                clique aqui para abrir o login
               </a>
+              .
             </p>
             <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
-              <input
-                type="text"
-                value={pasted}
-                onChange={(e) => setPasted(e.target.value)}
-                placeholder="Cole aqui a URL completa de retorno"
-                aria-label="URL completa de retorno com código e estado"
-                style={{ flex: 1 }}
-              />
               <button
-                className="btn btn-primary"
-                disabled={busy !== null || !pasted.trim()}
-                onClick={() => void handleComplete()}
+                className="btn"
+                disabled={busy === null}
+                onClick={() => void handleCancelLogin()}
               >
-                Concluir login
+                Cancelar login
               </button>
             </div>
           </div>

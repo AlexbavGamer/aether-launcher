@@ -1,10 +1,14 @@
 //! Tauri commands — the thin IPC layer (docs/08).
 //!
-//! Phase 1 commands manage instances and jobs; Phase 2 adds
+//! Phase 1 commands manage instances and jobs
+//! (`open_instance_folder` opens the instance directory in the
+//! system file manager); Phase 2 adds
 //! `get_game_versions` (Mojang manifest) and `install_vanilla`
 //! (transactional Vanilla install); Phase 3 adds Java and launch;
 //! Phase 4 adds Microsoft accounts (`begin_account_login`,
-//! `complete_account_login`, `list_accounts`,
+//! `finish_account_login`, `cancel_account_login`,
+//! `begin_device_code_login`, `finish_device_code_login`,
+//! `cancel_device_code_login`, `list_accounts`,
 //! `get_default_account`, `set_default_account`,
 //! `remove_account`, `refresh_account`); Phase 5 adds loaders
 //! (`get_loader_versions`, `install_loader`,
@@ -38,9 +42,9 @@
 pub mod dto;
 
 use dto::{
-    AccountDto, AppConfigDto, CreateInstanceRequest, GameLogDto, GameVersionDto, InstanceDto,
-    JavaInstallationDto, JavaRuntimeDto, JobDto, LaunchStatusDto, LoaderVersionDto, LoginStartDto,
-    RenameInstanceRequest, UpdateAppConfigRequest,
+    AccountDto, AppConfigDto, CreateInstanceRequest, DeviceCodeStartDto, GameLogDto,
+    GameVersionDto, InstanceDto, JavaInstallationDto, JavaRuntimeDto, JobDto, LaunchStatusDto,
+    LoaderVersionDto, LoginStartDto, RenameInstanceRequest, UpdateAppConfigRequest,
 };
 use instance_manager::{CreateInstanceInput, RenameInstanceInput};
 use launcher_config::AppConfig;
@@ -470,15 +474,17 @@ pub async fn get_game_logs(state: State<'_, AppState>, id: String) -> CmdResult<
 // ----------------------------------------------------------------
 // Fase 4 — Contas Microsoft (auth-manager).
 //
-// The redirect URI is the fixed native-client value, so the login
-// is two steps: `begin_account_login` opens the authorization URL
-// in the system browser (and returns it), then
-// `complete_account_login` receives the full redirect URL the
-// user pastes back — including the `state` parameter, which is
-// verified against the login that was started (AU-3: a bare
-// authorization code is no longer accepted). No token ever
-// crosses IPC: the frontend only sees public profile data
-// (`AccountDto`).
+// The login is OAuth loopback: `begin_account_login` binds a
+// temporary local server on `127.0.0.1` with an ephemeral port,
+// opens the authorization URL in the system browser (with
+// `redirect_uri=http://localhost:<porta>`), and
+// `finish_account_login` waits for the loopback callback and runs
+// the full Microsoft -> Xbox Live -> XSTS -> Minecraft chain.
+// `cancel_account_login` stops a login in progress. There is no
+// manual step: no URL or code is ever pasted (AU-3: the callback's
+// `state` is validated by the loopback server against the login
+// that started it). No token ever crosses IPC: the frontend only
+// sees public profile data (`AccountDto`).
 // ----------------------------------------------------------------
 
 fn map_auth_err(err: auth_manager::AuthError) -> CommandError {
@@ -486,32 +492,79 @@ fn map_auth_err(err: auth_manager::AuthError) -> CommandError {
     CommandError::new("auth", err.to_string())
 }
 
-/// Start a Microsoft login: open the authorization URL in the
-/// system browser and return it (so the user can also open it
-/// manually). The login finishes with `complete_account_login`.
+/// Start a Microsoft login: bind the loopback server, open the
+/// authorization URL in the system browser and return it (so the
+/// UI can offer it as a link if the browser did not open). The
+/// login finishes with `finish_account_login`, which waits for
+/// the browser callback — the user copies nothing.
 #[tauri::command]
 pub async fn begin_account_login(state: State<'_, AppState>) -> CmdResult<LoginStartDto> {
     let start = state.accounts.begin_login().await.map_err(map_auth_err)?;
     Ok(LoginStartDto::from_start(&start))
 }
 
-/// Finish a Microsoft login with the full redirect URL pasted
-/// by the user after signing in in the browser. The URL must
-/// carry the `state` parameter of the login started by
-/// `begin_account_login` (AU-3: a bare authorization code is
-/// rejected — the `state` check binds the code to the login
-/// attempt that produced it). A 403 from Minecraft Services
-/// surfaces as `minecraft_not_approved: ...` — the app still
-/// needs approval at https://aka.ms/mce-reviewappid, not a code
-/// fix.
+/// Finish a Microsoft login: wait for the loopback callback from
+/// the browser (authorization code or Microsoft's error) and run
+/// the full chain. Blocks until the login completes, is
+/// cancelled (`cancel_account_login`) or times out (10 minutes).
+/// A 403 from Minecraft Services surfaces as
+/// `minecraft_not_approved: ...` — the app still needs approval
+/// at https://aka.ms/mce-reviewappid, not a code fix.
 #[tauri::command]
-pub async fn complete_account_login(
-    state: State<'_, AppState>,
-    code_or_url: String,
-) -> CmdResult<AccountDto> {
+pub async fn finish_account_login(state: State<'_, AppState>) -> CmdResult<AccountDto> {
+    let account = state.accounts.finish_login().await.map_err(map_auth_err)?;
+    // Re-login of an existing account does not necessarily make
+    // it the default; report the real default flag.
+    let is_default = state
+        .accounts
+        .default_account()
+        .await
+        .map(|default| default.id == account.id)
+        .unwrap_or(false);
+    Ok(AccountDto::from_account(&account, is_default))
+}
+
+/// Cancel the Microsoft login in progress, if any. A
+/// `finish_account_login` waiting for the browser callback fails
+/// with a cancellation error. Always succeeds — cancelling when
+/// no login is in progress is a no-op.
+#[tauri::command]
+pub async fn cancel_account_login(state: State<'_, AppState>) -> CmdResult<()> {
+    state.accounts.cancel_login().await;
+    Ok(())
+}
+
+/// Start a Microsoft login by device code (the alternative to
+/// the loopback flow): ask Microsoft for a device code and
+/// return the public answer the UI shows — the short
+/// `user_code`, the verification link, the lifetime and the poll
+/// interval. The private `device_code` never crosses IPC: it
+/// stays in the pending login. The login finishes with
+/// `finish_device_code_login`, which polls until the user types
+/// the code at microsoft.com/link. No redirect URI, no PKCE.
+#[tauri::command]
+pub async fn begin_device_code_login(state: State<'_, AppState>) -> CmdResult<DeviceCodeStartDto> {
+    let start = state
+        .accounts
+        .begin_device_code_login()
+        .await
+        .map_err(map_auth_err)?;
+    Ok(DeviceCodeStartDto::from_start(&start))
+}
+
+/// Finish a Microsoft login by device code: poll the token
+/// endpoint until the user authorizes the code at
+/// microsoft.com/link, then run the full chain (the same chain
+/// as the loopback flow). Blocks until the login completes, is
+/// cancelled (`cancel_device_code_login`) or the code expires
+/// (usually 15 minutes). A 403 from Minecraft Services surfaces
+/// as `minecraft_not_approved: ...` — the app still needs
+/// approval at https://aka.ms/mce-reviewappid, not a code fix.
+#[tauri::command]
+pub async fn finish_device_code_login(state: State<'_, AppState>) -> CmdResult<AccountDto> {
     let account = state
         .accounts
-        .complete_login(&code_or_url)
+        .finish_device_code_login()
         .await
         .map_err(map_auth_err)?;
     // Re-login of an existing account does not necessarily make
@@ -523,6 +576,16 @@ pub async fn complete_account_login(
         .map(|default| default.id == account.id)
         .unwrap_or(false);
     Ok(AccountDto::from_account(&account, is_default))
+}
+
+/// Cancel the Microsoft device-code login in progress, if any.
+/// A `finish_device_code_login` waiting for the authorization
+/// fails with a cancellation error. Always succeeds —
+/// cancelling when no login is in progress is a no-op.
+#[tauri::command]
+pub async fn cancel_device_code_login(state: State<'_, AppState>) -> CmdResult<()> {
+    state.accounts.cancel_device_code_login().await;
+    Ok(())
 }
 
 /// All signed-in accounts (public profile data only), with the
