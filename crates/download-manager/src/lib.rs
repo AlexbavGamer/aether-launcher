@@ -470,7 +470,7 @@ pub async fn verify_file(
 pub async fn sha1_file(path: &Path) -> std::io::Result<String> {
     let mut file = tokio::fs::File::open(path).await?;
     let mut hasher = Sha1::new();
-    let mut buf = [0u8; 64 * 1024];
+    let mut buf = vec![0u8; 64 * 1024].into_boxed_slice();
     loop {
         use tokio::io::AsyncReadExt;
         let n = file.read(&mut buf).await?;
@@ -809,5 +809,11 @@ mod tests {
     #[test]
     fn sha1_hex_matches_known_value() {
         assert_eq!(sha1_hex(b"abc"), "a9993e364706816aba3e25717850c26c9cd0d89d");
+    }
+
+    #[test]
+    fn sha1_file_future_does_not_embed_read_buffer() {
+        let future = sha1_file(Path::new("unused"));
+        assert!(std::mem::size_of_val(&future) < 1024);
     }
 }
