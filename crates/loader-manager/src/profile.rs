@@ -497,4 +497,228 @@ mod tests {
         let base_jvm = base.arguments.as_ref().unwrap().jvm.len();
         assert_eq!(merged_jvm, base_jvm + profile.arguments.jvm.len());
     }
+
+    /// The eight libraries Vanilla 1.21.1 and NeoForge 21.1.266
+    /// both list (verified against the real Mojang version JSON
+    /// and the real Prism Meta document): the exact overlap
+    /// that used to put the same JAR twice on the launch
+    /// classpath and made ModLauncher refuse the launch with
+    /// `IllegalStateException: Duplicate key ...`.
+    const OVERLAPPING_LIBRARIES: [&str; 8] = [
+        "com.google.code.gson:gson:2.10.1",
+        "com.google.guava:failureaccess:1.0.1",
+        "com.google.guava:guava:32.1.2-jre",
+        "com.mojang:logging:1.2.7",
+        "commons-io:commons-io:2.15.1",
+        "net.sf.jopt-simple:jopt-simple:5.0.4",
+        "org.apache.commons:commons-lang3:3.14.0",
+        "org.slf4j:slf4j-api:2.0.9",
+    ];
+
+    /// One library entry for an inline version/profile JSON:
+    /// the artifact path is derived from the coordinates, the
+    /// way the real metadata publishes it.
+    fn library_entry(name: &str, sha1: &str) -> serde_json::Value {
+        let path = crate::maven::maven_path(name).expect("test coordinate must parse");
+        serde_json::json!({
+            "name": name,
+            "downloads": {"artifact": {
+                "path": path,
+                "sha1": sha1,
+                "size": 1,
+                "url": format!("https://example.com/{path}")
+            }}
+        })
+    }
+
+    /// A minimal Vanilla 1.21.1 version JSON: the eight
+    /// libraries NeoForge repeats, plus the given
+    /// Vanilla-only libraries.
+    fn vanilla_1_21_1(extra: &[serde_json::Value]) -> String {
+        let base_sha1 = "a".repeat(40);
+        let mut libraries: Vec<serde_json::Value> = OVERLAPPING_LIBRARIES
+            .iter()
+            .map(|name| library_entry(name, &base_sha1))
+            .collect();
+        libraries.extend(extra.iter().cloned());
+        serde_json::to_string(&serde_json::json!({
+            "id": "1.21.1",
+            "type": "release",
+            "mainClass": "net.minecraft.client.main.Main",
+            "downloads": {"client": {"sha1": "dddddddddddddddddddddddddddddddddddddddd", "size": 1, "url": "https://example.com/client.jar"}},
+            "libraries": libraries,
+            "arguments": {"game": [], "jvm": []}
+        }))
+        .unwrap()
+    }
+
+    /// A minimal NeoForge profile JSON with the given
+    /// libraries, under the loader's main class.
+    fn neoforge_profile(libraries: &[serde_json::Value]) -> String {
+        serde_json::to_string(&serde_json::json!({
+            "id": "neoforge-21.1.266",
+            "inheritsFrom": "1.21.1",
+            "mainClass": "io.github.zekerzhayard.forgewrapper.installer.Main",
+            "libraries": libraries
+        }))
+        .unwrap()
+    }
+
+    /// The `group:artifact` of a library name.
+    fn artifact_of(name: &str) -> String {
+        let mut parts = name.split(':');
+        format!(
+            "{}:{}",
+            parts.next().unwrap_or(""),
+            parts.next().unwrap_or("")
+        )
+    }
+
+    #[test]
+    fn merge_dedupes_neoforge_libraries_repeated_in_vanilla() {
+        // The live report: launching ATM10 (NeoForge 21.1.266,
+        // 1.21.1) failed with `IllegalStateException: Duplicate
+        // key .../gson-2.10.1.jar` — the profile repeats eight
+        // libraries Vanilla already lists, so the merge must
+        // collapse them to one entry each (the loader's).
+        let base_sha1 = "a".repeat(40);
+        let base_text = vanilla_1_21_1(&[
+            library_entry("com.example:vanilla-only:1.0.0", &base_sha1),
+            library_entry("com.example:vanilla-only-2:1.0.0", &base_sha1),
+        ]);
+        let base = parse_version_json(&base_text).unwrap();
+        let loader_sha1 = "b".repeat(40);
+        let mut profile_libs: Vec<serde_json::Value> = OVERLAPPING_LIBRARIES
+            .iter()
+            .map(|name| library_entry(name, &loader_sha1))
+            .collect();
+        profile_libs.push(library_entry(
+            "io.github.zekerzhayard:ForgeWrapper:prism-2026-08-01",
+            &loader_sha1,
+        ));
+        profile_libs.push(library_entry(
+            "cpw.mods:bootstraplauncher:2.0.2",
+            &loader_sha1,
+        ));
+        let profile = parse_loader_profile(&neoforge_profile(&profile_libs), false).unwrap();
+        let merged = crate::merge_into_version(&base, &profile);
+        // 2 Vanilla-only + 10 profile libraries; the 8 shared
+        // ones appear once, as the loader's entries.
+        assert_eq!(merged.libraries.len(), 12);
+        assert_eq!(
+            merged.libraries[..2]
+                .iter()
+                .map(|l| l.name.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "com.example:vanilla-only:1.0.0",
+                "com.example:vanilla-only-2:1.0.0"
+            ],
+            "Vanilla-only libraries stay first, in order"
+        );
+        assert_eq!(
+            merged.libraries[2..]
+                .iter()
+                .map(|l| l.name.as_str())
+                .collect::<Vec<_>>(),
+            profile
+                .libraries
+                .iter()
+                .map(|l| l.name.as_str())
+                .collect::<Vec<_>>(),
+            "profile libraries follow, in profile order"
+        );
+        let mut artifacts: Vec<String> = merged
+            .libraries
+            .iter()
+            .map(|l| artifact_of(&l.name))
+            .collect();
+        artifacts.sort();
+        artifacts.dedup();
+        assert_eq!(
+            artifacts.len(),
+            merged.libraries.len(),
+            "no artifact may appear twice: {:?}",
+            merged.libraries.iter().map(|l| &l.name).collect::<Vec<_>>()
+        );
+        let gson = merged
+            .libraries
+            .iter()
+            .find(|l| l.name == "com.google.code.gson:gson:2.10.1")
+            .expect("gson in the merged version");
+        assert_eq!(
+            gson.downloads
+                .as_ref()
+                .and_then(|d| d.artifact.as_ref())
+                .map(|a| a.sha1.as_str()),
+            Some(loader_sha1.as_str()),
+            "the loader's gson entry is the one kept"
+        );
+    }
+
+    #[test]
+    fn merge_prefers_loader_version_on_version_conflict() {
+        // Same artifact, different versions: the loader's
+        // version wins — it is the version the loader was
+        // tested against.
+        let base = parse_version_json(&vanilla_1_21_1(&[])).unwrap();
+        let loader_sha1 = "b".repeat(40);
+        let profile = parse_loader_profile(
+            &neoforge_profile(&[
+                library_entry("com.google.code.gson:gson:2.10.2", &loader_sha1),
+                library_entry("cpw.mods:bootstraplauncher:2.0.2", &loader_sha1),
+            ]),
+            false,
+        )
+        .unwrap();
+        let merged = crate::merge_into_version(&base, &profile);
+        // 7 remaining Vanilla libraries + 2 profile libraries.
+        assert_eq!(merged.libraries.len(), 9);
+        let gson: Vec<_> = merged
+            .libraries
+            .iter()
+            .filter(|l| artifact_of(&l.name) == "com.google.code.gson:gson")
+            .collect();
+        assert_eq!(gson.len(), 1, "exactly one gson in the merged version");
+        assert_eq!(gson[0].name, "com.google.code.gson:gson:2.10.2");
+        assert_eq!(
+            gson[0]
+                .downloads
+                .as_ref()
+                .and_then(|d| d.artifact.as_ref())
+                .map(|a| a.sha1.as_str()),
+            Some(loader_sha1.as_str()),
+            "the loader's gson entry is the one kept"
+        );
+    }
+
+    #[test]
+    fn merge_dedupes_repeated_libraries_inside_the_profile() {
+        // A profile that lists the same artifact twice
+        // (malformed upstream data) collapses to its first
+        // entry — it must not reach the classpath twice either.
+        let base = parse_version_json(&vanilla_1_21_1(&[])).unwrap();
+        let loader_sha1 = "b".repeat(40);
+        let profile = parse_loader_profile(
+            &neoforge_profile(&[
+                library_entry("com.google.code.gson:gson:2.10.1", &loader_sha1),
+                library_entry("com.google.code.gson:gson:2.10.1", &loader_sha1),
+                library_entry("cpw.mods:bootstraplauncher:2.0.2", &loader_sha1),
+            ]),
+            false,
+        )
+        .unwrap();
+        let merged = crate::merge_into_version(&base, &profile);
+        // 7 remaining Vanilla libraries + gson + bootstraplauncher.
+        assert_eq!(merged.libraries.len(), 9);
+        assert_eq!(
+            merged
+                .libraries
+                .iter()
+                .filter(|l| l.name == "com.google.code.gson:gson:2.10.1")
+                .count(),
+            1,
+            "gson listed twice in the profile appears once"
+        );
+    }
 }

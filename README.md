@@ -705,24 +705,29 @@ confirmação do CSP da skin no WebView real.
   e assinar cada release com `cargo tauri signer sign`. Até lá,
   atualizar é baixar o instalador novo e rodar por cima — o
   diretório de dados e as instâncias são preservados.
-- **Builds por plataforma (documentados, não executados aqui)**:
-  o alvo inicial é o **Windows**; Linux e macOS usam o mesmo
-  `cargo tauri build`, cada um na sua máquina (ou num runner de
-  CI por plataforma, como prevê o doc 10) — não foi tentada
-  compilação cruzada neste VM, que nem tem as dependências do
-  Tauri. Pré-requisitos e saídas por plataforma:
+- **Builds por plataforma**: o alvo inicial é o **Windows**; o
+  build de **Linux** foi validado neste VM em 2026-12-05 (ver
+  "Build no Linux") e o de macOS usa o mesmo `cargo tauri
+  build`, cada um na sua máquina (ou num runner de CI por
+  plataforma — ver `.github/workflows/build.yml`). Não foi
+  tentada compilação cruzada. Pré-requisitos e saídas por
+  plataforma:
   - **Windows** (alvo inicial): Rust estável via rustup, Node
     24, Visual Studio Build Tools (ferramentas de build C++) e
     WebView2 (já vem no Windows 10/11). `cd apps/desktop &&
     cargo tauri build` gera o instalador NSIS (`.exe`) e, com o
     WiX Toolset 3.x instalado, o MSI. Artefato esperado:
     `target/release/bundle/nsis/Aether Launcher_0.1.0_x64-setup.exe`.
-  - **Linux**: Rust, Node 24 e as bibliotecas de sistema do
-    Tauri 2 (`libwebkit2gtk-4.1-dev`, `libgtk-3-dev`,
+  - **Linux**: Rust, Node 24, `cargo tauri` (CLI 2.x, ver
+    "Build no Linux") e as bibliotecas de sistema do Tauri 2
+    (`libwebkit2gtk-4.1-dev`, `libgtk-3-dev`,
     `libayatana-appindicator3-dev`, `librsvg2-dev`, `libssl-dev`,
     `libsoup-3.0-dev`, `pkg-config`, `build-essential` — as
-    mesmas listadas em Instalar). `cargo tauri build` gera
-    `.deb` e `.AppImage` em `target/release/bundle/`.
+    mesmas listadas em Instalar). `cargo tauri build --bundles
+    deb,appimage` gera o `.deb` e o `.AppImage` em
+    `target/release/bundle/`. Para rodar o AppImage no Ubuntu
+    24.04 é preciso `libfuse2t64` (o sistema não o traz por
+    padrão).
   - **macOS**: Rust, Node 24 e Xcode Command Line Tools.
     `cargo tauri build` gera o `.app` e o `.dmg` em
     `target/release/bundle/`. Assinatura/notarização exigem uma
@@ -849,7 +854,8 @@ Pré-requisitos:
 - Para compilar o app Tauri no Linux, as bibliotecas de sistema do
   Tauri 2: `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`,
   `libayatana-appindicator3-dev`, `librsvg2-dev`, `libssl-dev`,
-  `libsoup-3.0-dev`, `pkg-config`, `build-essential`.
+  `libsoup-3.0-dev`, `pkg-config`, `build-essential`, `curl`,
+  `wget`, `file`, `libxdo-dev`, `patchelf`.
 
 ```sh
 git clone <repositório> aether-launcher
@@ -878,6 +884,56 @@ Diretório de dados: por padrão, o diretório de dados do SO
 (`~/.local/share/aether-launcher` no Linux). Para desenvolvimento,
 defina `AETHER_DATA_DIR=/tmp/aether-dev` — o app nunca toca o
 diretório real do usuário quando essa variável está definida.
+
+## Build no Linux
+
+Validado em 2026-12-05 num Ubuntu 24.04 (sem GPU), com Rust
+1.100.1, Node v24.22.1 e Tauri CLI 2.13.0.
+
+Dependências de sistema (Tauri 2):
+
+```sh
+sudo apt-get update
+sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libgtk-3-dev libsoup-3.0-dev pkg-config patchelf
+```
+
+O `cargo tauri` (CLI 2.x) não vem com o toolchain — instale uma
+vez:
+
+```sh
+cargo install tauri-cli --version "^2" --locked
+```
+
+Build (o `cargo tauri build` precisa rodar de dentro de
+`apps/desktop`, mas a saída vai para o `target/` da raiz do
+workspace):
+
+```sh
+cd frontend && npm run build && cd ..
+cd apps/desktop && cargo tauri build --bundles deb,appimage
+```
+
+Artefatos:
+
+- `target/release/aether-launcher` — o executável.
+- `target/release/bundle/deb/Aether Launcher_0.1.0_amd64.deb`
+- `target/release/bundle/appimage/Aether Launcher_0.1.0_amd64.AppImage`
+
+Os bundles são escolhidos na linha de comando (`--bundles`); o
+`tauri.conf.json` não fixa `bundle.targets`, então o build de
+Windows (MSI/NSIS) não muda. Para rodar o AppImage no Ubuntu
+24.04 é preciso `libfuse2t64` (`sudo apt-get install -y
+libfuse2t64`) — sem ele o AppImage não monta (ou rode com
+`APPIMAGE_EXTRACT_AND_RUN=1`). O `.deb` depende de
+`libwebkit2gtk-4.1-0` e `libgtk-3-0`.
+
+Integração contínua: `.github/workflows/build.yml` roda em todo
+push para `main` e em pull requests — `build-linux`
+(ubuntu-24.04: testes, clippy, fmt, build `.deb` + `.AppImage`)
+e `build-windows` (windows-latest: MSI + NSIS). Os artefatos de
+cada run ficam em Actions → Artifacts. O workflow ainda não
+rodou nenhuma vez — a primeira run (no primeiro push depois
+dele) é o que valida o arquivo de verdade.
 
 ## Logs e relatórios de crash
 

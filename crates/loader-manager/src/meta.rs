@@ -827,6 +827,49 @@ mod tests {
     }
 
     #[test]
+    fn neoforge_meta_21_1_266_fixture_normalizes() {
+        // The real Meta document for the version behind the live
+        // report: launching ATM10 (NeoForge 21.1.266, 1.21.1)
+        // failed with `IllegalStateException: Duplicate key
+        // .../gson-2.10.1.jar` — the profile repeats eight
+        // libraries Vanilla 1.21.1 already lists, so the merge
+        // (`merge_into_version`) must collapse them.
+        let text = include_str!("../../../tests/fixtures/loaders/neoforge-meta-21.1.266.json");
+        let meta: MetaVersion = serde_json::from_str(text).unwrap();
+        let profile = to_profile(&meta, LoaderType::NeoForge, "1.21.1", "21.1.266", false).unwrap();
+        assert_eq!(profile.id, "neoforge-21.1.266");
+        assert_eq!(profile.inherits_from, "1.21.1");
+        assert_eq!(
+            profile.main_class,
+            "io.github.zekerzhayard.forgewrapper.installer.Main"
+        );
+        assert_eq!(profile.libraries.len(), 45);
+        // The eight libraries Vanilla 1.21.1 also lists — the
+        // exact overlap behind the duplicate-key launch failure.
+        for name in [
+            "com.google.code.gson:gson:2.10.1",
+            "com.google.guava:failureaccess:1.0.1",
+            "com.google.guava:guava:32.1.2-jre",
+            "com.mojang:logging:1.2.7",
+            "commons-io:commons-io:2.15.1",
+            "net.sf.jopt-simple:jopt-simple:5.0.4",
+            "org.apache.commons:commons-lang3:3.14.0",
+            "org.slf4j:slf4j-api:2.0.9",
+        ] {
+            assert!(
+                profile.libraries.iter().any(|l| l.name == name),
+                "{name} missing from the NeoForge 21.1.266 profile"
+            );
+        }
+        // Installer files from `mavenFiles`, kept separate from
+        // the launch libraries.
+        assert_eq!(profile.maven_files.len(), 68);
+        let installer = crate::forgewrapper::installer_library(&profile)
+            .expect("no installer entry in mavenFiles");
+        assert_eq!(installer.name, "net.neoforged:neoforge:21.1.266:installer");
+    }
+
+    #[test]
     fn meta_version_for_the_wrong_game_is_rejected() {
         let text = include_str!("../../../tests/fixtures/loaders/forge-meta-47.2.0.json");
         let meta: MetaVersion = serde_json::from_str(text).unwrap();

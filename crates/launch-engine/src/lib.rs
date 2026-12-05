@@ -1181,6 +1181,45 @@ mod tests {
     }
 
     #[test]
+    fn build_command_dedupes_duplicate_library_paths() {
+        // Safety net for the NeoForge duplicate-key launch
+        // failure (ATM10, NeoForge 21.1.266): even a version
+        // whose libraries list the same artifact twice must
+        // produce a classpath with each path once, or
+        // ModLauncher's `UnionFileSystem` refuses the launch
+        // with `IllegalStateException: Duplicate key ...`.
+        let mut version = fixture_version();
+        let duplicate = version
+            .libraries
+            .iter()
+            .find(|l| l.name == "com.mojang:logging:1.4.0")
+            .expect("logging library in the fixture")
+            .clone();
+        version.libraries.push(duplicate);
+        let instance = test_instance();
+        let command = build_command_for(
+            &version,
+            &instance,
+            Path::new("/game/.minecraft/versions/1.21.1/1.21.1.jar"),
+        );
+        let cp = classpath_of(&command);
+        let entries: Vec<&str> = cp.split(':').collect();
+        // Client JAR + the 3 Linux-applicable fixture
+        // libraries (logging, lwjgl, not-osx — windows-only is
+        // excluded on Linux); the duplicated logging entry
+        // collapses to one.
+        assert_eq!(entries.len(), 4, "classpath: {cp}");
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|e| e.contains("logging-1.4.0.jar"))
+                .count(),
+            1,
+            "logging must appear once on the classpath: {cp}"
+        );
+    }
+
+    #[test]
     fn build_command_excludes_vanilla_client_jar_for_forge() {
         let version = version_with_main_class("io.github.zekerzhayard.forgewrapper.installer.Main");
         let instance = instance_with_loader(LoaderType::Forge, "47.4.10");

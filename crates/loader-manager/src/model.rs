@@ -1,8 +1,12 @@
 //! Shared loader types: version listings and normalized profiles.
 
+use std::collections::HashSet;
+
 use launcher_core::LoaderType;
 use metadata_parser::{Arguments, Library, VersionJson};
 use serde::{Deserialize, Serialize};
+
+use crate::maven::parse_coordinates;
 
 /// One loader version available for a Minecraft version.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,6 +115,34 @@ impl LoaderProfile {
     }
 }
 
+/// The merge key of a library: its Maven `group:artifact`,
+/// plus the classifier and extension when present (they change
+/// the artifact file). The version is deliberately NOT part of
+/// the key: when the loader lists the same artifact at another
+/// version, the loader's entry wins — the loader was tested
+/// against it — the same rule the official launcher applies
+/// when a child version overrides a parent library. A name
+/// that does not parse as Maven coordinates keys on the whole
+/// string, so two identical unparseable names still collapse
+/// and an unparseable name never collides with a parsed one.
+fn library_merge_key(name: &str) -> String {
+    match parse_coordinates(name) {
+        Some((group, artifact, _, classifier, extension)) => {
+            let mut key = format!("{group}:{artifact}");
+            if let Some(classifier) = classifier {
+                key.push(':');
+                key.push_str(&classifier);
+            }
+            if let Some(extension) = extension {
+                key.push('@');
+                key.push_str(&extension);
+            }
+            key
+        }
+        None => name.to_string(),
+    }
+}
+
 /// Merge a loader profile into a Vanilla version JSON for launch:
 /// the loader's main class wins, its libraries are appended after
 /// the Vanilla libraries (in profile order) and its arguments are
@@ -118,10 +150,41 @@ impl LoaderProfile {
 /// JAR, asset index, Java requirement, `id`) stays Vanilla — in
 /// particular the merged `id` is the Vanilla version id, so the
 /// launch paths built from it keep working.
+///
+/// Libraries are deduplicated by Maven artifact (the
+/// `library_merge_key` helper above): a loader library whose
+/// artifact the Vanilla version already lists *replaces* the
+/// Vanilla entry instead of duplicating it. Without this, a
+/// NeoForge profile whose libraries repeat Vanilla's — e.g.
+/// NeoForge 21.1.266 lists the same
+/// `com.google.code.gson:gson:2.10.1` (and seven others) as
+/// Vanilla 1.21.1 — put the same JAR twice on the launch
+/// classpath, and ModLauncher's `UnionFileSystem` refused the
+/// launch with `IllegalStateException: Duplicate key ...`. The
+/// loader's entry is the one kept (and the loader's version
+/// wins on a version conflict): it is the version the loader
+/// was tested against. A profile that lists the same artifact
+/// twice collapses to its first entry. Vanilla/Fabric/Quilt
+/// merges are unaffected in practice — their profiles share no
+/// artifact with the Vanilla libraries — but the rule applies
+/// to every loader the same way.
 pub fn merge_into_version(base: &VersionJson, profile: &LoaderProfile) -> VersionJson {
     let mut merged = base.clone();
     merged.main_class = profile.main_class.clone();
-    merged.libraries.extend(profile.libraries.iter().cloned());
+    let profile_keys: HashSet<String> = profile
+        .libraries
+        .iter()
+        .map(|lib| library_merge_key(&lib.name))
+        .collect();
+    merged
+        .libraries
+        .retain(|lib| !profile_keys.contains(&library_merge_key(&lib.name)));
+    let mut seen: HashSet<String> = HashSet::new();
+    for lib in &profile.libraries {
+        if seen.insert(library_merge_key(&lib.name)) {
+            merged.libraries.push(lib.clone());
+        }
+    }
     let mut arguments = merged.arguments.clone().unwrap_or_default();
     arguments.jvm.extend(profile.arguments.jvm.iter().cloned());
     arguments

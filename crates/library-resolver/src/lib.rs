@@ -12,6 +12,7 @@
 //! list, and refuses entries that would escape the destination
 //! (zip-slip).
 
+use std::collections::HashSet;
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
@@ -54,7 +55,7 @@ pub struct LibraryDownload {
     pub kind: DownloadKind,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DownloadKind {
     /// Main JAR: goes on the classpath.
     Artifact,
@@ -83,8 +84,18 @@ pub struct ResolvedLibraries {
 ///   is *not* put on the classpath.
 /// - The classpath keeps the version JSON's order (docs/05: never
 ///   build it by concatenating an unordered set).
+/// - A library listed twice collapses to its first occurrence:
+///   the same artifact path twice on the launch classpath makes
+///   ModLauncher's `UnionFileSystem` refuse the launch with
+///   `IllegalStateException: Duplicate key ...`, and the same
+///   download twice would be fetched and recorded twice. Two
+///   *different* versions of one artifact have different paths
+///   and are both kept — choosing between versions is the merge
+///   layer's job (`merge_into_version`), not this one.
 pub fn resolve_libraries(version: &VersionJson, platform: Platform) -> ResolvedLibraries {
     let mut resolved = ResolvedLibraries::default();
+    let mut seen_classpath: HashSet<&str> = HashSet::new();
+    let mut seen_downloads: HashSet<(&str, DownloadKind)> = HashSet::new();
     for library in &version.libraries {
         if !library_applies(library, platform) {
             continue;
@@ -93,15 +104,21 @@ pub fn resolve_libraries(version: &VersionJson, platform: Platform) -> ResolvedL
             continue;
         };
         if let Some(artifact) = &downloads.artifact {
-            resolved.classpath.push(PathBuf::from(&artifact.path));
-            resolved
-                .downloads
-                .push(to_download(library, artifact, DownloadKind::Artifact));
+            if seen_classpath.insert(artifact.path.as_str()) {
+                resolved.classpath.push(PathBuf::from(&artifact.path));
+            }
+            if seen_downloads.insert((artifact.path.as_str(), DownloadKind::Artifact)) {
+                resolved
+                    .downloads
+                    .push(to_download(library, artifact, DownloadKind::Artifact));
+            }
         }
         if let Some(native) = native_artifact_for(library, platform, downloads) {
-            resolved
-                .downloads
-                .push(to_download(library, native, DownloadKind::Native));
+            if seen_downloads.insert((native.path.as_str(), DownloadKind::Native)) {
+                resolved
+                    .downloads
+                    .push(to_download(library, native, DownloadKind::Native));
+            }
         }
     }
     resolved
@@ -345,6 +362,60 @@ mod tests {
             .collect();
         assert_eq!(natives.len(), 1);
         assert!(natives[0].relative_path.contains("natives-windows"));
+    }
+
+    #[test]
+    fn resolve_libraries_dedupes_duplicate_artifacts() {
+        // Safety net for the NeoForge duplicate-key launch
+        // failure: a version whose libraries list the same
+        // artifact twice (a merged profile before the merge
+        // dedup, or a hand-installed profile) must not put the
+        // same JAR twice on the classpath — ModLauncher's
+        // `UnionFileSystem` refuses that with
+        // `IllegalStateException: Duplicate key ...` — and must
+        // not record the same download twice either.
+        let text = r#"{
+            "id": "1.21.1", "type": "release",
+            "mainClass": "net.minecraft.client.main.Main",
+            "downloads": {"client": {"sha1": "dddddddddddddddddddddddddddddddddddddddd", "size": 1, "url": "https://example.com/client.jar"}},
+            "libraries": [
+                {"name": "com.google.code.gson:gson:2.10.1", "downloads": {"artifact": {"path": "com/google/code/gson/gson/2.10.1/gson-2.10.1.jar", "sha1": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "size": 1, "url": "https://example.com/gson.jar"}}},
+                {"name": "com.google.code.gson:gson:2.10.1", "downloads": {"artifact": {"path": "com/google/code/gson/gson/2.10.1/gson-2.10.1.jar", "sha1": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "size": 1, "url": "https://example.com/gson.jar"}}},
+                {"name": "com.example:unique:1.0.0", "downloads": {"artifact": {"path": "com/example/unique/1.0.0/unique-1.0.0.jar", "sha1": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "size": 1, "url": "https://example.com/unique.jar"}}},
+                {"name": "com.google.code.gson:gson:2.10.2", "downloads": {"artifact": {"path": "com/google/code/gson/gson/2.10.2/gson-2.10.2.jar", "sha1": "cccccccccccccccccccccccccccccccccccccccc", "size": 1, "url": "https://example.com/gson2.jar"}}}
+            ]
+        }"#;
+        let version = parse_version_json(text).unwrap();
+        let platform = Platform {
+            os: Os::Linux,
+            arch: Arch::X86_64,
+        };
+        let resolved = resolve_libraries(&version, platform);
+        // The identical gson 2.10.1 entry collapses to one
+        // classpath entry and one download; the unique library
+        // and the *different version* (a different path) stay.
+        // Choosing between versions is the merge layer's job,
+        // not this one's.
+        assert_eq!(resolved.classpath.len(), 3);
+        assert_eq!(
+            resolved
+                .classpath
+                .iter()
+                .filter(|p| p.to_string_lossy().contains("gson-2.10.1.jar"))
+                .count(),
+            1,
+            "gson 2.10.1 must appear once on the classpath"
+        );
+        assert_eq!(resolved.downloads.len(), 3);
+        assert_eq!(
+            resolved
+                .downloads
+                .iter()
+                .filter(|d| d.relative_path.contains("gson-2.10.1.jar"))
+                .count(),
+            1,
+            "gson 2.10.1 must be downloaded once"
+        );
     }
 
     #[test]

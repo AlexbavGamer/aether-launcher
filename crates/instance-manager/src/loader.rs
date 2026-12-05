@@ -775,13 +775,11 @@ impl LoaderInstaller {
         let cancel = Arc::new(AtomicBool::new(false));
         let staging = self.staging_root(instance_id);
         self.prepare_staging(&staging, &profile.id).await?;
-        let result = self
-            .install_steps(job_id, &installing, &mut profile, &staging, &cancel)
-            .await;
-        if result.is_ok() {
-            let _ = tokio::fs::remove_dir_all(&staging).await;
-        }
-        result
+        // On success `install_steps` removes the staging tree
+        // itself, before marking the job complete; on failure
+        // or cancel it is kept, so a retry resumes downloads.
+        self.install_steps(job_id, &installing, &mut profile, &staging, &cancel)
+            .await
     }
 
     /// Prepare the staging directory for a profile. A previous
@@ -1016,6 +1014,18 @@ impl LoaderInstaller {
         let (event, payload) =
             EventPayload::instance_changed(instance.id, InstanceChange::LoaderInstalled);
         self.sink.emit(event, payload);
+        // Staging is removed *before* the job is marked
+        // complete: `Completed` must mean the install is fully
+        // done, staging included. A waiter that sees `Completed`
+        // and then checks the staging directory (the
+        // `forge_install_via_prism_meta` test does exactly this)
+        // would otherwise race the cleanup that used to run in
+        // `run_inner` after `install_steps` returned. Failures
+        // keep staging (a retry resumes downloads), so this only
+        // runs on the success path; a removal failure is
+        // ignored, like before — a leftover tree is discarded
+        // by `prepare_staging` on the next install.
+        let _ = tokio::fs::remove_dir_all(staging).await;
         self.jobs.complete(job_id).await?;
         Ok(())
     }
