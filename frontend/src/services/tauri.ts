@@ -51,14 +51,14 @@ export const api = {
   installVanilla: (id: string) => invoke<JobDto>("install_vanilla", { id }),
   getLoaderVersions: (loaderType: string, gameVersion: string) =>
     invoke<LoaderVersionDto[]>("get_loader_versions", {
-      loader_type: loaderType,
-      game_version: gameVersion,
+      loaderType,
+      gameVersion,
     }),
   installLoader: (id: string, loaderType: string, loaderVersion: string) =>
     invoke<JobDto>("install_loader", {
       id,
-      loader_type: loaderType,
-      loader_version: loaderVersion,
+      loaderType,
+      loaderVersion,
     }),
   verifyLoaderInstall: (id: string) =>
     invoke<InstanceDto>("verify_loader_install", { id }),
@@ -73,7 +73,7 @@ export const api = {
   setInstanceJava: (id: string, javaExecutable: string | null) =>
     invoke<InstanceDto>("set_instance_java", {
       id,
-      java_executable: javaExecutable,
+      javaExecutable,
     }),
   launchInstance: (id: string) => invoke<JobDto>("launch_instance", { id }),
   stopInstance: (id: string) => invoke<void>("stop_instance", { id }),
@@ -81,8 +81,8 @@ export const api = {
     invoke<LaunchStatusDto>("get_launch_status", { id }),
   getGameLogs: (id: string) => invoke<GameLogDto[]>("get_game_logs", { id }),
   beginAccountLogin: () => invoke<LoginStartDto>("begin_account_login"),
-  completeAccountLogin: (codeOrUrl: string) =>
-    invoke<AccountDto>("complete_account_login", { code_or_url: codeOrUrl }),
+  finishAccountLogin: () => invoke<AccountDto>("finish_account_login"),
+  cancelAccountLogin: () => invoke<void>("cancel_account_login"),
   listAccounts: () => invoke<AccountDto[]>("list_accounts"),
   getDefaultAccount: () => invoke<AccountDto | null>("get_default_account"),
   setDefaultAccount: (id: string) =>
@@ -96,7 +96,7 @@ export const api = {
   getModpackProject: (provider: string, projectId: string) =>
     invoke<ModpackSummaryDto>("get_modpack_project", {
       provider,
-      project_id: projectId,
+      projectId,
     }),
   getModpackVersions: (
     provider: string,
@@ -106,8 +106,8 @@ export const api = {
   ) =>
     invoke<ModpackVersionDto[]>("get_modpack_versions", {
       provider,
-      project_id: projectId,
-      game_version: gameVersion ?? null,
+      projectId,
+      gameVersion: gameVersion ?? null,
       loader: loader ?? null,
     }),
   importModpack: (input: ImportModpackInput) =>
@@ -116,7 +116,7 @@ export const api = {
     invoke<ExportModpackDto>("export_modpack", {
       id,
       provider,
-      output_path: outputPath ?? null,
+      outputPath: outputPath ?? null,
     }),
   getInstanceModpack: (id: string) =>
     invoke<ModpackRecordDto | null>("get_instance_modpack", { id }),
@@ -132,44 +132,44 @@ export const api = {
   setModEnabled: (id: string, fileName: string, enabled: boolean) =>
     invoke<ModDto>("set_mod_enabled", {
       id,
-      file_name: fileName,
+      fileName,
       enabled,
     }),
   removeMod: (id: string, fileName: string) =>
-    invoke<void>("remove_mod", { id, file_name: fileName }),
+    invoke<void>("remove_mod", { id, fileName }),
   addMod: (id: string, sourcePath: string) =>
-    invoke<ModDto>("add_mod", { id, source_path: sourcePath }),
+    invoke<ModDto>("add_mod", { id, sourcePath }),
   listResourcePacks: (id: string) =>
     invoke<ResourcePackDto[]>("list_resource_packs", { id }),
   setResourcePackEnabled: (id: string, fileName: string, enabled: boolean) =>
     invoke<ResourcePackDto>("set_resource_pack_enabled", {
       id,
-      file_name: fileName,
+      fileName,
       enabled,
     }),
   removeResourcePack: (id: string, fileName: string) =>
-    invoke<void>("remove_resource_pack", { id, file_name: fileName }),
+    invoke<void>("remove_resource_pack", { id, fileName }),
   addResourcePack: (id: string, sourcePath: string) =>
     invoke<ResourcePackDto>("add_resource_pack", {
       id,
-      source_path: sourcePath,
+      sourcePath,
     }),
   listShaders: (id: string) => invoke<ShaderDto[]>("list_shaders", { id }),
   setShaderEnabled: (id: string, fileName: string, enabled: boolean) =>
     invoke<ShaderDto>("set_shader_enabled", {
       id,
-      file_name: fileName,
+      fileName,
       enabled,
     }),
   removeShader: (id: string, fileName: string) =>
-    invoke<void>("remove_shader", { id, file_name: fileName }),
+    invoke<void>("remove_shader", { id, fileName }),
   addShader: (id: string, sourcePath: string) =>
-    invoke<ShaderDto>("add_shader", { id, source_path: sourcePath }),
+    invoke<ShaderDto>("add_shader", { id, sourcePath }),
   listWorlds: (id: string) => invoke<WorldDto[]>("list_worlds", { id }),
   removeWorld: (id: string, fileName: string) =>
-    invoke<void>("remove_world", { id, file_name: fileName }),
+    invoke<void>("remove_world", { id, fileName }),
   addWorld: (id: string, sourcePath: string) =>
-    invoke<WorldDto>("add_world", { id, source_path: sourcePath }),
+    invoke<WorldDto>("add_world", { id, sourcePath }),
   duplicateInstance: (id: string) =>
     invoke<InstanceDto>("duplicate_instance", { id }),
   backupInstance: (
@@ -180,11 +180,11 @@ export const api = {
     invoke<FileOutputDto>("backup_instance", {
       id,
       selection: selection ?? null,
-      output_path: outputPath ?? null,
+      outputPath: outputPath ?? null,
     }),
   restoreInstance: (zipPath: string, name?: string | null) =>
     invoke<InstanceDto>("restore_instance", {
-      zip_path: zipPath,
+      zipPath,
       name: name ?? null,
     }),
   exportDiagnostics: () => invoke<FileOutputDto>("export_diagnostics"),
