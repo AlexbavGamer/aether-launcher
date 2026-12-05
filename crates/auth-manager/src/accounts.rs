@@ -574,18 +574,35 @@ fn backup_corrupt_accounts_file(path: &Path) {
 /// `cmd /C start`), without a shell. The caller still returns the
 /// URL when this fails so the user can open it manually.
 /// `AETHER_NO_BROWSER=1` skips the open (used by tests).
+/// Build the OS command that opens `url` in the default browser,
+/// without going through a shell. Exposed for testing so the
+/// Windows path can be asserted not to split the URL on `&`.
+pub fn browser_open_command(url: &str) -> std::process::Command {
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = std::process::Command::new("rundll32");
+        cmd.args(["url.dll,FileProtocolHandler", url]);
+        cmd
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut cmd = std::process::Command::new("open");
+        cmd.arg(url);
+        cmd
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let mut cmd = std::process::Command::new("xdg-open");
+        cmd.arg(url);
+        cmd
+    }
+}
+
 pub fn open_url_in_browser(url: &str) -> Result<()> {
     if std::env::var("AETHER_NO_BROWSER").as_deref() == Ok("1") {
         return Ok(());
     }
-    #[cfg(target_os = "windows")]
-    let result = std::process::Command::new("cmd")
-        .args(["/C", "start", "", url])
-        .spawn();
-    #[cfg(target_os = "macos")]
-    let result = std::process::Command::new("open").arg(url).spawn();
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    let result = std::process::Command::new("xdg-open").arg(url).spawn();
+    let result = browser_open_command(url).spawn();
     match result {
         Ok(mut child) => {
             // The opener detaches immediately; do not wait for it.
@@ -620,6 +637,22 @@ mod tests {
         let round_tripped: AccountsFile =
             serde_json::from_str(&serde_json::to_string(&file).unwrap()).unwrap();
         assert_eq!(round_tripped.extra.get("future_field").unwrap(), "keep-me");
+    }
+
+    #[test]
+    fn browser_open_command_keeps_url_intact() {
+        let url = "https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize?client_id=3f7878b8-0689-4b1e-89b4-44e468963294&response_type=code&redirect_uri=https://login.microsoftonline.com/common/oauth2/nativeclient&scope=XboxLive.signin+offline_access&code_challenge=abc&state=xyz";
+        let cmd = browser_open_command(url);
+        let prog = cmd.get_program().to_string_lossy();
+        assert!(!prog.eq_ignore_ascii_case("cmd"), "must not use cmd shell");
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().to_string())
+            .collect();
+        assert!(
+            args.iter().any(|a| a == url),
+            "URL must be passed intact as one arg"
+        );
     }
 
     #[test]
