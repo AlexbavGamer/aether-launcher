@@ -11,6 +11,7 @@ pub mod events;
 pub mod instance;
 pub mod jobs;
 pub mod platform;
+pub mod process;
 
 pub use atomic::atomic_write;
 pub use error::{LauncherError, Result};
@@ -20,6 +21,7 @@ pub use instance::{
 };
 pub use jobs::{Job, JobError, JobKind, JobProgress, JobState, JobType};
 pub use platform::{Arch, Os, Platform};
+pub use process::hide_console_window;
 
 /// Current version of the persisted instance configuration format.
 /// Bumped only when a migration is added; old files must keep loading

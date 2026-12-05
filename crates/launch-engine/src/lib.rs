@@ -207,6 +207,34 @@ fn path_separator() -> &'static str {
     }
 }
 
+/// The `javaw.exe` sitting next to a `java.exe`, if the given
+/// executable is a `java.exe` (case-insensitive). `None` for any
+/// other name — an already-`javaw.exe` path, a custom launcher
+/// name, or a bare `java` without extension.
+fn javaw_sibling(executable: &Path) -> Option<PathBuf> {
+    let name = executable.file_name()?.to_str()?;
+    if !name.eq_ignore_ascii_case("java.exe") {
+        return None;
+    }
+    Some(executable.with_file_name("javaw.exe"))
+}
+
+/// Prefer the `javaw.exe` sibling of the selected `java.exe` on
+/// Windows, when it exists. `javaw` runs the same JVM without
+/// creating a console window; stdout/stderr keep flowing through
+/// the pipes, so live log capture is unaffected. Falls back to the
+/// given executable when there is no sibling (or off Windows,
+/// where the distinction does not exist).
+fn prefer_javaw(executable: &Path) -> PathBuf {
+    if !cfg!(windows) {
+        return executable.to_path_buf();
+    }
+    match javaw_sibling(executable) {
+        Some(candidate) if candidate.is_file() => candidate,
+        _ => executable.to_path_buf(),
+    }
+}
+
 /// Build the full Java command for a launch. Pure and testable:
 /// no process is started here.
 pub fn build_launch_command(request: &LaunchRequest<'_>) -> Result<LaunchCommand> {
@@ -357,14 +385,20 @@ pub fn build_launch_command(request: &LaunchRequest<'_>) -> Result<LaunchCommand
     }
     args.extend(game_args);
 
+    // On Windows, run the game with `javaw.exe` (same directory
+    // as the selected `java.exe`) when it exists, so no console
+    // window stays open while the game runs. Falls back to
+    // `java.exe` when there is no `javaw.exe` next to it.
+    let executable = prefer_javaw(request.java_executable);
+
     debug!(
-        java = %request.java_executable.display(),
+        java = %executable.display(),
         main_class = %version.main_class,
         args = args.len(),
         "built launch command"
     );
     Ok(LaunchCommand {
-        executable: request.java_executable.to_path_buf(),
+        executable,
         args,
         working_dir: request.game_dir.to_path_buf(),
     })
@@ -471,18 +505,21 @@ pub async fn launch(
     command: &LaunchCommand,
     on_event: Arc<dyn Fn(GameEvent) + Send + Sync>,
 ) -> Result<Arc<GameHandle>> {
-    let mut child: Child = Command::new(&command.executable)
-        .args(&command.args)
+    let mut cmd = Command::new(&command.executable);
+    cmd.args(&command.args)
         .current_dir(&command.working_dir)
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| {
-            LaunchError::Io(format!(
-                "could not start {}: {e}",
-                command.executable.display()
-            ))
-        })?;
+        .stderr(std::process::Stdio::piped());
+    // No console window on Windows: the game runs for hours and
+    // its logs already flow through the pipes.
+    #[cfg(windows)]
+    cmd.creation_flags(launcher_core::process::CREATE_NO_WINDOW);
+    let mut child: Child = cmd.spawn().map_err(|e| {
+        LaunchError::Io(format!(
+            "could not start {}: {e}",
+            command.executable.display()
+        ))
+    })?;
     let pid = child.id();
     info!(pid = ?pid, java = %command.executable.display(), "game process started");
 
@@ -784,6 +821,73 @@ mod tests {
             !args.iter().any(|a| a.contains("${")),
             "no placeholder may survive: {args:?}"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn javaw_sibling_resolution() {
+        assert_eq!(
+            javaw_sibling(Path::new("C:/Program Files/Java/jdk-21/bin/java.exe")),
+            Some(PathBuf::from("C:/Program Files/Java/jdk-21/bin/javaw.exe"))
+        );
+        assert_eq!(
+            javaw_sibling(Path::new("C:/java/JAVA.EXE")),
+            Some(PathBuf::from("C:/java/javaw.exe"))
+        );
+        assert_eq!(javaw_sibling(Path::new("C:/java/bin/javaw.exe")), None);
+        assert_eq!(
+            javaw_sibling(Path::new("/usr/lib/jvm/java-21/bin/java")),
+            None
+        );
+        assert_eq!(javaw_sibling(Path::new("C:/java/bin/myjava.exe")), None);
+    }
+
+    /// Off Windows there is no `javaw` distinction: the selected
+    /// executable is used as-is.
+    #[test]
+    #[cfg(not(windows))]
+    fn prefer_javaw_is_a_noop_off_windows() {
+        let java = Path::new("/usr/lib/jvm/java-21/bin/java");
+        assert_eq!(prefer_javaw(java), java);
+    }
+
+    /// On Windows, a `javaw.exe` next to the selected `java.exe`
+    /// is used; without one, the `java.exe` itself is kept.
+    #[test]
+    #[cfg(windows)]
+    fn prefer_javaw_uses_sibling_when_present() {
+        let dir = std::env::temp_dir().join("aether-javaw-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let java = dir.join("java.exe");
+        std::fs::write(&java, b"").unwrap();
+        assert_eq!(prefer_javaw(&java), java);
+        let javaw = dir.join("javaw.exe");
+        std::fs::write(&javaw, b"").unwrap();
+        assert_eq!(prefer_javaw(&java), javaw);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The built launch command itself picks the `javaw.exe`
+    /// sibling on Windows (the game then starts without a console
+    /// window, and the spawn still gets `CREATE_NO_WINDOW`).
+    #[test]
+    #[cfg(windows)]
+    fn build_command_prefers_javaw_on_windows() {
+        let dir = std::env::temp_dir().join("aether-launch-test-javaw");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let java = dir.join("java.exe");
+        let javaw = dir.join("javaw.exe");
+        std::fs::write(&java, b"").unwrap();
+        std::fs::write(&javaw, b"").unwrap();
+        let version = fixture_version();
+        let instance = test_instance();
+        let auth = AuthInfo::offline("Player");
+        let mut req = request(&version, &instance, &auth);
+        req.java_executable = &java;
+        let command = build_launch_command(&req).unwrap();
+        assert_eq!(command.executable, javaw);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

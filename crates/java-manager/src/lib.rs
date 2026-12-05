@@ -29,7 +29,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use launcher_core::{Arch, Platform};
+use launcher_core::{Arch, Platform, hide_console_window};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tracing::{debug, warn};
@@ -261,7 +261,12 @@ fn probe_java_with_source(executable: &Path, source: JavaSource) -> Result<JavaI
             reason: "the file does not exist".to_string(),
         });
     }
-    let output = Command::new(executable)
+    let mut cmd = Command::new(executable);
+    // No `cmd` window flashing on the desktop for every probe
+    // (Windows): the version output still comes back through the
+    // pipe.
+    hide_console_window(&mut cmd);
+    let output = cmd
         .arg("-version")
         .output()
         .map_err(|e| JavaError::Unusable {
@@ -296,7 +301,9 @@ fn probe_java_with_source(executable: &Path, source: JavaSource) -> Result<JavaI
 /// (`os.arch = amd64` / `aarch64` / `x86`). `None` when the probe
 /// fails or the property is missing/unknown.
 fn probe_arch(executable: &Path) -> Option<Arch> {
-    let output = Command::new(executable)
+    let mut cmd = Command::new(executable);
+    hide_console_window(&mut cmd);
+    let output = cmd
         .args(["-XshowSettings:properties", "-version"])
         .output()
         .ok()?;
