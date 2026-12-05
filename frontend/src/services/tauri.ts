@@ -81,6 +81,8 @@ export const api = {
     invoke<LaunchStatusDto>("get_launch_status", { id }),
   getGameLogs: (id: string) => invoke<GameLogDto[]>("get_game_logs", { id }),
   beginAccountLogin: () => invoke<LoginStartDto>("begin_account_login"),
+  completeAccountLogin: (codeOrUrl: string) =>
+    invoke<AccountDto>("complete_account_login", { codeOrUrl }),
   finishAccountLogin: () => invoke<AccountDto>("finish_account_login"),
   cancelAccountLogin: () => invoke<void>("cancel_account_login"),
   listAccounts: () => invoke<AccountDto[]>("list_accounts"),
