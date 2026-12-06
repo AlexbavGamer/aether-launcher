@@ -31,8 +31,11 @@ launcher-storage = { workspace = true }
 loader-manager = { workspace = true }
 mod-manager = { workspace = true }
 modpack-manager = { workspace = true }
+provider-atlauncher = { workspace = true }
 provider-curseforge = { workspace = true }
+provider-ftb = { workspace = true }
 provider-modrinth = { workspace = true }
+provider-technic = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tauri = { workspace = true }

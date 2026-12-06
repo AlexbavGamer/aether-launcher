@@ -36,8 +36,11 @@ dependencies = [
  "loader-manager",
  "mod-manager",
  "modpack-manager",
+ "provider-atlauncher",
  "provider-curseforge",
+ "provider-ftb",
  "provider-modrinth",
+ "provider-technic",
  "serde",
  "serde_json",
  "tauri",
@@ -1049,6 +1052,7 @@ name = "download-manager"
 version = "0.1.0"
 dependencies = [
  "futures-util",
+ "md5",
  "reqwest",
  "serde",
  "sha1",
@@ -2118,8 +2122,11 @@ dependencies = [
  "metadata-parser",
  "mod-manager",
  "modpack-manager",
+ "provider-atlauncher",
  "provider-curseforge",
+ "provider-ftb",
  "provider-modrinth",
+ "provider-technic",
  "rusqlite",
  "serde",
  "serde_json",
@@ -3537,6 +3544,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "provider-atlauncher"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "launcher-core",
+ "modpack-manager",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "provider-curseforge"
 version = "0.1.0"
 dependencies = [
@@ -3552,7 +3574,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "provider-ftb"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "launcher-core",
+ "modpack-manager",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "provider-modrinth"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "launcher-core",
+ "modpack-manager",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "provider-technic"
 version = "0.1.0"
 dependencies = [
  "async-trait",

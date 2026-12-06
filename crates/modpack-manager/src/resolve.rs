@@ -245,6 +245,7 @@ mod tests {
         ModpackFileRef {
             path: "mods/jei.jar".to_string(),
             sha1: Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string()),
+            md5: None,
             size: Some(10),
             url: Some("https://cdn.modrinth.com/data/jei.jar".to_string()),
             project_id: None,
@@ -258,6 +259,7 @@ mod tests {
         ModpackFileRef {
             path: "mods/curseforge-1-2.jar".to_string(),
             sha1: None,
+            md5: None,
             size: None,
             url: None,
             project_id: Some(1),

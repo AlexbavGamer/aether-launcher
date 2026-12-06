@@ -519,23 +519,18 @@ impl InstanceManager {
         })
     }
 
-    /// Resolve the Java executable for a launch: the instance's
-    /// configured one (probed and validated), or the best detected
+    /// Resolve the Java executable for a launch, in priority
+    /// order: the instance's configured one (probed and
+    /// validated), the default from Settings (live config — a
+    /// save applies it to the next launch), or the best detected
     /// installation for the required major version.
     fn resolve_java(&self, instance: &Instance, required_major: u32) -> Result<JavaInstallation> {
         let platform = Platform::current();
-        if let Some(configured) = instance.java_executable.as_deref() {
-            let probed = probe_java(Path::new(configured)).map_err(|e| {
-                LauncherError::validation(format!(
-                    "the Java configured for this instance is not usable: {e}"
-                ))
-            })?;
-            probed.validate(required_major, platform).map_err(|e| {
-                LauncherError::validation(format!(
-                    "the Java configured for this instance does not meet the requirement: {e}"
-                ))
-            })?;
-            return Ok(probed);
+        let default_java = self.live_config().minecraft.default_java_executable.clone();
+        if let Some((configured, what)) =
+            effective_java_executable(instance.java_executable.as_deref(), default_java.as_deref())
+        {
+            return probe_configured_java(&configured, required_major, platform, what);
         }
         let installations =
             detect_java_installations_including_managed(&self.config.effective_data_root());
@@ -550,5 +545,79 @@ impl InstanceManager {
                     platform.arch.mojang_name()
                 ))
             })
+    }
+}
+
+/// Which Java a launch uses, in priority order: the instance's
+/// own executable, then the default from Settings, then
+/// auto-detection (`None`). Returns the path and where it came
+/// from, so errors can name the source. Blank values count as
+/// unset.
+fn effective_java_executable(
+    instance_java: Option<&str>,
+    default_java: Option<&str>,
+) -> Option<(String, &'static str)> {
+    let pick = |value: &str| {
+        let value = value.trim();
+        (!value.is_empty()).then(|| value.to_string())
+    };
+    instance_java
+        .and_then(pick)
+        .map(|path| (path, "Java configured for this instance"))
+        .or_else(|| {
+            default_java
+                .and_then(pick)
+                .map(|path| (path, "default Java configured in settings"))
+        })
+}
+
+/// Probe a configured Java (instance or Settings default) and
+/// check it meets the required major version. `what` names the
+/// source in the error, e.g. "Java configured for this
+/// instance".
+fn probe_configured_java(
+    path: &str,
+    required_major: u32,
+    platform: Platform,
+    what: &str,
+) -> Result<JavaInstallation> {
+    let probed = probe_java(Path::new(path))
+        .map_err(|e| LauncherError::validation(format!("the {what} is not usable: {e}")))?;
+    probed.validate(required_major, platform).map_err(|e| {
+        LauncherError::validation(format!("the {what} does not meet the requirement: {e}"))
+    })?;
+    Ok(probed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn effective_java_priority_instance_then_default_then_none() {
+        // Instance wins over the default.
+        assert_eq!(
+            effective_java_executable(
+                Some("/usr/lib/jvm/java-21/bin/java"),
+                Some("/opt/java/bin/java")
+            ),
+            Some((
+                "/usr/lib/jvm/java-21/bin/java".to_string(),
+                "Java configured for this instance"
+            ))
+        );
+        // No instance Java: the Settings default is used.
+        assert_eq!(
+            effective_java_executable(None, Some("/opt/java/bin/java")),
+            Some((
+                "/opt/java/bin/java".to_string(),
+                "default Java configured in settings"
+            ))
+        );
+        // Blank values count as unset on both sides.
+        assert_eq!(effective_java_executable(Some("   "), Some("  ")), None);
+        assert_eq!(effective_java_executable(None, Some("  ")), None);
+        // Neither: auto-detection.
+        assert_eq!(effective_java_executable(None, None), None);
     }
 }

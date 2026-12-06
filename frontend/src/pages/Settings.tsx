@@ -111,8 +111,27 @@ export function Settings() {
         curseforge_api_key: curseforgeKey,
       });
       setConfig(updated);
+      // The theme applies immediately: App.tsx listens for this
+      // event and re-reads localStorage. "system" resolves to the
+      // OS preference here, because the app only stores
+      // light/dark. Everything else that takes effect on save
+      // (memory defaults, default Java, download limits) is
+      // applied by the backend's `update_config`; the Microsoft
+      // client ID and the CurseForge key still need a restart.
+      try {
+        const resolvedTheme =
+          theme === "system"
+            ? window.matchMedia("(prefers-color-scheme: light)").matches
+              ? "light"
+              : "dark"
+            : theme;
+        window.localStorage.setItem("aether-theme", resolvedTheme);
+        window.dispatchEvent(new Event("aether-theme-changed"));
+      } catch {
+        // Theme application is best-effort; the config is saved.
+      }
       setSaveMessage(
-        "Configurações salvas. O client ID da Microsoft e a chave da CurseForge só passam a valer depois de reiniciar o launcher.",
+        "Configurações salvas e aplicadas. O client ID da Microsoft e a chave da CurseForge só passam a valer depois de reiniciar o launcher.",
       );
     } catch (err) {
       setSaveError(invokeErrorMessage(err));
@@ -177,6 +196,10 @@ export function Settings() {
                   <option value="pt-BR">Português (Brasil)</option>
                   <option value="en-US">English (US)</option>
                 </select>
+                <p style={{ fontSize: 12 }}>
+                  A interface ainda está só em português — a escolha
+                  fica guardada para quando a tradução existir.
+                </p>
               </div>
               <div className="form-field">
                 <label htmlFor="cfg-theme">Tema</label>

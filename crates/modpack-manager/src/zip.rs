@@ -209,7 +209,8 @@ pub fn extract_overrides(
 ) -> Result<Vec<PathBuf>> {
     let archive = zip::ZipArchive::new(Cursor::new(bytes))
         .map_err(|e| ModpackError::InvalidZip(format!("could not open archive as ZIP: {e}")))?;
-    extract_overrides_inner(archive, overrides_dir, destination, &Limits::default())
+    let prefix = format!("{overrides_dir}/");
+    extract_overrides_inner(archive, &prefix, destination, &Limits::default())
 }
 
 /// Extract the overrides directory of an archive file on disk
@@ -227,7 +228,27 @@ pub fn extract_overrides_file(
         .map_err(|e| ModpackError::InvalidZip(format!("could not open archive file: {e}")))?;
     let archive = zip::ZipArchive::new(file)
         .map_err(|e| ModpackError::InvalidZip(format!("could not open archive as ZIP: {e}")))?;
-    extract_overrides_inner(archive, overrides_dir, destination, &Limits::default())
+    let prefix = format!("{overrides_dir}/");
+    extract_overrides_inner(archive, &prefix, destination, &Limits::default())
+}
+
+/// Extract *every* entry of an archive file on disk into
+/// `destination`, without loading the archive into memory.
+/// The same safety limits as the overrides extraction (entry
+/// count, per-entry and total uncompressed size, expansion
+/// ratio) are enforced here too, so extraction is safe even
+/// for an archive that was never inspected first. Symlink
+/// entries are skipped; nothing inside is executed.
+///
+/// Used where the archive *is* the game content, not a
+/// wrapper around it: ATLauncher's `Configs.zip`, a Technic
+/// single-zip pack, and each Technic per-mod ZIP.
+pub fn extract_archive_file(path: &Path, destination: &Path) -> Result<Vec<PathBuf>> {
+    let file = std::fs::File::open(path)
+        .map_err(|e| ModpackError::InvalidZip(format!("could not open archive file: {e}")))?;
+    let archive = zip::ZipArchive::new(file)
+        .map_err(|e| ModpackError::InvalidZip(format!("could not open archive as ZIP: {e}")))?;
+    extract_overrides_inner(archive, "", destination, &Limits::default())
 }
 
 /// Directory at the root of a CurseForge export ZIP that may
@@ -352,11 +373,10 @@ fn extract_profile_image_inner<R: Read + Seek>(
 
 fn extract_overrides_inner<R: Read + Seek>(
     mut archive: zip::ZipArchive<R>,
-    overrides_dir: &str,
+    prefix: &str,
     destination: &Path,
     limits: &Limits,
 ) -> Result<Vec<PathBuf>> {
-    let prefix = format!("{overrides_dir}/");
     let count = archive.len();
     if count > limits.max_entries {
         return Err(ModpackError::InvalidZip(format!(
@@ -372,7 +392,7 @@ fn extract_overrides_inner<R: Read + Seek>(
             ModpackError::InvalidZip(format!("could not read archive entry {i}: {e}"))
         })?;
         let name = entry.name().to_string();
-        let Some(relative) = name.strip_prefix(&prefix) else {
+        let Some(relative) = name.strip_prefix(prefix) else {
             continue;
         };
         if relative.is_empty() || entry.is_dir() {
@@ -684,6 +704,40 @@ mod tests {
         );
         assert!(!dir.join("evil.png").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extracts_every_entry_from_archive_file() {
+        // ATLauncher Configs.zip / Technic zips: the archive
+        // itself is the game content (config/, scripts/, mods/).
+        let bytes = build_zip(&[
+            ("config/test.cfg", b"cfg"),
+            ("scripts/startup.zs", b"zs"),
+            ("mods/mod.jar", b"jar"),
+        ]);
+        let path = std::env::temp_dir().join("aether-modpack-test-extract-all.zip");
+        std::fs::write(&path, &bytes).unwrap();
+        let dir = std::env::temp_dir().join("aether-modpack-test-extract-all");
+        let _ = std::fs::remove_dir_all(&dir);
+        let extracted = extract_archive_file(&path, &dir).unwrap();
+        assert_eq!(extracted.len(), 3);
+        assert!(dir.join("config/test.cfg").exists());
+        assert!(dir.join("mods/mod.jar").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn extract_all_rejects_traversal_entry() {
+        let bytes = build_zip(&[("../evil.txt", b"evil"), ("mods/mod.jar", b"jar")]);
+        let path = std::env::temp_dir().join("aether-modpack-test-extract-all-evil.zip");
+        std::fs::write(&path, &bytes).unwrap();
+        let dir = std::env::temp_dir().join("aether-modpack-test-extract-all-evil");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(extract_archive_file(&path, &dir).is_err());
+        assert!(!dir.join("evil.txt").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

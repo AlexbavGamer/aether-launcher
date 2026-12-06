@@ -35,10 +35,13 @@ use tracing::info;
 
 pub use error::{ModpackError, Result};
 pub use export::{ExportOutcome, build_curseforge_export, build_modrinth_export};
-pub use manifest::{ModpackFileRef, ModpackFormat, ParsedModpack, parse_manifest};
+pub use manifest::{
+    ATLAUNCHER_DOWNLOAD_BASE, ModpackFileRef, ModpackFormat, ParsedModpack,
+    parse_atlauncher_configs, parse_ftb_version, parse_manifest, parse_technic_build,
+};
 pub use model::{
-    ModpackFile, ModpackProvider, ModpackSummary, ModpackVersion, ProjectKind, ProviderKind,
-    ProviderStatus, SearchFilters,
+    InstallArchive, InstallPlan, ModpackFile, ModpackProvider, ModpackSummary, ModpackVersion,
+    ProjectKind, ProviderKind, ProviderStatus, SearchFilters,
 };
 pub use record::ImportedModpack;
 pub use resolve::{
@@ -52,8 +55,8 @@ pub use share::{
 };
 pub use zip::{
     InspectedArchive, MAX_PROFILE_IMAGE_BYTES, PROFILE_IMAGE_DIR, PROFILE_IMAGE_EXTENSIONS,
-    extract_overrides, extract_overrides_file, extract_profile_image_file, inspect_archive,
-    inspect_archive_file, is_profile_image_extension,
+    extract_archive_file, extract_overrides, extract_overrides_file, extract_profile_image_file,
+    inspect_archive, inspect_archive_file, is_profile_image_extension,
 };
 
 /// Registry of modpack providers. Holds one client per provider
@@ -85,34 +88,41 @@ impl ModpackManager {
         self.providers.iter().find(|p| p.kind() == kind).cloned()
     }
 
-    /// Status of every known provider: Modrinth is always
-    /// configured (no key); CurseForge is configured only when
-    /// its client carries a key.
+    /// Status of every known provider: Modrinth, ATLauncher,
+    /// FTB and Technic are always configured (public APIs, no
+    /// key); CurseForge is configured only when its client
+    /// carries a key.
     pub fn status(&self) -> Vec<ProviderStatus> {
-        [ProviderKind::Modrinth, ProviderKind::CurseForge]
-            .iter()
-            .map(|kind| match self.provider(*kind) {
-                Some(provider) if provider.is_configured() => ProviderStatus {
-                    provider: *kind,
-                    configured: true,
-                    reason: None,
-                },
-                Some(_) => ProviderStatus {
-                    provider: *kind,
-                    configured: false,
-                    reason: Some(
-                        "needs a CurseForge API key (CURSEFORGE_API_KEY or \
-                         providers.curseforge_api_key in config.json)"
-                            .to_string(),
-                    ),
-                },
-                None => ProviderStatus {
-                    provider: *kind,
-                    configured: false,
-                    reason: Some(format!("{} provider is not attached", kind.display_name())),
-                },
-            })
-            .collect()
+        [
+            ProviderKind::Modrinth,
+            ProviderKind::CurseForge,
+            ProviderKind::ATLauncher,
+            ProviderKind::FTB,
+            ProviderKind::Technic,
+        ]
+        .iter()
+        .map(|kind| match self.provider(*kind) {
+            Some(provider) if provider.is_configured() => ProviderStatus {
+                provider: *kind,
+                configured: true,
+                reason: None,
+            },
+            Some(_) => ProviderStatus {
+                provider: *kind,
+                configured: false,
+                reason: Some(
+                    "needs a CurseForge API key (CURSEFORGE_API_KEY or \
+                     providers.curseforge_api_key in config.json)"
+                        .to_string(),
+                ),
+            },
+            None => ProviderStatus {
+                provider: *kind,
+                configured: false,
+                reason: Some(format!("{} provider is not attached", kind.display_name())),
+            },
+        })
+        .collect()
     }
 
     /// Search modpacks on one provider.
@@ -167,6 +177,19 @@ impl ModpackManager {
         provider.versions_by_hash(sha1s).await
     }
 
+    /// Install plan for one version on one provider (see
+    /// `ModpackProvider::install_manifest`). Only providers
+    /// whose versions have no single archive implement it.
+    pub async fn install_manifest(
+        &self,
+        kind: ProviderKind,
+        project_id: &str,
+        version_id: &str,
+    ) -> Result<InstallPlan> {
+        let provider = self.require_provider(kind)?;
+        provider.install_manifest(project_id, version_id).await
+    }
+
     fn require_provider(&self, kind: ProviderKind) -> Result<Arc<dyn ModpackProvider>> {
         match self.provider(kind) {
             Some(provider) => {
@@ -180,6 +203,9 @@ impl ModpackManager {
                              providers.curseforge_api_key in config.json"
                                 .to_string()
                         }
+                        ProviderKind::ATLauncher => "ATLauncher is not configured".to_string(),
+                        ProviderKind::FTB => "FTB is not configured".to_string(),
+                        ProviderKind::Technic => "Technic is not configured".to_string(),
                     }))
                 }
             }

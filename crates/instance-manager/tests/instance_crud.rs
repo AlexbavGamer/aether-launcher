@@ -143,3 +143,88 @@ async fn validation_rejects_bad_input() {
     assert!(manager.delete_instance(Uuid::new_v4()).await.is_err());
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Memory defaults come from the live config (Settings): a
+/// create without memory values uses the config's min/max, and
+/// a `refresh_config` (what `update_config` calls on save)
+/// changes the defaults for the next create. Instances already
+/// created keep their own values.
+#[tokio::test]
+async fn create_instance_uses_live_config_memory_defaults() {
+    // Custom setup: the config carries 1024/2048 instead of the
+    // 512/4096 defaults.
+    let root = std::env::temp_dir().join("aether-it-memory-defaults");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let mut config = AppConfig {
+        data_root: Some(root.clone()),
+        ..AppConfig::default()
+    };
+    config.minecraft.memory_min_mb = 1024;
+    config.minecraft.memory_max_mb = 2048;
+    let jobs = instance_manager::JobManager::with_noop_sink(config.database_path()).unwrap();
+    let manager = InstanceManager::new(config, jobs, Arc::new(NoopSink));
+
+    // A create without memory values uses the config's min/max.
+    let created = manager
+        .create_instance(CreateInstanceInput {
+            name: "Defaults Test".to_string(),
+            game_version: "1.21.1".to_string(),
+            loader: None,
+            memory_min_mb: None,
+            memory_max_mb: None,
+            resolution: None,
+            java_executable: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(created.memory_min_mb, 1024);
+    assert_eq!(created.memory_max_mb, 2048);
+
+    // An explicit value still wins over the config.
+    let explicit = manager
+        .create_instance(CreateInstanceInput {
+            name: "Explicit Test".to_string(),
+            game_version: "1.21.1".to_string(),
+            loader: None,
+            memory_min_mb: Some(256),
+            memory_max_mb: Some(512),
+            resolution: None,
+            java_executable: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(explicit.memory_min_mb, 256);
+    assert_eq!(explicit.memory_max_mb, 512);
+
+    // Saving new settings changes the defaults for the next
+    // create — without a restart.
+    let mut refreshed = AppConfig {
+        data_root: Some(root.clone()),
+        ..AppConfig::default()
+    };
+    refreshed.minecraft.memory_min_mb = 768;
+    refreshed.minecraft.memory_max_mb = 1536;
+    manager.refresh_config(refreshed);
+    let after_refresh = manager
+        .create_instance(CreateInstanceInput {
+            name: "Refreshed Test".to_string(),
+            game_version: "1.21.1".to_string(),
+            loader: None,
+            memory_min_mb: None,
+            memory_max_mb: None,
+            resolution: None,
+            java_executable: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(after_refresh.memory_min_mb, 768);
+    assert_eq!(after_refresh.memory_max_mb, 1536);
+
+    // The first instance kept its own values.
+    assert_eq!(
+        manager.get_instance(created.id).unwrap().memory_min_mb,
+        1024
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}

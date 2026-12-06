@@ -8,6 +8,7 @@ description = "Resumable, hash-verified downloads with retry and progress"
 
 [dependencies]
 futures-util = { workspace = true }
+md5 = { workspace = true }
 reqwest = { workspace = true }
 serde = { workspace = true }
 sha1 = { workspace = true }

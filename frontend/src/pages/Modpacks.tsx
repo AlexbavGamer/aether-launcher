@@ -23,8 +23,28 @@ import { Modal } from "../components/common/Modal";
 import { ModpackResultCard } from "../components/common/ModpackResultCard";
 import { PackIcon } from "../components/common/PackIcon";
 
-type Provider = "modrinth" | "curseforge";
+type Provider = "modrinth" | "curseforge" | "atlauncher" | "ftb" | "technic";
+/// Export is only supported in the Modrinth (.mrpack) and
+/// CurseForge formats — ATLauncher, FTB and Technic publish
+/// no export format Aether can write.
+type ExportProvider = "modrinth" | "curseforge";
 type ListStatus = "loading" | "ready" | "error" | "empty";
+
+const PROVIDER_LABELS: Record<Provider, string> = {
+  modrinth: "Modrinth",
+  curseforge: "CurseForge",
+  atlauncher: "ATLauncher",
+  ftb: "FTB",
+  technic: "Technic",
+};
+
+const PROVIDER_ORDER: Provider[] = [
+  "modrinth",
+  "curseforge",
+  "atlauncher",
+  "ftb",
+  "technic",
+];
 
 const LOADER_LABELS: Record<string, string> = {
   fabric: "Fabric",
@@ -112,7 +132,7 @@ export function Modpacks() {
   const [copied, setCopied] = useState<"code" | "link" | null>(null);
 
   // T-1: exportar uma instância importada de modpack.
-  const [exportProvider, setExportProvider] = useState<Provider>("modrinth");
+  const [exportProvider, setExportProvider] = useState<ExportProvider>("modrinth");
   const [exportBusy, setExportBusy] = useState(false);
   const [exportMessage, setExportMessage] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
@@ -403,25 +423,28 @@ export function Modpacks() {
 
   return (
     <div>
-      <p>Descoberta e importação de modpacks — dados reais de Modrinth e CurseForge.</p>
+      <p>
+        Descoberta e importação de modpacks — dados reais de Modrinth, CurseForge, ATLauncher,
+        FTB e Technic.
+      </p>
 
       <div className="toolbar" role="tablist" aria-label="Provedor">
-        {(["modrinth", "curseforge"] as Provider[]).map((kind) => (
+        {PROVIDER_ORDER.map((kind) => (
           <Button
             key={kind}
             variant={provider === kind ? "primary" : "default"}
             onClick={() => setProvider(kind)}
             aria-selected={provider === kind}
           >
-            {kind === "modrinth" ? "Modrinth" : "CurseForge"}
+            {PROVIDER_LABELS[kind]}
           </Button>
         ))}
         <span className="badge">
-          {provider === "modrinth"
-            ? "Sem chave — API pública"
-            : configured("curseforge")
+          {provider === "curseforge"
+            ? configured("curseforge")
               ? "API key configurada"
-              : "API key não configurada"}
+              : "API key não configurada"
+            : "Sem chave — API pública"}
         </span>
       </div>
 
@@ -518,7 +541,7 @@ export function Modpacks() {
         <Modal title={selected.name} onClose={handleCloseDetail} wide>
           <p>
             <PackIcon iconUrl={selected.icon_url} name={selected.name} size={24} />{" "}
-            {selected.provider === "modrinth" ? "Modrinth" : "CurseForge"}
+            {PROVIDER_LABELS[selected.provider as Provider] ?? selected.provider}
             {selected.downloads != null && <> · {formatDownloads(selected.downloads)}</>}
           </p>
           <p>{selected.summary ?? "Sem descrição."}</p>
@@ -656,7 +679,7 @@ export function Modpacks() {
               <select
                 id="export-provider"
                 value={exportProvider}
-                onChange={(e) => setExportProvider(e.target.value as Provider)}
+                onChange={(e) => setExportProvider(e.target.value as ExportProvider)}
               >
                 <option value="modrinth">Modrinth (.mrpack)</option>
                 <option value="curseforge">CurseForge (.zip)</option>

@@ -76,6 +76,12 @@ pub fn run() {
                 }
             };
             let instances = InstanceManager::new(config.clone(), jobs.clone(), sink);
+            // Apply the saved settings that take effect without
+            // a restart (download limits go to the process-wide
+            // limiter; memory defaults and the default Java go to
+            // the manager's live config). `update_config` calls
+            // the same refresh after a save.
+            instances.refresh_config(config.clone());
             // P-1/P-5: reconcile `instance.json` on disk with the
             // SQLite index (re-index what the index lost, report
             // orphans) and reset installs interrupted by a crash
@@ -146,7 +152,10 @@ pub fn run() {
                             .with_provider(Arc::new(provider_modrinth::ModrinthClient::new()))
                             .with_provider(Arc::new(provider_curseforge::CurseForgeClient::new(
                                 Some(key.clone()),
-                            )));
+                            )))
+                            .with_provider(Arc::new(provider_atlauncher::ATLauncherClient::new()))
+                            .with_provider(Arc::new(provider_ftb::FTBClient::new()))
+                            .with_provider(Arc::new(provider_technic::TechnicClient::new()));
                         instances.with_modpack_manager(Arc::new(registry))
                     }
                     _ => instances,

@@ -70,6 +70,16 @@ export default function App() {
     }
   }, [theme]);
 
+  // Settings applies the theme immediately on save (it writes
+  // localStorage and fires this event); the sidebar toggle flips
+  // the state above, which this effect persists.
+  useEffect(() => {
+    const onThemeChanged = () => setTheme(initialTheme());
+    window.addEventListener("aether-theme-changed", onThemeChanged);
+    return () =>
+      window.removeEventListener("aether-theme-changed", onThemeChanged);
+  }, []);
+
   // Keep the selected instance in sync when the list reloads.
   useEffect(() => {
     if (!selected) return;
