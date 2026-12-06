@@ -56,6 +56,12 @@ cd ..\apps\desktop || (
     pause
     exit /b 1
 )
+:: Usa todos os nucleos desta maquina: .cargo/config.toml fixa jobs = 2
+:: para a VM Linux (memoria apertada); a variavel de ambiente tem
+:: precedencia sobre o arquivo, entao o build no Windows usa todos
+:: os nucleos. Se o build estourar a memoria, use metade dos nucleos:
+:: set /a CARGO_BUILD_JOBS=%NUMBER_OF_PROCESSORS%/2
+set CARGO_BUILD_JOBS=%NUMBER_OF_PROCESSORS%
 call cargo tauri build
 if errorlevel 1 (
     echo ERRO no build do Tauri.
