@@ -20,10 +20,12 @@ use crate::instance_manager::slugify;
 use crate::validate_instance_name;
 
 impl super::InstanceManager {
-    /// The instance's game directory (`.minecraft/`).
+    /// The instance's game directory (`minecraft/` — mods,
+    /// saves, config…; the shared game files live under the
+    /// data root, see `layout::SharedLayout`).
     pub(crate) fn minecraft_dir(&self, id: Uuid) -> Result<PathBuf> {
         let instance = self.get_instance(id)?;
-        Ok(PathBuf::from(&instance.game_directory).join(".minecraft"))
+        Ok(PathBuf::from(&instance.game_directory).join("minecraft"))
     }
 
     /// Refuse content mutations while the game is running for
@@ -460,7 +462,7 @@ impl super::InstanceManager {
                 );
             }
         }
-        std::fs::create_dir_all(dir.join(".minecraft"))?;
+        std::fs::create_dir_all(dir.join("minecraft"))?;
         let extracted = mod_manager::extract_backup(&bytes, &dir).map_err(LauncherError::from)?;
         let config_path = dir.join("instance.json");
         let text = serde_json::to_string_pretty(&instance)

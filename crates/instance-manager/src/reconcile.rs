@@ -12,6 +12,14 @@
 //!   `instance.json` is read; rows missing from the index are
 //!   re-created from the JSON, and rows that disagree with the
 //!   JSON are repaired from it;
+//! - instances still on the old per-instance layout
+//!   (`<instance>/.minecraft/` holding `versions/` +
+//!   `libraries/` + `assets/`) are migrated to the shared
+//!   layout (`libraries/`, `meta/`, `assets/` under the data
+//!   root; the instance keeps only its `minecraft/` game
+//!   directory) — see `layout::migrate_instance_files`. Worlds,
+//!   mods and config are moved, never deleted; a conflict is
+//!   reported, never silently resolved by deleting data;
 //! - rows whose directory no longer exists are reported as
 //!   orphans (logged as errors, never deleted silently — the
 //!   row is the only trace left of that instance);
@@ -26,10 +34,12 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use launcher_core::{InstallStatus, Instance, JobType, Result};
+use launcher_storage::installed_files;
 use launcher_storage::{instances as instance_store, jobs as job_store};
 use uuid::Uuid;
 
 use crate::instance_manager::InstanceManager;
+use crate::layout::{LayoutMigration, SharedLayout, migrate_instance_files};
 use crate::persist::{persist_instance, read_instance_json};
 
 /// Outcome of a startup reconciliation, for logging in the
@@ -51,6 +61,16 @@ pub struct StartupReconciliation {
     /// Instances whose loader install was reset from
     /// `Installing` to `Failed`.
     pub reset_loader_installing: Vec<Uuid>,
+    /// Instances migrated from the old per-instance layout to
+    /// the shared layout (`libraries/`/`meta/`/`assets/` under
+    /// the data root).
+    pub migrated_layouts: Vec<Uuid>,
+    /// Instances whose layout migration was only partial
+    /// (id + short summary — see the log for the parked files).
+    pub layout_partials: Vec<(Uuid, String)>,
+    /// Instances whose layout migration was skipped entirely
+    /// (id + reason).
+    pub layout_skipped: Vec<(Uuid, String)>,
 }
 
 impl StartupReconciliation {
@@ -61,6 +81,9 @@ impl StartupReconciliation {
             && self.orphan_dirs.is_empty()
             && self.reset_installing.is_empty()
             && self.reset_loader_installing.is_empty()
+            && self.migrated_layouts.is_empty()
+            && self.layout_partials.is_empty()
+            && self.layout_skipped.is_empty()
     }
 }
 
@@ -156,6 +179,43 @@ impl InstanceManager {
                     disk.game_directory = dir.to_string_lossy().to_string();
                     disk.touch();
                 }
+                // Layout migration: an instance still on the old
+                // per-instance layout (`.minecraft/` with
+                // `versions/` + `libraries/` + `assets/`) moves
+                // its shared files to the shared roots and its
+                // game content to `minecraft/`. Runs before the
+                // index logic below, so the record it reconciles
+                // is already the migrated one.
+                let layout = self.layout();
+                match migrate_instance_files(&layout, &dir, &disk.id.to_string()) {
+                    LayoutMigration::NotLegacy => {}
+                    LayoutMigration::Migrated(migration) => {
+                        self.after_layout_migration(&conn, &layout, &mut disk, &migration)?;
+                        report.migrated_layouts.push(disk.id);
+                    }
+                    LayoutMigration::Partial(migration) => {
+                        let summary = format!(
+                            "{} file(s) moved, {} deduped, {} conflict(s): {}",
+                            migration.moved_files,
+                            migration.deduped_files,
+                            migration.conflicts.len(),
+                            migration.conflicts.join("; ")
+                        );
+                        tracing::warn!(
+                            instance_id = %disk.id,
+                            "{summary}; the game directory is in place, but the instance may need a reinstall — see migration-conflicts/ for parked files"
+                        );
+                        self.after_layout_migration(&conn, &layout, &mut disk, &migration)?;
+                        report.layout_partials.push((disk.id, summary));
+                    }
+                    LayoutMigration::Skipped(reason) => {
+                        tracing::warn!(
+                            instance_id = %disk.id,
+                            "layout migration skipped: {reason}; the instance keeps its old directory until it is fixed by hand"
+                        );
+                        report.layout_skipped.push((disk.id, reason));
+                    }
+                }
                 match by_id.get(&disk.id) {
                     None => {
                         instance_store::insert(&conn, &disk)?;
@@ -224,5 +284,65 @@ impl InstanceManager {
             }
         }
         Ok(report)
+    }
+
+    /// Bookkeeping after a layout migration moved an instance's
+    /// files: rewrite its version-file rows to the shared paths,
+    /// and fail the install status honestly when a file the
+    /// instance claims to have is not at its shared location
+    /// after the move (the user reinstalls the game/loader
+    /// instead of hitting a cryptic launch error). The row
+    /// rewrite is best effort: the launch never reads these
+    /// rows, so a failure only leaves stale bookkeeping behind.
+    fn after_layout_migration(
+        &self,
+        conn: &rusqlite::Connection,
+        layout: &SharedLayout,
+        disk: &mut Instance,
+        migration: &crate::layout::MigrationReport,
+    ) -> Result<()> {
+        if let Err(err) = installed_files::rewrite_shared_version_paths(conn, &disk.id) {
+            tracing::warn!(
+                instance_id = %disk.id,
+                "could not rewrite installed-file rows for the shared layout: {err}"
+            );
+        }
+        let mut changed = false;
+        if disk.install_status == InstallStatus::Installed
+            && !layout.version_json(&disk.game_version).exists()
+        {
+            disk.install_status = InstallStatus::Failed;
+            disk.install_error = Some(
+                "the game files are missing from the shared storage after the layout migration — install the game again"
+                    .to_string(),
+            );
+            disk.touch();
+            changed = true;
+        }
+        if disk.loader_install_status == InstallStatus::Installed {
+            if let Some(loader) = &disk.loader {
+                let pid =
+                    loader_manager::profile_id(loader.kind, &disk.game_version, &loader.version);
+                if !layout.version_json(&pid).exists() {
+                    disk.loader_install_status = InstallStatus::Failed;
+                    disk.loader_install_error = Some(
+                        "the loader profile is missing from the shared storage after the layout migration — install the loader again"
+                            .to_string(),
+                    );
+                    disk.touch();
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            persist_instance(&self.db_path, disk)?;
+        }
+        tracing::info!(
+            instance_id = %disk.id,
+            moved = migration.moved_files,
+            deduped = migration.deduped_files,
+            "instance migrated to the shared layout"
+        );
+        Ok(())
     }
 }

@@ -81,21 +81,31 @@ async fn create_vanilla(manager: &InstanceManager) -> Instance {
 
 /// Write the installed tree for an instance (version JSON +
 /// client JAR) and mark it `Installed`, the way the installer
-/// would after a successful promotion. `mutate` can tweak the
-/// instance record (e.g. extra game arguments) before persisting.
+/// would after a successful promotion: version JSON + client JAR
+/// under the shared `meta/` root, empty shared `libraries/` and
+/// `assets/` roots, and the instance's `minecraft/` game
+/// directory. `mutate` can tweak the instance record (e.g. extra
+/// game arguments) before persisting.
 fn mark_installed(instance: &mut Instance, mutate: impl FnOnce(&mut Instance)) {
     mutate(instance);
     instance.install_status = InstallStatus::Installed;
     instance.installed_at = Some(chrono::Utc::now());
     instance.touch();
-    let mc = Path::new(&instance.game_directory).join(".minecraft");
-    let version_dir = mc.join("versions").join("1.21.1");
+    // game_directory is `<data-root>/instances/<slug>`.
+    let instance_dir = Path::new(&instance.game_directory);
+    let data_root = instance_dir
+        .parent()
+        .and_then(|p| p.parent())
+        .unwrap()
+        .to_path_buf();
+    let version_dir = data_root.join("meta").join("versions").join("1.21.1");
     std::fs::create_dir_all(&version_dir).unwrap();
     let fixture = include_str!("../../../tests/fixtures/version-1.21.1.json");
     std::fs::write(version_dir.join("1.21.1.json"), fixture).unwrap();
     std::fs::write(version_dir.join("1.21.1.jar"), b"fake-client-jar").unwrap();
-    std::fs::create_dir_all(mc.join("libraries")).unwrap();
-    std::fs::create_dir_all(mc.join("assets")).unwrap();
+    std::fs::create_dir_all(data_root.join("libraries")).unwrap();
+    std::fs::create_dir_all(data_root.join("assets")).unwrap();
+    std::fs::create_dir_all(instance_dir.join("minecraft")).unwrap();
     // Persist both records, mirroring what the installer does.
     let config_path = Path::new(&instance.game_directory).join("instance.json");
     std::fs::write(

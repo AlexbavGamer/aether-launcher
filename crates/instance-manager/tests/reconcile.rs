@@ -52,7 +52,7 @@ async fn make_instance(manager: &InstanceManager, name: &str) -> Instance {
 /// previous run had left it there), bypassing the manager.
 fn write_record(root: &std::path::Path, instance: &Instance) {
     let dir = std::path::Path::new(&instance.game_directory);
-    std::fs::create_dir_all(dir.join(".minecraft")).unwrap();
+    std::fs::create_dir_all(dir.join("minecraft")).unwrap();
     std::fs::write(
         dir.join("instance.json"),
         serde_json::to_string_pretty(instance).unwrap(),
@@ -175,5 +175,123 @@ async fn reconcile_leaves_corrupt_instance_json_alone() {
         std::fs::read_to_string(dir.join("instance.json")).unwrap(),
         "{not json"
     );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Build a legacy-layout instance on disk (as a pre-refactor
+/// run would have left it): `.minecraft/` with a version JSON,
+/// a library and game content — and mark it installed in the
+/// record. The record is written straight to disk + index, and
+/// NO `minecraft/` directory is created, so the migration takes
+/// the rename fast path.
+fn write_legacy_instance(root: &std::path::Path, instance: &Instance, with_version_json: bool) {
+    let dir = std::path::Path::new(&instance.game_directory);
+    let legacy = dir.join(".minecraft");
+    if with_version_json {
+        std::fs::create_dir_all(legacy.join("versions/1.21.1")).unwrap();
+        let version = serde_json::json!({
+            "id": "1.21.1", "type": "release",
+            "mainClass": "net.minecraft.client.main.Main",
+            "downloads": {"client": {
+                "sha1": "0000000000000000000000000000000000000000",
+                "size": 1,
+                "url": "https://example.invalid/client.jar",
+            }},
+            "javaVersion": {"component": "java-runtime-alpha", "majorVersion": 21},
+            "libraries": [],
+        });
+        std::fs::write(
+            legacy.join("versions/1.21.1/1.21.1.json"),
+            serde_json::to_string(&version).unwrap(),
+        )
+        .unwrap();
+    }
+    let lib = legacy.join("libraries/com/example/lib/1.0/lib-1.0.jar");
+    std::fs::create_dir_all(lib.parent().unwrap()).unwrap();
+    std::fs::write(&lib, b"fake-lib-bytes").unwrap();
+    // Game content that must survive the move untouched.
+    std::fs::create_dir_all(legacy.join("mods")).unwrap();
+    std::fs::write(legacy.join("mods/fake-mod.jar"), b"fake-mod").unwrap();
+    std::fs::create_dir_all(legacy.join("saves/world1")).unwrap();
+    std::fs::write(legacy.join("saves/world1/level.dat"), b"fake-level").unwrap();
+    std::fs::create_dir_all(legacy.join("config")).unwrap();
+    std::fs::write(legacy.join("config/options.txt"), b"opt").unwrap();
+    let mut instance = instance.clone();
+    instance.install_status = InstallStatus::Installed;
+    std::fs::write(
+        dir.join("instance.json"),
+        serde_json::to_string_pretty(&instance).unwrap(),
+    )
+    .unwrap();
+    let config = AppConfig {
+        data_root: Some(root.to_path_buf()),
+        ..AppConfig::default()
+    };
+    let conn = launcher_storage::open(&config.database_path()).unwrap();
+    match instance_store::update(&conn, &instance) {
+        Ok(()) => {}
+        Err(_) => instance_store::insert(&conn, &instance).unwrap(),
+    }
+}
+
+#[tokio::test]
+async fn reconcile_migrates_legacy_instance_layout() {
+    let (root, manager) = test_setup("migrate-legacy");
+    let created = make_instance(&manager, "Legacy Instance").await;
+    write_legacy_instance(&root, &created, true);
+
+    let fresh = fresh_manager(&root);
+    let report = fresh.reconcile_on_startup().unwrap();
+    assert_eq!(report.migrated_layouts, vec![created.id]);
+    assert!(report.layout_partials.is_empty());
+    assert!(report.layout_skipped.is_empty());
+
+    // Shared files moved to the data root.
+    assert!(root.join("meta/versions/1.21.1/1.21.1.json").exists());
+    assert!(
+        root.join("libraries/com/example/lib/1.0/lib-1.0.jar")
+            .exists()
+    );
+    // The legacy directory is gone; the game content moved
+    // to `minecraft/` byte for byte.
+    let dir = std::path::Path::new(&created.game_directory);
+    assert!(!dir.join(".minecraft").exists());
+    assert_eq!(
+        std::fs::read(dir.join("minecraft/mods/fake-mod.jar")).unwrap(),
+        b"fake-mod"
+    );
+    assert_eq!(
+        std::fs::read(dir.join("minecraft/saves/world1/level.dat")).unwrap(),
+        b"fake-level"
+    );
+    assert_eq!(
+        std::fs::read(dir.join("minecraft/config/options.txt")).unwrap(),
+        b"opt"
+    );
+    // The instance stays installed: its version JSON is in
+    // the shared location now.
+    let after = fresh.get_instance(created.id).unwrap();
+    assert_eq!(after.install_status, InstallStatus::Installed);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn reconcile_marks_instance_failed_when_version_json_missing_after_migration() {
+    let (root, manager) = test_setup("migrate-no-version");
+    let created = make_instance(&manager, "No Version JSON").await;
+    // No version JSON at all: the game content still migrates,
+    // but the install cannot be trusted without it.
+    write_legacy_instance(&root, &created, false);
+
+    let fresh = fresh_manager(&root);
+    let report = fresh.reconcile_on_startup().unwrap();
+    assert_eq!(report.migrated_layouts, vec![created.id]);
+    let dir = std::path::Path::new(&created.game_directory);
+    assert!(!dir.join(".minecraft").exists());
+    assert!(dir.join("minecraft/mods/fake-mod.jar").exists());
+    let after = fresh.get_instance(created.id).unwrap();
+    assert_eq!(after.install_status, InstallStatus::Failed);
+    let error = after.install_error.expect("a reinstall hint is recorded");
+    assert!(error.contains("install the game again"), "error: {error}");
     let _ = std::fs::remove_dir_all(&root);
 }

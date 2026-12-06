@@ -129,6 +129,15 @@ fn fake_java(dir: &Path, major: u32) -> PathBuf {
     exe
 }
 
+/// The data root for an instance (`<data-root>/instances/<slug>`).
+fn data_root_of(instance: &launcher_core::Instance) -> PathBuf {
+    Path::new(&instance.game_directory)
+        .parent()
+        .and_then(|p| p.parent())
+        .unwrap()
+        .to_path_buf()
+}
+
 /// Mark an instance's game as installed by hand (same shape as
 /// the `verify_forge_install_after_manual_install` test): the
 /// Vanilla version JSON for `mc_version` with the given Java
@@ -144,8 +153,12 @@ async fn mark_vanilla_installed(
     installed.install_status = InstallStatus::Installed;
     installed.touch();
     let mc_version = installed.game_version.clone();
-    let mc = Path::new(&installed.game_directory).join(".minecraft");
-    let version_dir = mc.join("versions").join(&mc_version);
+    let version_dir = manager
+        .config()
+        .effective_data_root()
+        .join("meta")
+        .join("versions")
+        .join(&mc_version);
     std::fs::create_dir_all(&version_dir).unwrap();
     let vanilla: Value = json!({
         "id": mc_version, "type": "release",
@@ -643,12 +656,9 @@ async fn fabric_install_happy_path_and_launch() {
     let installed = manager.get_instance(instance.id).unwrap();
     assert_eq!(installed.loader_install_status, InstallStatus::Installed);
     assert!(installed.loader_install_error.is_none());
-    let mc = root
-        .join("instances")
-        .join("fabric-test")
-        .join(".minecraft");
-    let profile_path = mc
-        .join("versions")
+    let meta = root.join("meta").join("versions");
+    let libs = root.join("libraries");
+    let profile_path = meta
         .join("fabric-loader-0.16.9-1.21.1")
         .join("fabric-loader-0.16.9-1.21.1.json");
     assert!(profile_path.exists(), "loader profile was not promoted");
@@ -659,10 +669,7 @@ async fn fabric_install_happy_path_and_launch() {
         "net.fabricmc.loader.impl.launch.knot.KnotClient"
     );
     assert_eq!(profile["inheritsFrom"], "1.21.1");
-    assert!(
-        mc.join("libraries/org/ow2/asm/asm/9.7.1/asm-9.7.1.jar")
-            .exists()
-    );
+    assert!(libs.join("org/ow2/asm/asm/9.7.1/asm-9.7.1.jar").exists());
     // Loader files recorded alongside the Vanilla ones.
     let conn = launcher_storage::open(&manager.config().database_path()).unwrap();
     let files = launcher_storage::installed_files::list_for_instance(&conn, &instance.id).unwrap();
@@ -732,10 +739,8 @@ async fn quilt_install_uses_sidecar_hashes() {
     // The persisted profile now carries real hashes, including
     // for the library that had no sidecar (hash computed from
     // the downloaded file).
-    let profile_path = root
-        .join("instances")
-        .join("quilt-test")
-        .join(".minecraft/versions/quilt-loader-0.27.1-1.21.1/quilt-loader-0.27.1-1.21.1.json");
+    let profile_path =
+        root.join("meta/versions/quilt-loader-0.27.1-1.21.1/quilt-loader-0.27.1-1.21.1.json");
     let profile: Value =
         serde_json::from_str(&std::fs::read_to_string(&profile_path).unwrap()).unwrap();
     for library in profile["libraries"].as_array().unwrap() {
@@ -846,9 +851,9 @@ async fn forge_install_via_prism_meta() {
     let installed = manager.get_instance(instance.id).unwrap();
     assert_eq!(installed.loader_install_status, InstallStatus::Installed);
     assert!(installed.loader_install_error.is_none());
-    let mc = root.join("instances").join("forge-test").join(".minecraft");
-    let profile_path = mc
-        .join("versions")
+    let meta = root.join("meta").join("versions");
+    let libs = root.join("libraries");
+    let profile_path = meta
         .join("1.20.1-forge-47.2.0")
         .join("1.20.1-forge-47.2.0.json");
     assert!(profile_path.exists(), "loader profile was not promoted");
@@ -873,7 +878,7 @@ async fn forge_install_via_prism_meta() {
     assert!(game_args.contains(&"forgeclient"));
     assert!(!game_args.contains(&"--username"));
     assert!(
-        mc.join("libraries/cpw/mods/securejarhandler/2.1.10/securejarhandler-2.1.10.jar")
+        libs.join("cpw/mods/securejarhandler/2.1.10/securejarhandler-2.1.10.jar")
             .exists(),
         "meta library was not promoted"
     );
@@ -882,14 +887,12 @@ async fn forge_install_via_prism_meta() {
     // ForgeWrapper cannot launch ("Unable to detect the forge
     // installer!").
     assert!(
-        mc.join(
-            "libraries/net/minecraftforge/forge/1.20.1-47.2.0/forge-1.20.1-47.2.0-installer.jar"
-        )
-        .exists(),
+        libs.join("net/minecraftforge/forge/1.20.1-47.2.0/forge-1.20.1-47.2.0-installer.jar")
+            .exists(),
         "installer jar was not promoted"
     );
     assert!(
-        mc.join("libraries/net/minecraftforge/installertools/1.3.0/installertools-1.3.0.jar")
+        libs.join("net/minecraftforge/installertools/1.3.0/installertools-1.3.0.jar")
             .exists(),
         "installertools were not promoted"
     );
@@ -899,12 +902,12 @@ async fn forge_install_via_prism_meta() {
     // profile records it in `mavenFiles`, so a later verify can
     // check it from disk instead of crashing at launch.
     assert!(
-        mc.join("libraries/de/oceanlabs/mcp/mcp_config/1.20.1-20230612.114412/mcp_config-1.20.1-20230612.114412.zip")
+        libs.join("de/oceanlabs/mcp/mcp_config/1.20.1-20230612.114412/mcp_config-1.20.1-20230612.114412.zip")
             .exists(),
         "mcp_config zip was not promoted"
     );
     assert!(
-        !mc.join("libraries/de/oceanlabs/mcp/mcp_config/1.20.1-20230612.114412@zip/mcp_config-1.20.1-20230612.114412@zip.jar")
+        !libs.join("de/oceanlabs/mcp/mcp_config/1.20.1-20230612.114412@zip/mcp_config-1.20.1-20230612.114412@zip.jar")
             .exists(),
         "mcp_config zip was downloaded to the wrong (derived) path"
     );
@@ -919,7 +922,7 @@ async fn forge_install_via_prism_meta() {
     // The Vanilla client jar is copied to the Maven path the
     // ForgeWrapper detector expects (not `versions/<mc>/<mc>.jar`).
     assert!(
-        mc.join("libraries/com/mojang/minecraft/1.20.1/minecraft-1.20.1-client.jar")
+        libs.join("com/mojang/minecraft/1.20.1/minecraft-1.20.1-client.jar")
             .exists(),
         "client jar copy was not promoted"
     );
@@ -1025,7 +1028,7 @@ async fn forge_install_before_1_13_is_unsupported() {
     // Nothing was promoted for the loader.
     assert!(
         !root
-            .join("instances/forge-test/.minecraft/versions/1.12.2-forge-14.23.5.2860")
+            .join("meta/versions/1.12.2-forge-14.23.5.2860")
             .exists()
     );
 }
@@ -1070,11 +1073,7 @@ async fn forge_install_meta_version_missing_fails_honestly() {
     );
     let failed = manager.get_instance(instance.id).unwrap();
     assert_eq!(failed.loader_install_status, InstallStatus::Failed);
-    assert!(
-        !root
-            .join("instances/forge-test/.minecraft/versions/1.20.1-forge-47.2.0")
-            .exists()
-    );
+    assert!(!root.join("meta/versions/1.20.1-forge-47.2.0").exists());
 }
 
 #[tokio::test]
@@ -1124,11 +1123,7 @@ async fn forge_install_library_hash_mismatch_is_not_promoted() {
     assert!(message.contains("hash mismatch"), "message: {message}");
     let failed = manager.get_instance(instance.id).unwrap();
     assert_eq!(failed.loader_install_status, InstallStatus::Failed);
-    assert!(
-        !root
-            .join("instances/forge-test/.minecraft/versions/1.20.1-forge-47.2.0")
-            .exists()
-    );
+    assert!(!root.join("meta/versions/1.20.1-forge-47.2.0").exists());
 }
 
 #[tokio::test]
@@ -1180,11 +1175,7 @@ async fn forge_install_bad_meta_profile_is_not_promoted() {
     );
     let failed = manager.get_instance(instance.id).unwrap();
     assert_eq!(failed.loader_install_status, InstallStatus::Failed);
-    assert!(
-        !root
-            .join("instances/forge-test/.minecraft/versions/1.20.1-forge-47.2.0")
-            .exists()
-    );
+    assert!(!root.join("meta/versions/1.20.1-forge-47.2.0").exists());
 }
 
 #[tokio::test]
@@ -1234,11 +1225,7 @@ async fn forge_install_meta_without_maven_files_fails_honestly() {
     assert!(message.contains("mavenFiles"), "message: {message}");
     let failed = manager.get_instance(instance.id).unwrap();
     assert_eq!(failed.loader_install_status, InstallStatus::Failed);
-    assert!(
-        !root
-            .join("instances/forge-test/.minecraft/versions/1.20.1-forge-47.2.0")
-            .exists()
-    );
+    assert!(!root.join("meta/versions/1.20.1-forge-47.2.0").exists());
 }
 
 #[tokio::test]
@@ -1284,12 +1271,9 @@ async fn neoforge_install_via_prism_meta() {
     assert_eq!(job.state, JobState::Completed, "job error: {:?}", job.error);
     let installed = manager.get_instance(instance.id).unwrap();
     assert_eq!(installed.loader_install_status, InstallStatus::Installed);
-    let mc = root
-        .join("instances")
-        .join("neoforge-test")
-        .join(".minecraft");
-    let profile_path = mc
-        .join("versions")
+    let meta = root.join("meta").join("versions");
+    let libs = root.join("libraries");
+    let profile_path = meta
         .join("neoforge-21.1.133")
         .join("neoforge-21.1.133.json");
     assert!(profile_path.exists(), "loader profile was not promoted");
@@ -1301,26 +1285,23 @@ async fn neoforge_install_via_prism_meta() {
     );
     assert_eq!(profile["inheritsFrom"], "1.21.1");
     assert!(
-        mc.join("libraries/org/ow2/asm/asm/9.7/asm-9.7.jar")
-            .exists(),
+        libs.join("org/ow2/asm/asm/9.7/asm-9.7.jar").exists(),
         "meta library was not promoted"
     );
     // Installer jar, installer tooling and the client jar copy
     // at its Maven path — the ForgeWrapper's launch inputs.
     assert!(
-        mc.join("libraries/net/neoforged/neoforge/21.1.133/neoforge-21.1.133-installer.jar")
+        libs.join("net/neoforged/neoforge/21.1.133/neoforge-21.1.133-installer.jar")
             .exists(),
         "installer jar was not promoted"
     );
     assert!(
-        mc.join(
-            "libraries/net/neoforged/installertools/installertools/2.1.2/installertools-2.1.2.jar"
-        )
-        .exists(),
+        libs.join("net/neoforged/installertools/installertools/2.1.2/installertools-2.1.2.jar")
+            .exists(),
         "installertools were not promoted"
     );
     assert!(
-        mc.join("libraries/com/mojang/minecraft/1.21.1/minecraft-1.21.1-client.jar")
+        libs.join("com/mojang/minecraft/1.21.1/minecraft-1.21.1-client.jar")
             .exists(),
         "client jar copy was not promoted"
     );
@@ -1330,12 +1311,14 @@ async fn neoforge_install_via_prism_meta() {
     // profile records it in `mavenFiles`, so a later verify can
     // check it from disk instead of crashing at launch.
     assert!(
-        mc.join("libraries/net/neoforged/neoform/1.21.1-20240808.144430/neoform-1.21.1-20240808.144430.zip")
-            .exists(),
+        libs.join(
+            "net/neoforged/neoform/1.21.1-20240808.144430/neoform-1.21.1-20240808.144430.zip"
+        )
+        .exists(),
         "neoform zip was not promoted"
     );
     assert!(
-        !mc.join("libraries/net/neoforged/neoform/1.21.1-20240808.144430@zip/neoform-1.21.1-20240808.144430@zip.jar")
+        !libs.join("net/neoforged/neoform/1.21.1-20240808.144430@zip/neoform-1.21.1-20240808.144430@zip.jar")
             .exists(),
         "neoform zip was downloaded to the wrong (derived) path"
     );
@@ -1378,9 +1361,11 @@ async fn neoforge_install_via_prism_meta() {
 /// profile from the real fixture (hashes rewritten to match the
 /// fake library bytes) plus the fake library files on disk.
 fn write_manual_forge_install(root: &Path, instance: &launcher_core::Instance) {
-    let mc = Path::new(&instance.game_directory).join(".minecraft");
+    let data_root = data_root_of(instance);
+    let meta = data_root.join("meta").join("versions");
+    let libs = data_root.join("libraries");
     let profile_id = "1.20.1-forge-47.2.0";
-    let version_dir = mc.join("versions").join(profile_id);
+    let version_dir = meta.join(profile_id);
     std::fs::create_dir_all(&version_dir).unwrap();
     let mut profile: Value = serde_json::from_str(include_str!(
         "../../../tests/fixtures/loaders/forge-version-1.20.1-47.2.0.json"
@@ -1396,7 +1381,7 @@ fn write_manual_forge_install(root: &Path, instance: &launcher_core::Instance) {
         };
         let path = artifact["path"].as_str().unwrap().to_string();
         let bytes = format!("fake-jar-bytes-{name}").into_bytes();
-        let dest = mc.join("libraries").join(&path);
+        let dest = libs.join(&path);
         std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
         std::fs::write(&dest, &bytes).unwrap();
         artifact["sha1"] = Value::String(sha1_hex(&bytes));
@@ -1440,8 +1425,10 @@ async fn verify_forge_install_after_manual_install() {
     let mut installed = instance.clone();
     installed.install_status = InstallStatus::Installed;
     installed.touch();
-    let mc = Path::new(&installed.game_directory).join(".minecraft");
-    let version_dir = mc.join("versions").join("1.20.1");
+    let data_root = data_root_of(&installed);
+    let meta = data_root.join("meta").join("versions");
+    let libs = data_root.join("libraries");
+    let version_dir = meta.join("1.20.1");
     std::fs::create_dir_all(&version_dir).unwrap();
     let vanilla: Value = json!({
         "id": "1.20.1", "type": "release",
@@ -1484,8 +1471,7 @@ async fn verify_forge_install_after_manual_install() {
     assert_eq!(verified.loader_install_status, InstallStatus::Installed);
 
     // A missing library is caught.
-    let missing_lib =
-        mc.join("libraries/cpw/mods/securejarhandler/2.1.10/securejarhandler-2.1.10.jar");
+    let missing_lib = libs.join("cpw/mods/securejarhandler/2.1.10/securejarhandler-2.1.10.jar");
     std::fs::remove_file(&missing_lib).unwrap();
     let mut broken = manager.get_instance(instance.id).unwrap();
     broken.loader_install_status = InstallStatus::NotInstalled;
@@ -1547,9 +1533,10 @@ async fn verify_forge_install_missing_installer_jar_fails() {
     // origin so verification reaches the wrapper check — the
     // thing under test here is the missing installer jar, not
     // the URL scheme.
-    let mc = Path::new(&instance.game_directory).join(".minecraft");
-    let profile_path = mc
-        .join("versions")
+    let data_root = data_root_of(&instance);
+    let meta = data_root.join("meta").join("versions");
+    let libs = data_root.join("libraries");
+    let profile_path = meta
         .join("1.20.1-forge-47.2.0")
         .join("1.20.1-forge-47.2.0.json");
     let mut profile: Value =
@@ -1589,9 +1576,9 @@ async fn verify_forge_install_missing_installer_jar_fails() {
     // The old, broken shape: a ForgeWrapper profile on disk
     // with no installer jar — the install that used to "pass"
     // and only crash at launch. Verification must catch it.
-    std::fs::remove_file(mc.join(
-        "libraries/net/minecraftforge/forge/1.20.1-47.2.0/forge-1.20.1-47.2.0-installer.jar",
-    ))
+    std::fs::remove_file(
+        libs.join("net/minecraftforge/forge/1.20.1-47.2.0/forge-1.20.1-47.2.0-installer.jar"),
+    )
     .unwrap();
     let mut broken = manager.get_instance(instance.id).unwrap();
     broken.loader_install_status = InstallStatus::NotInstalled;
@@ -1649,9 +1636,10 @@ async fn verify_neoforge_install_missing_neoform_fails() {
     // thing under test here is the missing neoform zip, not the
     // URL scheme. The rewrite is recursive, so it covers the
     // `mavenFiles` entries too.
-    let mc = Path::new(&instance.game_directory).join(".minecraft");
-    let profile_path = mc
-        .join("versions")
+    let data_root = data_root_of(&instance);
+    let meta = data_root.join("meta").join("versions");
+    let libs = data_root.join("libraries");
+    let profile_path = meta
         .join("neoforge-21.1.133")
         .join("neoforge-21.1.133.json");
     let mut profile: Value =
@@ -1692,9 +1680,11 @@ async fn verify_neoforge_install_missing_neoform_fails() {
     // present, but the `@zip` processor input (neoform) missing
     // — the install that used to "pass" and only crash at launch
     // with "Input does not exist". Verification must catch it.
-    std::fs::remove_file(mc.join(
-        "libraries/net/neoforged/neoform/1.21.1-20240808.144430/neoform-1.21.1-20240808.144430.zip",
-    ))
+    std::fs::remove_file(
+        libs.join(
+            "net/neoforged/neoform/1.21.1-20240808.144430/neoform-1.21.1-20240808.144430.zip",
+        ),
+    )
     .unwrap();
     let mut broken = manager.get_instance(instance.id).unwrap();
     broken.loader_install_status = InstallStatus::NotInstalled;
@@ -1763,7 +1753,7 @@ async fn remove_loader_and_launch_guards() {
     assert_eq!(removed.install_status, InstallStatus::Installed);
     assert!(
         !root
-            .join("instances/fabric-test/.minecraft/versions/fabric-loader-0.16.9-1.21.1")
+            .join("meta/versions/fabric-loader-0.16.9-1.21.1")
             .exists()
     );
     let conn = launcher_storage::open(&manager.config().database_path()).unwrap();

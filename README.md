@@ -154,8 +154,9 @@ confirmação do CSP da skin no WebView real.
   objetos; sequencial seria lento demais).
 - Instalação transacional (`install_vanilla`): staging em
   `staging/<instance-id>`, download e validação de tudo, extração
-  de natives, verificação do staging, promoção para
-  `<instância>/.minecraft/` e só então a instância é marcada como
+  de natives, verificação do staging, promoção para as
+  raízes compartilhadas (`meta/versions/`, `libraries/`,
+  `assets/`) e só então a instância é marcada como
   `Installed` — com registro de cada arquivo em `installed_files`.
   Falha ou cancelamento não marca a instância como instalada; o
   staging é mantido (com marcador de versão) para que uma nova
@@ -356,7 +357,7 @@ confirmação do CSP da skin no WebView real.
   mais o instalador e as ferramentas do `mavenFiles`, e copia
   o jar do cliente Vanilla para o caminho Maven que o
   ForgeWrapper espera
-  (`libraries/com/mojang/minecraft/<mc>/minecraft-<mc>-client.jar`).
+  (`<data-root>/libraries/com/mojang/minecraft/<mc>/minecraft-<mc>-client.jar`).
   O jogo é lançado *através* do ForgeWrapper, que roda o código
   do instalador do Forge no primeiro lançamento (como o Prism
   Launcher faz) e depois invoca o `BootstrapLauncher`. O
@@ -479,7 +480,7 @@ confirmação do CSP da skin no WebView real.
   staging e retomada), o loader como job filho `InstallLoader`
   (Fabric/Quilt e Forge/NeoForge via Meta do Prism), os arquivos do manifesto são
   baixados com validação SHA-1/tamanho, e os overrides são
-  extraídos para o `.minecraft`. A falha do jogo falha a
+  extraídos para o diretório do jogo (`minecraft/`). A falha do jogo falha a
   importação; a falha do loader não (o erro fica visível na
   instância). A origem do pacote fica em `instance.json`
   (`modpack`) e o registro completo em `modpack.json`.
@@ -559,8 +560,9 @@ confirmação do CSP da skin no WebView real.
 - **Backup e restauração** — exporta a instância para um ZIP
   (`backup.json` + `instance.json` + dados do usuário:
   `saves/`, `mods/`, `resourcepacks/`, `shaderpacks/`,
-  `config/`, `options.txt`; os arquivos do jogo — `versions/`,
-  `libraries/`, `assets/` — **não** vão no backup e são
+  `config/`, `options.txt`; os arquivos do jogo — que ficam nas
+  raízes compartilhadas (`meta/versions/`, `libraries/`,
+  `assets/`) — **não** vão no backup e são
   baixados de novo com "Instalar Vanilla" depois da
   restauração). A restauração inspeciona o ZIP antes de criar
   qualquer coisa (mesmas validações da Fase 6) e cria uma nova
@@ -1274,7 +1276,7 @@ estiver fora do ar ou a versão não existir lá, a instalação
 falha honestamente ("serviço de metadados indisponível").
 
 Ao lançar uma instância Forge/NeoForge, o Aether **não** coloca
-o cliente Vanilla (`versions/<mc>/<mc>.jar`) no classpath. O
+o cliente Vanilla (`meta/versions/<mc>/<mc>.jar`) no classpath. O
 jar do jogo é o cliente patchado produzido pelo instalador do
 Forge (`forge-<mc>-<versão>-client.jar`), que o FML localiza
 pelo marcador `.forge_patched_minecraft` e registra como o
@@ -1286,7 +1288,7 @@ módulos ao mesmo tempo — o primeiro mod que lesse um pacote
 `ResolutionException: Modules minecraft and _1._20._1 export
 package ...`. O cliente Vanilla continua instalado e continua
 sendo copiado para o caminho Maven
-(`libraries/com/mojang/minecraft/<mc>/minecraft-<mc>-client.jar`),
+(`<data-root>/libraries/com/mojang/minecraft/<mc>/minecraft-<mc>-client.jar`),
 onde o ForgeWrapper o encontra como insumo do instalador.
 Vanilla, Fabric e Quilt não mudam: neles o cliente Vanilla é o
 jar do jogo e continua no classpath.
@@ -1429,3 +1431,40 @@ aether-launcher/
 Versões fixadas pelo `Cargo.lock` / `package-lock.json`:
 Tauri **2.13.0**, React **19**, Vite **6**, TypeScript **5.7**,
 `@tauri-apps/api` **2**.
+
+## Layout de dados (compartilhado, estilo PrismLauncher)
+
+Os arquivos do jogo são **compartilhados** na raiz dos dados
+(`%APPDATA%\aether-launcher` no Windows) — uma única cópia por
+versão/biblioteca, usada por todas as instâncias:
+
+```text
+<data-root>/
+├── libraries/           # bibliotecas Maven (Vanilla + loaders)
+├── meta/versions/       # version JSONs: <id>/<id>.json (+ natives em <mc>/<mc>-natives/)
+├── assets/              # índice e objetos de assets
+├── java/                # runtimes Java baixados da Mojang
+├── instances/<slug>/
+│   ├── instance.json    # fonte da verdade da instância
+│   └── minecraft/       # diretório do jogo: mods, saves, config, worlds
+├── staging/             # instalações em andamento (descartável)
+├── migration-conflicts/ # cópias em conflito encontradas na migração
+└── logs/                # aether.log, crash-*.log, last-step.json
+```
+
+A instância **não** tem mais `versions/` nem `libraries/` dentro
+dela. Remover um loader apaga o perfil compartilhado só quando
+nenhuma outra instância o usa; remover uma instância nunca apaga
+as bibliotecas compartilhadas.
+
+**Migração de instâncias antigas:** na inicialização, o launcher
+move `versions/` → `meta/versions/`, `libraries/` →
+`libraries/` e `assets/` → `assets/`, dedupando por hash (o mesmo
+artefato em duas instâncias vira uma cópia só; se o conteúdo
+diferir, vale o hash publicado no version JSON e a cópia
+divergente vai para `migration-conflicts/<id>/`, nunca é apagada).
+O resto de `.minecraft/` (mods, saves, config, worlds) vira
+`minecraft/`. Nada de mundo/mod/config é apagado. Se o version
+JSON não estiver no local compartilhado depois da migração, a
+instância é marcada como `Failed` com um aviso para reinstalar —
+em vez de quebrar no lançamento.

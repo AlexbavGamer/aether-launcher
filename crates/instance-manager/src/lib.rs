@@ -11,6 +11,7 @@ pub mod install_common;
 pub mod instance_manager;
 pub mod job_manager;
 pub mod launch;
+pub mod layout;
 pub mod loader;
 pub mod modpack;
 pub(crate) mod persist;
@@ -21,6 +22,7 @@ pub use instance_manager::{CreateInstanceInput, InstanceManager, RenameInstanceI
 pub use java_runtime::InstalledRuntime;
 pub use job_manager::{EventSink, JobManager};
 pub use launch::LaunchStatus;
+pub use layout::SharedLayout;
 pub use loader::LoaderInstallError;
 pub use mod_manager::{BackupSelection, ModInfo, ResourcePackInfo, ShaderInfo, WorldInfo};
 pub use modpack::{

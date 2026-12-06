@@ -6,15 +6,19 @@
 //!   name, game version, loader, what was included;
 //! - `instance.json` — the instance record as exported (the
 //!   restore rewrites its id and directory);
-//! - the selected user-data directories under `.minecraft/`
+//! - the selected user-data directories under `minecraft/`
 //!   (`saves/`, `mods/`, `resourcepacks/`, `shaderpacks/`,
 //!   `config/`, plus `options.txt`).
 //!
-//! Game files (`versions/`, `libraries/`, `assets/`, natives)
-//! are **not** backed up: they are re-downloaded with "Instalar
+//! Game files (`libraries/`, `meta/`, `assets/`, natives) are
+//! **not** backed up: they are re-downloaded with "Instalar
 //! Vanilla" after a restore, which keeps backups small and
 //! portable. A restored instance therefore starts as
 //! `NotInstalled` (the caller marks it so explicitly).
+//!
+//! Backups written before the shared layout used the
+//! `.minecraft/` prefix instead of `minecraft/`; `extract_backup`
+//! accepts both, so old backups still restore.
 //!
 //! Safety follows the modpack importer: every archive is
 //! inspected before anything is extracted (no absolute paths, no
@@ -55,7 +59,7 @@ pub struct InspectedBackup {
     pub total_uncompressed_bytes: u64,
 }
 
-/// Directories inside `.minecraft/` that a selection maps to.
+/// Directories inside `minecraft/` that a selection maps to.
 fn selected_dirs(selection: &BackupSelection) -> Vec<&'static str> {
     let mut dirs = Vec::new();
     if selection.saves {
@@ -78,14 +82,14 @@ fn selected_dirs(selection: &BackupSelection) -> Vec<&'static str> {
 
 /// Export an instance to a backup ZIP at `output_path`.
 /// `instance_dir` is the instance root (contains `instance.json`
-/// and `.minecraft/`). Returns the written path and the manifest.
+/// and `minecraft/`). Returns the written path and the manifest.
 pub fn export_backup(
     instance: &Instance,
     instance_dir: &Path,
     selection: &BackupSelection,
     output_path: &Path,
 ) -> Result<(PathBuf, BackupManifest)> {
-    let mc_dir = instance_dir.join(".minecraft");
+    let mc_dir = instance_dir.join("minecraft");
 
     // Collect every file to include first, so the manifest can
     // list the exact entries the archive will contain.
@@ -136,7 +140,7 @@ pub fn export_backup(
     // options.txt (a file, not a directory).
     if selection.options && mc_dir.join("options.txt").is_file() {
         files.push((
-            ".minecraft/options.txt".to_string(),
+            "minecraft/options.txt".to_string(),
             mc_dir.join("options.txt"),
         ));
     }
@@ -273,10 +277,12 @@ pub fn inspect_backup(bytes: &[u8]) -> Result<InspectedBackup> {
 }
 
 /// Extract a backup archive into `dest` (a fresh instance
-/// directory). Only entries under `.minecraft/` are extracted —
+/// directory). Only entries under `minecraft/` are extracted —
 /// `backup.json` and `instance.json` are metadata, and the
-/// caller writes the new instance record itself. Symlinks are
-/// skipped; nothing is executed.
+/// caller writes the new instance record itself. Entries under
+/// the legacy `.minecraft/` prefix (backups written before the
+/// shared layout) are accepted too and land in `minecraft/`.
+/// Symlinks are skipped; nothing is executed.
 pub fn extract_backup(bytes: &[u8], dest: &Path) -> Result<Vec<PathBuf>> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
         .map_err(|e| ModError::InvalidArchive(format!("could not open backup archive: {e}")))?;
@@ -289,8 +295,11 @@ pub fn extract_backup(bytes: &[u8], dest: &Path) -> Result<Vec<PathBuf>> {
         if name == "backup.json" || name == "instance.json" {
             continue;
         }
-        let Some(relative) = name.strip_prefix(".minecraft/") else {
-            tracing::warn!(entry = %name, "skipping backup entry outside .minecraft/");
+        let Some(relative) = name
+            .strip_prefix("minecraft/")
+            .or_else(|| name.strip_prefix(".minecraft/"))
+        else {
+            tracing::warn!(entry = %name, "skipping backup entry outside minecraft/");
             continue;
         };
         if relative.is_empty() || entry.is_dir() {
@@ -304,8 +313,8 @@ pub fn extract_backup(bytes: &[u8], dest: &Path) -> Result<Vec<PathBuf>> {
             continue;
         }
         let relative = validate_zip_path(relative)?;
-        let target = dest.join(".minecraft").join(&relative);
-        if !target.starts_with(dest.join(".minecraft")) {
+        let target = dest.join("minecraft").join(&relative);
+        if !target.starts_with(dest.join("minecraft")) {
             return Err(ModError::InvalidArchive(format!(
                 "backup entry escapes the destination: '{name}'"
             )));
@@ -315,7 +324,7 @@ pub fn extract_backup(bytes: &[u8], dest: &Path) -> Result<Vec<PathBuf>> {
         }
         let mut file = std::fs::File::create(&target)?;
         std::io::copy(&mut entry, &mut file)?;
-        extracted.push(PathBuf::from(format!(".minecraft/{relative}")));
+        extracted.push(PathBuf::from(format!("minecraft/{relative}")));
     }
     Ok(extracted)
 }
@@ -329,22 +338,22 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("aether-backup-test-{}", uuid::Uuid::new_v4()));
         let dir = root.join("instances").join(name);
-        std::fs::create_dir_all(dir.join(".minecraft").join("mods")).unwrap();
-        std::fs::create_dir_all(dir.join(".minecraft").join("saves").join("World 1")).unwrap();
+        std::fs::create_dir_all(dir.join("minecraft").join("mods")).unwrap();
+        std::fs::create_dir_all(dir.join("minecraft").join("saves").join("World 1")).unwrap();
         std::fs::write(
-            dir.join(".minecraft").join("mods").join("a.jar"),
+            dir.join("minecraft").join("mods").join("a.jar"),
             b"PK\x03\x04fake",
         )
         .unwrap();
         std::fs::write(
-            dir.join(".minecraft")
+            dir.join("minecraft")
                 .join("saves")
                 .join("World 1")
                 .join("level.dat"),
             b"level",
         )
         .unwrap();
-        std::fs::write(dir.join(".minecraft").join("options.txt"), "version:1\n").unwrap();
+        std::fs::write(dir.join("minecraft").join("options.txt"), "version:1\n").unwrap();
         let mut instance = Instance::new(
             "Test Pack".to_string(),
             "1.21.1".to_string(),
@@ -380,7 +389,7 @@ mod tests {
             manifest
                 .entries
                 .iter()
-                .any(|e| e == ".minecraft/options.txt")
+                .any(|e| e == "minecraft/options.txt")
         );
 
         let bytes = std::fs::read(&out).unwrap();
@@ -390,11 +399,11 @@ mod tests {
         assert_eq!(inspected.instance.game_version, "1.21.1");
 
         let dest = root.join("restored");
-        std::fs::create_dir_all(dest.join(".minecraft")).unwrap();
+        std::fs::create_dir_all(dest.join("minecraft")).unwrap();
         let extracted = extract_backup(&bytes, &dest).unwrap();
-        assert!(dest.join(".minecraft").join("mods").join("a.jar").exists());
+        assert!(dest.join("minecraft").join("mods").join("a.jar").exists());
         assert!(
-            dest.join(".minecraft")
+            dest.join("minecraft")
                 .join("saves")
                 .join("World 1")
                 .join("level.dat")
@@ -403,6 +412,35 @@ mod tests {
         assert!(extracted.iter().any(|p| p.ends_with("mods/a.jar")));
         // instance.json is NOT extracted — the caller writes it.
         assert!(!dest.join("instance.json").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn legacy_dot_minecraft_backup_still_restores() {
+        // A backup written before the shared layout used the
+        // `.minecraft/` prefix; it must still restore, landing
+        // in the new `minecraft/` game directory.
+        use std::io::Write;
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut zip = zip::ZipWriter::new(&mut buf);
+            let options = zip::write::SimpleFileOptions::default();
+            zip.start_file("backup.json", options).unwrap();
+            zip.write_all(br#"{"format_version":1,"instance_name":"Old","game_version":"1.21.1","created_at":"2026-01-01T00:00:00Z","selection":{"saves":true,"mods":true,"resource_packs":true,"shaders":true,"config":true,"options":true},"entries":[".minecraft/mods/a.jar"]}"#).unwrap();
+            zip.start_file("instance.json", options).unwrap();
+            zip.write_all(br#"{"id":"00000000-0000-0000-0000-000000000000","name":"Old","game_version":"1.21.1","game_directory":"/tmp/old","memory_min_mb":512,"memory_max_mb":4096,"created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","schema_version":1}"#).unwrap();
+            zip.start_file(".minecraft/mods/a.jar", options).unwrap();
+            zip.write_all(b"PK\x03\x04fake").unwrap();
+            zip.finish().unwrap();
+        }
+        let bytes = buf.into_inner();
+        let root =
+            std::env::temp_dir().join(format!("aether-backup-test-{}", uuid::Uuid::new_v4()));
+        let dest = root.join("restored");
+        std::fs::create_dir_all(dest.join("minecraft")).unwrap();
+        let extracted = extract_backup(&bytes, &dest).unwrap();
+        assert!(dest.join("minecraft").join("mods").join("a.jar").exists());
+        assert!(extracted.iter().any(|p| p.ends_with("mods/a.jar")));
         let _ = std::fs::remove_dir_all(&root);
     }
 

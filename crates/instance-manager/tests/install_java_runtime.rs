@@ -238,11 +238,9 @@ async fn install_java_runtime_for_instance() {
         .await
         .unwrap();
     // Pretend Vanilla 1.21.1 is installed: write the version JSON
-    // the launcher reads (only the fields it parses matter here).
-    let version_dir = std::path::PathBuf::from(&instance.game_directory)
-        .join(".minecraft")
-        .join("versions")
-        .join("1.21.1");
+    // the launcher reads (only the fields it parses matter here)
+    // at the shared `meta/` root.
+    let version_dir = root.join("meta").join("versions").join("1.21.1");
     std::fs::create_dir_all(&version_dir).unwrap();
     let version_json = json!({
         "id": "1.21.1",

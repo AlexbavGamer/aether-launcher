@@ -301,10 +301,7 @@ async fn import_from_share_code_happy_path() {
     assert!(instance.modpack.is_some());
     assert_eq!(instance.modpack.as_ref().unwrap().provider, "share-code");
 
-    let mc = root
-        .join("instances")
-        .join("shared-pack")
-        .join(".minecraft");
+    let mc = root.join("instances").join("shared-pack").join("minecraft");
     assert_eq!(std::fs::read(mc.join("mods/jei.jar")).unwrap(), mod_bytes);
     // A code import has no archive: no overrides are extracted.
     assert!(!mc.join("config").exists());
@@ -386,7 +383,7 @@ async fn round_trip_export_generate_code_import() {
         first.loader.as_ref().map(|l| l.version.as_str()),
         Some("47.2.0")
     );
-    let mc_first = root.join("instances").join("share-pack").join(".minecraft");
+    let mc_first = root.join("instances").join("share-pack").join("minecraft");
     assert_eq!(
         std::fs::read_to_string(mc_first.join("config/pack.cfg")).unwrap(),
         "pack=true"
@@ -463,7 +460,7 @@ async fn round_trip_export_generate_code_import() {
     let mc_third = root
         .join("instances")
         .join("shared-again")
-        .join(".minecraft");
+        .join("minecraft");
     assert_eq!(
         std::fs::read(mc_third.join("mods/jei.jar")).unwrap(),
         mod_bytes

@@ -11,7 +11,11 @@
 //!    every file (download-manager).
 //! 4. Extract natives into the staging tree.
 //! 5. Verify every planned file exists in staging.
-//! 6. Promote staging into the instance's `.minecraft` directory.
+//! 6. Promote staging into the shared roots (`libraries/`,
+//!    `meta/`, `assets/` under the data root — see
+//!    `layout::SharedLayout`): nothing is written into the
+//!    instance directory itself, so two instances with the same
+//!    version share one copy of every file.
 //! 7. Record every installed file in SQLite (`installed_files`) and
 //!    only then mark the instance `Installed`.
 //!
@@ -42,8 +46,9 @@ use tracing::{info, warn};
 use uuid::Uuid;
 use version_manager::{GameVersionSummary, VersionManager};
 
-use crate::install_common::{ByteCounter, ProgressMsg, ProgressReporter, promote_staging};
+use crate::install_common::{ByteCounter, ProgressMsg, ProgressReporter, promote_shared_staging};
 use crate::job_manager::{EventSink, JobManager};
+use crate::layout::SharedLayout;
 
 /// Install errors. Each variant maps to a `LauncherError::Operation`
 /// with the same message when it reaches the job record.
@@ -95,6 +100,7 @@ async fn file_is_valid(path: &Path, sha1: Option<&str>, size: Option<u64>) -> bo
 #[derive(Clone)]
 pub struct VanillaInstaller {
     config: AppConfig,
+    layout: SharedLayout,
     db_path: PathBuf,
     jobs: JobManager,
     sink: Arc<dyn EventSink>,
@@ -113,8 +119,10 @@ impl VanillaInstaller {
         downloads: DownloadManager,
     ) -> Self {
         let db_path = config.database_path();
+        let layout = SharedLayout::from_config(&config);
         Self {
             config,
+            layout,
             db_path,
             jobs,
             sink,
@@ -243,18 +251,23 @@ impl VanillaInstaller {
     /// staging tree for the *same* version is kept, so a retry after
     /// a failure or cancel resumes already-downloaded files instead
     /// of starting from zero. A tree for a different version is
-    /// discarded, so stale files can never be promoted.
+    /// discarded, so stale files can never be promoted. The marker
+    /// carries the layout version (`shared-layout-v1`): a staging
+    /// tree built by the old per-instance layout (bare version
+    /// marker) is discarded, because its `.minecraft/` tree would
+    /// promote into the wrong place.
     async fn prepare_staging(&self, staging: &Path, version_id: &str) -> Result<()> {
         let marker = staging.join(".aether-version");
+        let expected = format!("shared-layout-v1\n{version_id}");
         let keep = tokio::fs::read_to_string(&marker)
             .await
-            .map(|text| text.trim() == version_id)
+            .map(|text| text.trim() == expected)
             .unwrap_or(false);
         if !keep {
             let _ = tokio::fs::remove_dir_all(staging).await;
         }
         tokio::fs::create_dir_all(staging).await?;
-        tokio::fs::write(&marker, version_id).await?;
+        tokio::fs::write(&marker, expected).await?;
         Ok(())
     }
 
@@ -265,9 +278,11 @@ impl VanillaInstaller {
         staging: &Path,
         cancel: &Arc<AtomicBool>,
     ) -> Result<()> {
-        let mc_dir = staging.join(".minecraft");
-        let game_dir = PathBuf::from(&instance.game_directory);
-        let target_mc = game_dir.join(".minecraft");
+        // Staging mirrors the shared layout: `libraries/`,
+        // `meta/versions/<id>/…` and `assets/` directly under the
+        // staging root, so promotion is a merge into the shared
+        // roots and nothing ever lands in the instance directory.
+        let shared_staging: &Path = staging;
         let version_id = instance.game_version.clone();
 
         self.check_cancelled(job_id, cancel).await?;
@@ -283,7 +298,7 @@ impl VanillaInstaller {
         // honest progress reporting.
         self.check_cancelled(job_id, cancel).await?;
         self.set_stage(job_id, "Baixando índice de assets").await?;
-        let assets_root = mc_dir.join("assets");
+        let assets_root = shared_staging.join("assets");
         let assets = match &self.resources_base_url {
             Some(base) => AssetManager::with_resources_base_url(
                 self.downloads.clone(),
@@ -329,7 +344,7 @@ impl VanillaInstaller {
                 &resolved,
                 &assets,
                 &asset_plan,
-                &mc_dir,
+                shared_staging,
                 &progress_tx,
                 cancel,
                 &counter,
@@ -345,9 +360,11 @@ impl VanillaInstaller {
         outcome?;
         self.check_cancelled(job_id, cancel).await?;
 
-        // Extract natives into the staging tree.
+        // Extract natives into the staging tree (shared natives
+        // directory for this Minecraft version).
         self.set_stage(job_id, "Extraindo natives").await?;
-        let natives_dir = mc_dir
+        let natives_dir = shared_staging
+            .join("meta")
             .join("versions")
             .join(&version_id)
             .join(format!("{version_id}-natives"));
@@ -362,7 +379,9 @@ impl VanillaInstaller {
                 .iter()
                 .find(|l| l.name == download.library_name);
             let exclusions = library.map(extract_exclusions).unwrap_or_default();
-            let jar = mc_dir.join("libraries").join(&download.relative_path);
+            let jar = shared_staging
+                .join("libraries")
+                .join(&download.relative_path);
             extract_natives(&jar, &natives_dir, &exclusions)?;
             native_plans.push((jar, exclusions));
         }
@@ -374,17 +393,16 @@ impl VanillaInstaller {
             &version,
             &resolved,
             &asset_plan,
-            &mc_dir,
+            shared_staging,
             &native_plans,
             &natives_dir,
         )
         .await?;
 
-        // Promote staging into the instance directory.
+        // Promote staging into the shared roots.
         self.set_stage(job_id, "Instalando arquivos").await?;
         self.check_cancelled(job_id, cancel).await?;
-        tokio::fs::create_dir_all(&target_mc).await?;
-        promote_staging(&mc_dir, &target_mc, &version_id).await?;
+        promote_shared_staging(shared_staging, self.layout.data_root()).await?;
 
         // Record installed files, then mark the instance installed.
         let mut files = self.installed_file_records(instance.id, &version, &resolved, &asset_plan);
@@ -393,7 +411,7 @@ impl VanillaInstaller {
         files.push(InstalledFile::new(
             instance.id,
             "version_json",
-            format!("versions/{version_id}/{version_id}.json"),
+            format!("meta/versions/{version_id}/{version_id}.json"),
             None,
             None,
         ));
@@ -422,13 +440,13 @@ impl VanillaInstaller {
         resolved: &library_resolver::ResolvedLibraries,
         assets: &AssetManager,
         asset_plan: &[asset_manager::AssetDownload],
-        mc_dir: &Path,
+        staging: &Path,
         progress_tx: &mpsc::Sender<ProgressMsg>,
         cancel: &Arc<AtomicBool>,
         counter: &Arc<ByteCounter>,
     ) -> Result<()> {
         let version_id = version.id.clone();
-        let version_dir = mc_dir.join("versions").join(&version_id);
+        let version_dir = staging.join("meta").join("versions").join(&version_id);
 
         // Version JSON (serialised from the validated metadata).
         self.check_cancelled(job_id, cancel).await?;
@@ -463,7 +481,7 @@ impl VanillaInstaller {
 
         // Libraries + natives.
         self.set_stage(job_id, "Baixando bibliotecas").await?;
-        let lib_root = mc_dir.join("libraries");
+        let lib_root = staging.join("libraries");
         let total_libs = resolved.downloads.len();
         for (i, download) in resolved.downloads.iter().enumerate() {
             self.check_cancelled(job_id, cancel).await?;
@@ -556,36 +574,36 @@ impl VanillaInstaller {
         version: &VersionJson,
         resolved: &library_resolver::ResolvedLibraries,
         asset_plan: &[asset_manager::AssetDownload],
-        mc_dir: &Path,
+        staging: &Path,
         native_plans: &[(PathBuf, Vec<String>)],
         natives_dir: &Path,
     ) -> Result<()> {
         let version_id = version.id.clone();
         let mut problems: Vec<String> = Vec::new();
-        let version_dir = mc_dir.join("versions").join(&version_id);
+        let version_dir = staging.join("meta").join("versions").join(&version_id);
         if let Some(client) = version.downloads.as_ref().and_then(|d| d.client.as_ref()) {
             let path = version_dir.join(format!("{version_id}.jar"));
             if !file_is_valid(&path, Some(&client.sha1), Some(client.size)).await {
-                problems.push(format!("versions/{version_id}/{version_id}.jar"));
+                problems.push(format!("meta/versions/{version_id}/{version_id}.jar"));
             }
         } else {
-            problems.push(format!("versions/{version_id}/{version_id}.jar"));
+            problems.push(format!("meta/versions/{version_id}/{version_id}.jar"));
         }
         let version_json = version_dir.join(format!("{version_id}.json"));
         match tokio::fs::read(&version_json).await {
             Ok(bytes)
                 if !bytes.is_empty()
                     && serde_json::from_slice::<serde_json::Value>(&bytes).is_ok() => {}
-            _ => problems.push(format!("versions/{version_id}/{version_id}.json")),
+            _ => problems.push(format!("meta/versions/{version_id}/{version_id}.json")),
         }
         for download in &resolved.downloads {
-            let path = mc_dir.join("libraries").join(&download.relative_path);
+            let path = staging.join("libraries").join(&download.relative_path);
             if !file_is_valid(&path, Some(&download.sha1), Some(download.size)).await {
                 problems.push(format!("libraries/{}", download.relative_path));
             }
         }
         if let Some(index) = &version.asset_index {
-            let path = mc_dir
+            let path = staging
                 .join("assets")
                 .join("indexes")
                 .join(format!("{}.json", index.id));
@@ -594,7 +612,7 @@ impl VanillaInstaller {
             }
         }
         for asset in asset_plan {
-            let path = mc_dir.join("assets").join(&asset.relative_path);
+            let path = staging.join("assets").join(&asset.relative_path);
             if !file_is_valid(&path, Some(&asset.hash), Some(asset.size)).await {
                 problems.push(format!("assets/{}", asset.relative_path));
             }
@@ -621,9 +639,7 @@ impl VanillaInstaller {
         } else {
             // Invalidate the staging tree: a retry must
             // re-download instead of trusting these files.
-            if let Some(staging) = mc_dir.parent() {
-                let _ = tokio::fs::remove_dir_all(staging).await;
-            }
+            let _ = tokio::fs::remove_dir_all(staging).await;
             Err(InstallError::Launcher(LauncherError::Operation(format!(
                 "staging validation failed, {} file(s) invalid: {}",
                 problems.len(),
@@ -650,7 +666,7 @@ impl VanillaInstaller {
             files.push(InstalledFile::new(
                 instance_id,
                 "client_jar",
-                format!("versions/{version_id}/{version_id}.jar"),
+                format!("meta/versions/{version_id}/{version_id}.jar"),
                 Some(client.sha1.clone()),
                 Some(client.size),
             ));

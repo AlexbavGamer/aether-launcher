@@ -298,40 +298,38 @@ async fn install_vanilla_happy_path() {
     assert_eq!(installed.install_status, InstallStatus::Installed);
     assert!(installed.installed_at.is_some());
 
-    let mc = root
-        .join("instances")
-        .join("vanilla-test")
-        .join(".minecraft");
-    assert_eq!(
-        std::fs::read(mc.join("versions/1.21.1/1.21.1.jar")).unwrap(),
-        client
-    );
-    let version_json: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(mc.join("versions/1.21.1/1.21.1.json")).unwrap(),
-    )
-    .unwrap();
+    // Shared layout: the instance directory holds only the
+    // game directory — no versions/ or libraries/ inside it.
+    let instance_dir = root.join("instances").join("vanilla-test");
+    assert!(!instance_dir.join(".minecraft").exists());
+    assert!(!instance_dir.join("versions").exists());
+    assert!(!instance_dir.join("libraries").exists());
+    assert!(instance_dir.join("minecraft").is_dir());
+    let meta = root.join("meta").join("versions").join("1.21.1");
+    let libs = root.join("libraries");
+    let assets_dir = root.join("assets");
+    assert_eq!(std::fs::read(meta.join("1.21.1.jar")).unwrap(), client);
+    let version_json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(meta.join("1.21.1.json")).unwrap()).unwrap();
     assert_eq!(version_json["id"], "1.21.1");
     assert!(
-        mc.join("libraries/com/mojang/logging/1.4.0/logging-1.4.0.jar")
+        libs.join("com/mojang/logging/1.4.0/logging-1.4.0.jar")
             .exists()
     );
+    assert!(libs.join("org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3.jar").exists());
     assert!(
-        mc.join("libraries/org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3.jar")
-            .exists()
-    );
-    assert!(
-        mc.join("libraries/org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3-natives-linux.jar")
+        libs.join("org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3-natives-linux.jar")
             .exists()
     );
     // Windows-only library must not be downloaded on Linux.
-    assert!(!mc.join("libraries/com/example/windows-only").exists());
+    assert!(!libs.join("com/example/windows-only").exists());
     // Natives extracted, META-INF excluded.
-    let natives = mc.join("versions/1.21.1/1.21.1-natives/liblwjgl.so");
+    let natives = meta.join("1.21.1-natives/liblwjgl.so");
     assert_eq!(std::fs::read(natives).unwrap(), b"native-bytes");
-    assert!(!mc.join("versions/1.21.1/1.21.1-natives/META-INF").exists());
+    assert!(!meta.join("1.21.1-natives/META-INF").exists());
     // Assets by hash.
-    assert!(mc.join("assets/indexes/1.21.json").exists());
-    let asset_files: Vec<_> = walkdir(&mc.join("assets/objects"));
+    assert!(assets_dir.join("indexes/1.21.json").exists());
+    let asset_files: Vec<_> = walkdir(&assets_dir.join("objects"));
     assert_eq!(asset_files.len(), 2);
 
     // installed_files: client + 2 artifacts + 1 native + index + 2 assets + version json.
@@ -340,6 +338,17 @@ async fn install_vanilla_happy_path() {
     assert_eq!(files.len(), 8, "files: {files:?}");
     assert!(files.iter().any(|f| f.kind == "client_jar"));
     assert!(files.iter().any(|f| f.kind == "version_json"));
+    // Shared rows are relative to the data root, not the instance.
+    assert!(
+        files
+            .iter()
+            .any(|f| f.relative_path == "meta/versions/1.21.1/1.21.1.jar")
+    );
+    assert!(
+        files
+            .iter()
+            .any(|f| f.relative_path == "meta/versions/1.21.1/1.21.1.json")
+    );
 
     // No staging leftovers.
     assert!(!root.join("staging").join(instance.id.to_string()).exists());
@@ -371,11 +380,7 @@ async fn install_vanilla_duplicate_asset_hash() {
 
     // One file on disk per unique hash, one asset row per hash —
     // same totals as the happy path (8 rows), no duplicate.
-    let mc = root
-        .join("instances")
-        .join("vanilla-test")
-        .join(".minecraft");
-    let asset_files: Vec<_> = walkdir(&mc.join("assets/objects"));
+    let asset_files: Vec<_> = walkdir(&root.join("assets").join("objects"));
     assert_eq!(asset_files.len(), 2);
     let conn = launcher_storage::open(&manager.config().database_path()).unwrap();
     let files = launcher_storage::installed_files::list_for_instance(&conn, &instance.id).unwrap();
@@ -417,12 +422,15 @@ async fn install_vanilla_hash_mismatch_fails_without_promoting() {
     assert_eq!(failed.install_status, InstallStatus::Failed);
     assert!(failed.install_error.is_some());
 
-    // Nothing was promoted: no client JAR in the instance.
-    let mc = root
-        .join("instances")
-        .join("vanilla-test")
-        .join(".minecraft");
-    assert!(!mc.join("versions/1.21.1/1.21.1.jar").exists());
+    // Nothing was promoted: no client JAR in the shared roots.
+    assert!(
+        !root
+            .join("meta")
+            .join("versions")
+            .join("1.21.1")
+            .join("1.21.1.jar")
+            .exists()
+    );
     let conn = launcher_storage::open(&manager.config().database_path()).unwrap();
     assert!(
         launcher_storage::installed_files::list_for_instance(&conn, &instance.id)
@@ -501,14 +509,10 @@ async fn install_real_1_21_1() {
 
     let installed = manager.get_instance(instance.id).unwrap();
     assert_eq!(installed.install_status, InstallStatus::Installed);
-    let mc = root
-        .join("instances")
-        .join("vanilla-test")
-        .join(".minecraft");
-    assert!(mc.join("versions/1.21.1/1.21.1.jar").exists());
-    assert!(mc.join("versions/1.21.1/1.21.1.json").exists());
-    assert!(mc.join("libraries").exists());
-    assert!(mc.join("assets/objects").exists());
+    assert!(root.join("meta/versions/1.21.1/1.21.1.jar").exists());
+    assert!(root.join("meta/versions/1.21.1/1.21.1.json").exists());
+    assert!(root.join("libraries").exists());
+    assert!(root.join("assets/objects").exists());
     let conn = launcher_storage::open(&manager.config().database_path()).unwrap();
     let files = launcher_storage::installed_files::list_for_instance(&conn, &instance.id).unwrap();
     assert!(!files.is_empty(), "expected installed_files rows");

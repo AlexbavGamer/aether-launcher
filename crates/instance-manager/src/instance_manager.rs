@@ -286,6 +286,12 @@ impl InstanceManager {
         &self.config
     }
 
+    /// The shared storage layout for this configuration
+    /// (`libraries/`, `meta/`, `assets/` under the data root).
+    pub(crate) fn layout(&self) -> crate::layout::SharedLayout {
+        crate::layout::SharedLayout::from_config(&self.config)
+    }
+
     pub fn jobs(&self) -> &JobManager {
         &self.jobs
     }
@@ -410,7 +416,7 @@ impl InstanceManager {
                 "instance directory must be inside the instances root",
             ));
         }
-        tokio::fs::create_dir_all(dir.join(".minecraft"))
+        tokio::fs::create_dir_all(dir.join("minecraft"))
             .await
             .map_err(|e| LauncherError::Io(e.to_string()))?;
         let config_path = dir.join("instance.json");

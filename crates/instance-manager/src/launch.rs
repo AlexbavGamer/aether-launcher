@@ -21,7 +21,7 @@
 //! No Microsoft token is invented.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
@@ -230,7 +230,7 @@ impl InstanceManager {
             .map(|j| j.major_version)
             .unwrap_or(8);
         let java = self.resolve_java(&instance, required_major)?;
-        let mc_dir = PathBuf::from(&instance.game_directory).join(".minecraft");
+        let layout = self.layout();
         let auth = self.resolve_auth().await?;
         let request = LaunchRequest {
             java_executable: &java.executable,
@@ -243,17 +243,15 @@ impl InstanceManager {
             // JAR would duplicate it as a JPMS module). The file
             // itself stays installed — the loader install still
             // copies it to its Maven path for the ForgeWrapper.
-            client_jar: &mc_dir
-                .join("versions")
-                .join(&instance.game_version)
+            // All of these live in the shared roots; only the
+            // game directory is per-instance.
+            client_jar: &layout
+                .version_dir(&instance.game_version)
                 .join(format!("{}.jar", instance.game_version)),
-            libraries_root: &mc_dir.join("libraries"),
-            assets_root: &mc_dir.join("assets"),
-            natives_dir: &mc_dir
-                .join("versions")
-                .join(&instance.game_version)
-                .join(format!("{}-natives", instance.game_version)),
-            game_dir: &mc_dir,
+            libraries_root: &layout.libraries_root(),
+            assets_root: &layout.assets_root(),
+            natives_dir: &layout.natives_dir(&instance.game_version),
+            game_dir: &crate::layout::SharedLayout::game_dir(&instance),
             auth: &auth,
             platform: Platform::current(),
         };
@@ -433,15 +431,12 @@ impl InstanceManager {
         })
     }
 
-    /// The installed version JSON of an instance, read from its
-    /// `.minecraft/versions/<id>/<id>.json` (written by the
+    /// The installed version JSON of an instance, read from the
+    /// shared `meta/` root
+    /// (`meta/versions/<id>/<id>.json`, written by the
     /// installer). No network is involved in launching.
     pub(crate) fn installed_version(&self, instance: &Instance) -> Result<VersionJson> {
-        let path = PathBuf::from(&instance.game_directory)
-            .join(".minecraft")
-            .join("versions")
-            .join(&instance.game_version)
-            .join(format!("{}.json", instance.game_version));
+        let path = self.layout().version_json(&instance.game_version);
         let text = std::fs::read_to_string(&path).map_err(|e| {
             LauncherError::Operation(format!(
                 "could not read the installed version metadata at {}: {e}",

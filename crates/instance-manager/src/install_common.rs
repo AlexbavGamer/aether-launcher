@@ -11,11 +11,9 @@
 //! - `merge_dir`: move every entry of a staging tree into its
 //!   destination, merging directories (used to promote a
 //!   validated staging tree).
-//! - `promote_staging`: promote a validated staging `.minecraft`
-//!   tree as one recorded step: the destination version
-//!   directory is cleared first, so files the new version no
-//!   longer ships cannot survive, and only that version
-//!   directory is ever removed — never user data elsewhere.
+//! - `promote_shared_staging`: promote a validated staging tree
+//!   into the shared roots (`libraries/`, `meta/`, `assets/`
+//!   under the data root — see `layout::SharedLayout`).
 
 use std::path::Path;
 use std::sync::Arc;
@@ -170,26 +168,33 @@ pub async fn merge_dir(src: &Path, dest: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Promote a validated staging `.minecraft` tree into the
-/// instance's `.minecraft` directory as a single step.
+/// Promote a validated staging tree into the shared roots as a
+/// single step: every `libraries/`, `meta/` and `assets/`
+/// subtree of `src_shared` is merged into the same subtree of
+/// `shared_root` (the data root).
 ///
-/// Before merging, the destination directory of the version
-/// being installed (`versions/<version_id>`, including its
-/// natives directory) is removed, so a file the new version no
-/// longer ships — a renamed native, a dropped library — cannot
-/// survive a reinstall or downgrade. Only that version
-/// directory is removed: saves, configs, mods and everything
-/// else under the instance directory are untouched. Callers
-/// record this as one job stage ("Instalando arquivos") before
-/// calling it, so the promotion is a single step in the job.
-pub async fn promote_staging(
-    src_mc: &Path,
-    target_mc: &Path,
-    version_id: &str,
-) -> std::io::Result<()> {
-    let version_dir = target_mc.join("versions").join(version_id);
-    if version_dir.exists() {
-        tokio::fs::remove_dir_all(&version_dir).await?;
+/// Unlike the old per-instance promotion, nothing is cleared
+/// first. A shared version directory (`meta/versions/<id>`) is
+/// content-addressed by its version id: the same id always
+/// ships the same files (Mojang version JSONs are immutable,
+/// and a loader profile id carries its loader version), so a
+/// file the new install no longer ships cannot survive a
+/// reinstall of the same id — and clearing the directory would
+/// delete files another instance is using right now (its game
+/// may even be running). Merging overwrites same-name files
+/// with the freshly validated bytes, which is all a reinstall
+/// of the same id can change. Callers record this as one job
+/// stage ("Instalando arquivos") before calling it, so the
+/// promotion is a single step in the job.
+pub async fn promote_shared_staging(src_shared: &Path, shared_root: &Path) -> std::io::Result<()> {
+    for sub in ["libraries", "meta", "assets"] {
+        let from = src_shared.join(sub);
+        if !from.exists() {
+            continue;
+        }
+        let to = shared_root.join(sub);
+        tokio::fs::create_dir_all(&to).await?;
+        merge_dir(&from, &to).await?;
     }
-    merge_dir(src_mc, target_mc).await
+    Ok(())
 }

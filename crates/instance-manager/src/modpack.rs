@@ -23,10 +23,10 @@
 //!    game and the pack files are still usable, and the loader
 //!    error stays visible on the instance.
 //! 4. Download the resolved modpack files into the instance's
-//!    `.minecraft` directory, validating SHA-1/size when the
+//!    game directory (`minecraft/`), validating SHA-1/size when the
 //!    manifest or provider supplies them. A failed download
 //!    fails the import.
-//! 5. Extract the pack's overrides into `.minecraft` (never
+//! 5. Extract the pack's overrides into `minecraft/` (never
 //!    executing anything from the archive). A share-code import
 //!    has no archive, so this step is skipped: the code never
 //!    carries overrides.
@@ -534,14 +534,14 @@ impl InstanceManager {
             .version
             .clone()
             .unwrap_or_else(|| "1.0.0".to_string());
-        let mc_dir = PathBuf::from(&instance.game_directory).join(".minecraft");
+        let game_dir = crate::layout::SharedLayout::game_dir(&instance);
         let outcome = match provider {
             ProviderKind::Modrinth => {
-                modpack_manager::build_modrinth_export(&mc_dir, &record, &name, &version)
+                modpack_manager::build_modrinth_export(&game_dir, &record, &name, &version)
                     .map_err(modpack_err)?
             }
             ProviderKind::CurseForge => {
-                modpack_manager::build_curseforge_export(&mc_dir, &record, &name, &version)
+                modpack_manager::build_curseforge_export(&game_dir, &record, &name, &version)
                     .map_err(modpack_err)?
             }
         };
@@ -864,7 +864,7 @@ impl ModpackInstaller {
         record: &ImportedModpack,
     ) -> Result<()> {
         let instance = self.load_instance(instance_id)?;
-        let mc_dir = PathBuf::from(&instance.game_directory).join(".minecraft");
+        let game_dir = crate::layout::SharedLayout::game_dir(&instance);
 
         // 1. Resolve the manifest's files. Unresolvable files
         // are reported, not fatal.
@@ -916,11 +916,12 @@ impl ModpackInstaller {
             }
         }
 
-        // 4. Download the resolved modpack files.
+        // 4. Download the resolved modpack files into the game
+        //    directory (mods/, …).
         self.set_stage(job_id, "Baixando arquivos do modpack")
             .await?;
         let downloaded_refs = self
-            .download_files(job_id, &resolution.resolved, &mc_dir)
+            .download_files(job_id, &resolution.resolved, &game_dir)
             .await?;
 
         // 5. Extract the pack's overrides (never executing
@@ -937,7 +938,7 @@ impl ModpackInstaller {
             let archive_path = archive_path.to_path_buf();
             let overrides_dir = manifest.overrides_dir.clone();
             let extracted = tokio::task::spawn_blocking(move || {
-                extract_overrides_file(&archive_path, &overrides_dir, &mc_dir)
+                extract_overrides_file(&archive_path, &overrides_dir, &game_dir)
             })
             .await
             .map_err(|e| ModpackInstallError::Io(e.to_string()))??;
@@ -1102,7 +1103,7 @@ impl ModpackInstaller {
         &self,
         job_id: Uuid,
         files: &[modpack_manager::ResolvedFile],
-        mc_dir: &Path,
+        game_dir: &Path,
     ) -> Result<Vec<DownloadedRef>> {
         let cancel = Arc::new(AtomicBool::new(false));
         let total_bytes: u64 = files.iter().filter_map(|f| f.reference.size).sum();
@@ -1126,13 +1127,13 @@ impl ModpackInstaller {
                     files.len()
                 )))
                 .ok();
-            let destination = mc_dir.join(&file.path);
+            let destination = game_dir.join(&file.path);
             // D-1, defence in depth: the resolved path is
             // validated upstream (provider file names and
             // manifest paths), but never trust a join blindly —
-            // refuse any destination outside the instance's
-            // `.minecraft` directory before downloading anything.
-            if !destination.starts_with(mc_dir) {
+            // refuse any destination outside the instance's game
+            // directory before downloading anything.
+            if !destination.starts_with(game_dir) {
                 return Err(ModpackInstallError::Launcher(LauncherError::Operation(
                     format!(
                         "refusing to download modpack file outside the instance directory: '{}'",

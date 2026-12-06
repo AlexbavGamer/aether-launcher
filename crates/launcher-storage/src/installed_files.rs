@@ -22,10 +22,12 @@ fn dedup(files: &[InstalledFile]) -> Vec<&InstalledFile> {
         .collect()
 }
 
-/// One file recorded as installed for an instance. `relative_path`
-/// is relative to the instance's `.minecraft` directory (e.g.
-/// `versions/1.21.1/1.21.1.jar` or
-/// `libraries/com/mojang/logging/1.4.0/logging-1.4.0.jar`).
+/// One file recorded as installed for an instance.
+/// `relative_path` is relative to the *shared data root* for the
+/// game-file kinds (`libraries/…`, `meta/versions/…`,
+/// `assets/…` — see `layout::SharedLayout`), and relative to the
+/// instance's game directory (`minecraft/`) for `modpack_file`
+/// (mods and other pack content live in the instance).
 #[derive(Debug, Clone, PartialEq)]
 pub struct InstalledFile {
     pub instance_id: Uuid,
@@ -180,6 +182,24 @@ pub fn record_all(conn: &Connection, instance_id: &Uuid, files: &[InstalledFile]
     }
     tx.commit()
         .map_err(|e| LauncherError::Storage(e.to_string()))?;
+    Ok(())
+}
+
+/// Rewrite an instance's version-file rows for the shared
+/// layout: version JSON / client jar / loader profile rows were
+/// recorded relative to the instance's `.minecraft`
+/// (`versions/<id>/…`) and now live under the shared `meta/`
+/// root (`meta/versions/<id>/…`). Library, asset and modpack
+/// rows keep their paths. Used by the layout migration.
+pub fn rewrite_shared_version_paths(conn: &Connection, instance_id: &Uuid) -> Result<()> {
+    conn.execute(
+        "UPDATE installed_files SET relative_path = 'meta/' || relative_path
+         WHERE instance_id = ?1
+           AND kind IN ('version_json', 'client_jar', 'loader_profile')
+           AND relative_path LIKE 'versions/%'",
+        params![instance_id.to_string()],
+    )
+    .map_err(|e| LauncherError::Storage(e.to_string()))?;
     Ok(())
 }
 

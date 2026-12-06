@@ -190,7 +190,7 @@ async fn install_mod_happy_path_and_duplicate_refused() {
     assert!(installed.enabled);
     assert!(
         Path::new(&instance.game_directory)
-            .join(".minecraft")
+            .join("minecraft")
             .join("mods")
             .join("coolmod-1.0.0.jar")
             .is_file()
@@ -232,7 +232,7 @@ async fn install_mod_rejects_incompatible_minecraft_version() {
     assert!(err.to_string().contains("1.20.1"), "{err}");
     assert!(
         !Path::new(&instance.game_directory)
-            .join(".minecraft")
+            .join("minecraft")
             .join("mods")
             .join("coolmod-1.0.0.jar")
             .exists()

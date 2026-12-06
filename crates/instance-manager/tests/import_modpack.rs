@@ -319,14 +319,29 @@ async fn import_mrpack_zip_happy_path() {
     let mc = root
         .join("instances")
         .join("integration-pack")
-        .join(".minecraft");
+        .join("minecraft");
     assert_eq!(std::fs::read(mc.join("mods/jei.jar")).unwrap(), mod_bytes);
     assert_eq!(
         std::fs::read_to_string(mc.join("config/pack.cfg")).unwrap(),
         "pack=true"
     );
     assert!(mc.join("options.txt").exists());
-    assert!(mc.join("versions/1.21.1/1.21.1.jar").exists());
+    // The game files are shared, not in the instance.
+    assert!(root.join("meta/versions/1.21.1/1.21.1.jar").exists());
+    assert!(
+        !root
+            .join("instances")
+            .join("integration-pack")
+            .join("versions")
+            .exists()
+    );
+    assert!(
+        !root
+            .join("instances")
+            .join("integration-pack")
+            .join("libraries")
+            .exists()
+    );
 
     let record = manager
         .get_instance_modpack(instance.id)
@@ -441,7 +456,7 @@ async fn import_modrinth_provider_version() {
     let mc = root
         .join("instances")
         .join("from-modrinth")
-        .join(".minecraft");
+        .join("minecraft");
     assert_eq!(std::fs::read(mc.join("mods/jei.jar")).unwrap(), mod_bytes);
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -488,7 +503,7 @@ async fn import_curseforge_zip_without_key_reports_unavailable() {
     // Game + overrides installed; the mod file could not be
     // resolved without a key.
     assert_eq!(instance.install_status, InstallStatus::Installed);
-    let mc = root.join("instances").join("cf-pack").join(".minecraft");
+    let mc = root.join("instances").join("cf-pack").join("minecraft");
     assert!(!mc.join("mods").exists());
     assert_eq!(
         std::fs::read_to_string(mc.join("config/cf.cfg")).unwrap(),

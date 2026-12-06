@@ -35,7 +35,8 @@
 //!    Maven paths) — an install that would crash at launch with
 //!    "Unable to detect the forge installer!" fails here,
 //!    before promotion, instead of being marked installed.
-//! 7. Promote staging into the instance's `.minecraft` directory.
+//! 7. Promote staging into the shared roots (`libraries/` and
+//!    `meta/` under the data root — see `layout::SharedLayout`).
 //! 8. Record the loader files in SQLite and only then mark the
 //!    loader `Installed`.
 //!
@@ -62,14 +63,15 @@
 //! zero; staging is removed only on success.
 //!
 //! `verify_loader_install` is the repair check for a loader
-//! profile already present in the instance's `.minecraft`
-//! directory (for example after a manual install, or a profile
-//! left behind by an interrupted install): it checks the profile
-//! — id, `inheritsFrom`, main class, every library present with
-//! a matching SHA-1 — and only then marks the loader installed.
+//! profile already present in the shared roots (for example after
+//! a manual install, or a profile left behind by an interrupted
+//! install): it checks the profile — id, `inheritsFrom`, main
+//! class, every library present with a matching SHA-1 — and only
+//! then marks the loader installed.
 //! `remove_loader` un-installs a loader (profile directory +
 //! SQLite rows; the shared library files stay, they are reused
-//! by later installs).
+//! by later installs). The shared profile directory itself is
+//! only removed when no other instance uses the same loader.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -94,9 +96,10 @@ use tracing::{info, warn};
 use uuid::Uuid;
 use version_manager::VersionManager;
 
-use crate::install_common::{ByteCounter, ProgressMsg, ProgressReporter, promote_staging};
+use crate::install_common::{ByteCounter, ProgressMsg, ProgressReporter, promote_shared_staging};
 use crate::instance_manager::InstanceManager;
 use crate::job_manager::{EventSink, JobManager};
+use crate::layout::SharedLayout;
 
 /// Loader install errors. Each variant maps to a `LauncherError`
 /// (or a job error with a specific code) when it reaches the job
@@ -181,16 +184,15 @@ fn expected_main_classes(kind: LoaderType) -> &'static [&'static str] {
     }
 }
 
-/// Check a loader profile already present in an instance's
-/// `.minecraft` directory — the checks behind
-/// `verify_loader_install`:
+/// Check a loader profile already present in the shared roots —
+/// the checks behind `verify_loader_install`:
 ///
 /// - profile `id` is the expected one, `inheritsFrom` is the
 ///   game version, `mainClass` is non-empty **and is the main
 ///   class known for that loader** (audit D-10);
-/// - every library with an artifact exists under
-///   `<mc-dir>/libraries`, and matches its SHA-1 when the
-///   profile publishes one.
+/// - every library with an artifact exists under the shared
+///   libraries root, and matches its SHA-1 when the profile
+///   publishes one.
 ///
 /// Returns the libraries that could only be existence-checked
 /// because the profile publishes no SHA-1 for them (audit D-10:
@@ -201,7 +203,7 @@ fn expected_main_classes(kind: LoaderType) -> &'static [&'static str] {
 fn validate_installed_profile(
     profile: &LoaderProfile,
     kind: LoaderType,
-    mc_dir: &Path,
+    libraries_root: &Path,
     expected_profile_id: &str,
     mc_version: &str,
 ) -> std::result::Result<Vec<String>, LauncherError> {
@@ -237,7 +239,7 @@ fn validate_installed_profile(
         let Some(artifact) = library.downloads.as_ref().and_then(|d| d.artifact.as_ref()) else {
             continue;
         };
-        let path = mc_dir.join("libraries").join(&artifact.path);
+        let path = libraries_root.join(&artifact.path);
         if !path.exists() {
             problems.push(format!("missing {}", artifact.path));
             continue;
@@ -378,13 +380,13 @@ impl InstanceManager {
         Ok(job)
     }
 
-    /// Verify a loader profile already present in the
-    /// instance's `.minecraft` directory — the repair check for
-    /// a profile left behind by an interrupted install, or one
-    /// placed there by hand. Also works for Fabric/Quilt
-    /// profiles. Checks the profile JSON (id, `inheritsFrom`,
-    /// main class) and that every library it lists exists with
-    /// a matching SHA-1, then marks the loader installed.
+    /// Verify a loader profile already present in the shared
+    /// roots — the repair check for a profile left behind by an
+    /// interrupted install, or one placed there by hand. Also
+    /// works for Fabric/Quilt profiles. Checks the profile JSON
+    /// (id, `inheritsFrom`, main class) and that every library
+    /// it lists exists with a matching SHA-1, then marks the
+    /// loader installed.
     /// Returns the updated instance.
     pub async fn verify_loader_install(&self, id: Uuid) -> launcher_core::Result<Instance> {
         let mut instance = self.get_instance(id)?;
@@ -400,12 +402,9 @@ impl InstanceManager {
         if instance.loader_install_status == InstallStatus::Installed {
             return Ok(instance);
         }
-        let mc_dir = PathBuf::from(&instance.game_directory).join(".minecraft");
+        let layout = self.layout();
         let pid = profile_id(loader.kind, &instance.game_version, &loader.version);
-        let profile_path = mc_dir
-            .join("versions")
-            .join(&pid)
-            .join(format!("{pid}.json"));
+        let profile_path = layout.version_json(&pid);
         let text = std::fs::read_to_string(&profile_path).map_err(|_| {
             LauncherError::validation(format!(
                 "no loader profile was found at {} — the loader is not installed; \
@@ -419,7 +418,7 @@ impl InstanceManager {
         let unverified = validate_installed_profile(
             &profile,
             loader.kind,
-            &mc_dir,
+            &layout.libraries_root(),
             &pid,
             &instance.game_version,
         )?;
@@ -436,7 +435,7 @@ impl InstanceManager {
             loader_manager::check_wrapper_prerequisites(
                 loader.kind,
                 &profile,
-                &mc_dir,
+                &layout.libraries_root(),
                 &instance.game_version,
                 &loader.version,
             )
@@ -469,6 +468,12 @@ impl InstanceManager {
     /// files stay (later installs reuse them). The Vanilla game
     /// is untouched, and the instance can install another loader
     /// afterwards. Refuses while the game is running.
+    ///
+    /// The shared profile directory (`meta/versions/<pid>`) is
+    /// only removed when no other instance uses the same loader
+    /// — two instances with the same game version and loader
+    /// share one profile. The Forge/NeoForge client-jar Maven
+    /// copy gets the same treatment per Minecraft version.
     pub async fn remove_loader(&self, id: Uuid) -> launcher_core::Result<Instance> {
         let mut instance = self.get_instance(id)?;
         let loader = instance.loader.clone().ok_or_else(|| {
@@ -484,28 +489,32 @@ impl InstanceManager {
                 }
             }
         }
+        let layout = self.layout();
         let pid = profile_id(loader.kind, &instance.game_version, &loader.version);
-        let profile_dir = PathBuf::from(&instance.game_directory)
-            .join(".minecraft")
-            .join("versions")
-            .join(&pid);
-        if profile_dir.exists() {
-            tokio::fs::remove_dir_all(&profile_dir)
-                .await
-                .map_err(|e| LauncherError::Io(e.to_string()))?;
+        if !self.loader_in_use_by_other(id, &instance.game_version, &loader)? {
+            let profile_dir = layout.version_dir(&pid);
+            if profile_dir.exists() {
+                tokio::fs::remove_dir_all(&profile_dir)
+                    .await
+                    .map_err(|e| LauncherError::Io(e.to_string()))?;
+            }
         }
         // Forge/NeoForge: the Vanilla client jar copy at its
         // Maven path (`libraries/com/mojang/minecraft/<mc>/…`)
         // exists only for the wrapper — remove it with the
-        // loader. The Vanilla client at `versions/<mc>/<mc>.jar`
+        // loader, but only when no other Forge/NeoForge
+        // instance for the same Minecraft version still needs
+        // it. The Vanilla client at `meta/versions/<mc>/<mc>.jar`
         // stays. Best effort: a missing copy is not an error.
-        if matches!(loader.kind, LoaderType::Forge | LoaderType::NeoForge) {
-            let client_copy = PathBuf::from(&instance.game_directory)
-                .join(".minecraft")
-                .join("libraries")
-                .join(loader_manager::minecraft_client_maven_path(
-                    &instance.game_version,
-                ));
+        if matches!(loader.kind, LoaderType::Forge | LoaderType::NeoForge)
+            && !self.forge_client_copy_in_use_by_other(id, &instance.game_version)?
+        {
+            let client_copy =
+                layout
+                    .libraries_root()
+                    .join(loader_manager::minecraft_client_maven_path(
+                        &instance.game_version,
+                    ));
             let _ = tokio::fs::remove_file(&client_copy).await;
         }
         let conn = self.connect()?;
@@ -521,8 +530,49 @@ impl InstanceManager {
         Ok(instance)
     }
 
-    /// The installed loader profile of an instance, read from its
-    /// `.minecraft/versions/<profile-id>/<profile-id>.json`.
+    /// Whether another instance still uses the same loader (same
+    /// game version, same loader kind + version, loader
+    /// installed): while it does, the shared profile directory
+    /// must not be deleted.
+    fn loader_in_use_by_other(
+        &self,
+        self_id: Uuid,
+        game_version: &str,
+        loader: &Loader,
+    ) -> launcher_core::Result<bool> {
+        let conn = self.connect()?;
+        let instances = instance_store::list(&conn)?;
+        Ok(instances.iter().any(|i| {
+            i.id != self_id
+                && i.game_version == game_version
+                && i.loader.as_ref() == Some(loader)
+                && i.loader_install_status == InstallStatus::Installed
+        }))
+    }
+
+    /// Whether another installed Forge/NeoForge instance shares
+    /// the Minecraft version (and therefore the client-jar Maven
+    /// copy under `libraries/`).
+    fn forge_client_copy_in_use_by_other(
+        &self,
+        self_id: Uuid,
+        game_version: &str,
+    ) -> launcher_core::Result<bool> {
+        let conn = self.connect()?;
+        let instances = instance_store::list(&conn)?;
+        Ok(instances.iter().any(|i| {
+            i.id != self_id
+                && i.game_version == game_version
+                && i.loader_install_status == InstallStatus::Installed
+                && matches!(
+                    i.loader.as_ref().map(|l| l.kind),
+                    Some(LoaderType::Forge | LoaderType::NeoForge)
+                )
+        }))
+    }
+
+    /// The installed loader profile of an instance, read from the
+    /// shared `meta/` root (`meta/versions/<profile-id>/…`).
     /// Used by the launch path to merge the profile into the
     /// Vanilla version JSON.
     pub(crate) fn load_loader_profile(
@@ -534,11 +584,7 @@ impl InstanceManager {
             .as_ref()
             .ok_or_else(|| LauncherError::validation("this instance has no loader selected"))?;
         let pid = profile_id(loader.kind, &instance.game_version, &loader.version);
-        let path = PathBuf::from(&instance.game_directory)
-            .join(".minecraft")
-            .join("versions")
-            .join(&pid)
-            .join(format!("{pid}.json"));
+        let path = self.layout().version_json(&pid);
         let text = std::fs::read_to_string(&path).map_err(|e| {
             LauncherError::Operation(format!(
                 "could not read the installed loader profile at {}: {e}",
@@ -596,6 +642,7 @@ fn check_java_available(data_root: &Path, required_major: u32) -> launcher_core:
 #[derive(Clone)]
 pub struct LoaderInstaller {
     config: AppConfig,
+    layout: SharedLayout,
     db_path: PathBuf,
     jobs: JobManager,
     sink: Arc<dyn EventSink>,
@@ -615,8 +662,10 @@ impl LoaderInstaller {
         loader_manager: Arc<LoaderManager>,
     ) -> Self {
         let db_path = config.database_path();
+        let layout = SharedLayout::from_config(&config);
         Self {
             config,
+            layout,
             db_path,
             jobs,
             sink,
@@ -787,17 +836,22 @@ impl LoaderInstaller {
     /// after a failure or cancel resumes already-downloaded files
     /// instead of starting from zero. A tree for a different
     /// profile is discarded, so stale files can never be promoted.
+    /// The marker carries the layout version (`shared-layout-v1`):
+    /// a staging tree built by the old per-instance layout (bare
+    /// profile marker) is discarded, because its `.minecraft/`
+    /// tree would promote into the wrong place.
     async fn prepare_staging(&self, staging: &Path, profile_id: &str) -> Result<()> {
         let marker = staging.join(".aether-loader-profile");
+        let expected = format!("shared-layout-v1\n{profile_id}");
         let keep = tokio::fs::read_to_string(&marker)
             .await
-            .map(|text| text.trim() == profile_id)
+            .map(|text| text.trim() == expected)
             .unwrap_or(false);
         if !keep {
             let _ = tokio::fs::remove_dir_all(staging).await;
         }
         tokio::fs::create_dir_all(staging).await?;
-        tokio::fs::write(&marker, profile_id).await?;
+        tokio::fs::write(&marker, expected).await?;
         Ok(())
     }
 
@@ -810,9 +864,12 @@ impl LoaderInstaller {
         staging: &Path,
         cancel: &Arc<AtomicBool>,
     ) -> Result<()> {
-        let mc_dir = staging.join(".minecraft");
-        let game_dir = PathBuf::from(&instance.game_directory);
-        let target_mc = game_dir.join(".minecraft");
+        // Staging mirrors the shared layout: `libraries/` and
+        // `meta/versions/<id>/…` directly under the staging
+        // root, so promotion is a merge into the shared roots
+        // and nothing ever lands in the instance directory.
+        let shared_staging: &Path = staging;
+        let staging_lib_root = shared_staging.join("libraries");
         let profile_id = profile.id.clone();
         let mc_version = instance.game_version.clone();
 
@@ -847,7 +904,7 @@ impl LoaderInstaller {
         );
         let reporter_handle = tokio::spawn(async move { reporter.run().await });
         let counter = Arc::new(ByteCounter::default());
-        let lib_root = mc_dir.join("libraries");
+        let lib_root = staging_lib_root.clone();
 
         self.download_library_list(
             job_id,
@@ -878,28 +935,29 @@ impl LoaderInstaller {
         // Forge/NeoForge: the ForgeWrapper locates the Vanilla
         // client jar at its Maven path under `libraries`
         // (`com/mojang/minecraft/<mc>/minecraft-<mc>-client.jar`),
-        // not at `versions/<mc>/<mc>.jar` — copy the installed
-        // client there so the wrapper can find it at launch.
-        // The copy is recorded below (kind
+        // not at `meta/versions/<mc>/<mc>.jar` — copy the
+        // installed (shared) client there so the wrapper can
+        // find it at launch. The copy is recorded below (kind
         // `loader_minecraft_client`) and removed with the loader.
         let client_copy = if !profile.maven_files.is_empty() {
             self.set_stage(job_id, "Preparando jar do Minecraft")
                 .await?;
             Some(
-                self.stage_minecraft_client_jar(&mc_dir, &target_mc, &mc_version)
+                self.stage_minecraft_client_jar(shared_staging, &mc_version)
                     .await?,
             )
         } else {
             None
         };
 
-        // Extract any loader natives into the staging tree (same
-        // natives directory the Vanilla install uses).
+        // Extract any loader natives into the staging tree (the
+        // shared natives directory for this Minecraft version).
         self.set_stage(job_id, "Extraindo natives do loader")
             .await?;
         let profile_json = profile.to_version_json();
         let resolved = resolve_libraries(&profile_json, Platform::current());
-        let natives_dir = mc_dir
+        let natives_dir = shared_staging
+            .join("meta")
             .join("versions")
             .join(&mc_version)
             .join(format!("{mc_version}-natives"));
@@ -914,7 +972,9 @@ impl LoaderInstaller {
                 .iter()
                 .find(|l| l.name == download.library_name);
             let exclusions = library.map(extract_exclusions).unwrap_or_default();
-            let jar = mc_dir.join("libraries").join(&download.relative_path);
+            let jar = shared_staging
+                .join("libraries")
+                .join(&download.relative_path);
             extract_natives(&jar, &natives_dir, &exclusions)?;
             native_plans.push((jar, exclusions));
         }
@@ -922,7 +982,10 @@ impl LoaderInstaller {
         // Write the normalized profile JSON into staging.
         self.set_stage(job_id, "Escrevendo perfil do loader")
             .await?;
-        let version_dir = mc_dir.join("versions").join(&profile_id);
+        let version_dir = shared_staging
+            .join("meta")
+            .join("versions")
+            .join(&profile_id);
         tokio::fs::create_dir_all(&version_dir).await?;
         let profile_text = serde_json::to_string_pretty(&profile_json)
             .map_err(|e| LoaderInstallError::Launcher(LauncherError::Storage(e.to_string())))?;
@@ -931,7 +994,7 @@ impl LoaderInstaller {
         // Verify: every planned file is re-validated (hash/size)
         // in staging before anything is promoted.
         self.set_stage(job_id, "Validando arquivos").await?;
-        self.verify_staging(profile, &mc_dir, &native_plans, &natives_dir)
+        self.verify_staging(profile, shared_staging, &native_plans, &natives_dir)
             .await?;
         // Forge/NeoForge: the ForgeWrapper's launch prerequisites
         // in staging (main class is the wrapper, `--fml.*`
@@ -944,18 +1007,17 @@ impl LoaderInstaller {
             loader_manager::check_wrapper_prerequisites(
                 loader.kind,
                 profile,
-                &mc_dir,
+                &staging_lib_root,
                 &mc_version,
                 &loader.version,
             )
             .map_err(LoaderInstallError::Loader)?;
         }
 
-        // Promote staging into the instance directory.
+        // Promote staging into the shared roots.
         self.set_stage(job_id, "Instalando arquivos").await?;
         self.check_cancelled(job_id, cancel).await?;
-        tokio::fs::create_dir_all(&target_mc).await?;
-        promote_staging(&mc_dir, &target_mc, &profile_id).await?;
+        promote_shared_staging(shared_staging, self.layout.data_root()).await?;
 
         // Record loader files, then mark the loader installed.
         let mut files = Vec::new();
@@ -998,7 +1060,7 @@ impl LoaderInstaller {
         files.push(InstalledFile::new(
             instance.id,
             "loader_profile",
-            format!("versions/{profile_id}/{profile_id}.json"),
+            format!("meta/versions/{profile_id}/{profile_id}.json"),
             None,
             None,
         ));
@@ -1161,22 +1223,21 @@ impl LoaderInstaller {
     /// Maven path the ForgeWrapper detector expects
     /// (`libraries/com/mojang/minecraft/<mc>/minecraft-<mc>-client.jar`).
     /// Returns the (SHA-1, size) of the copied file for the
-    /// SQLite record. The source is the instance's
-    /// already-installed (and hash-validated) client jar; a
-    /// missing source means the Vanilla install is incomplete
-    /// and the loader install fails honestly.
+    /// SQLite record. The source is the shared, already-installed
+    /// (and hash-validated) client jar; a missing source means
+    /// the Vanilla install is incomplete and the loader install
+    /// fails honestly.
     async fn stage_minecraft_client_jar(
         &self,
-        staging_mc: &Path,
-        target_mc: &Path,
+        staging: &Path,
         mc_version: &str,
     ) -> Result<(String, u64)> {
         let client_path = loader_manager::minecraft_client_maven_path(mc_version);
-        let source = target_mc
-            .join("versions")
-            .join(mc_version)
+        let source = self
+            .layout
+            .version_dir(mc_version)
             .join(format!("{mc_version}.jar"));
-        let destination = staging_mc.join("libraries").join(&client_path);
+        let destination = staging.join("libraries").join(&client_path);
         if !source.is_file() {
             return Err(LoaderInstallError::Launcher(LauncherError::validation(
                 format!(
@@ -1206,23 +1267,23 @@ impl LoaderInstaller {
     async fn verify_staging(
         &self,
         profile: &LoaderProfile,
-        mc_dir: &Path,
+        staging: &Path,
         native_plans: &[(PathBuf, Vec<String>)],
         natives_dir: &Path,
     ) -> Result<()> {
         let profile_id = &profile.id;
         let mut problems: Vec<String> = Vec::new();
-        let version_dir = mc_dir.join("versions").join(profile_id);
+        let version_dir = staging.join("meta").join("versions").join(profile_id);
         let profile_json = version_dir.join(format!("{profile_id}.json"));
         match tokio::fs::read(&profile_json).await {
             Ok(bytes)
                 if !bytes.is_empty()
                     && serde_json::from_slice::<serde_json::Value>(&bytes).is_ok() => {}
-            _ => problems.push(format!("versions/{profile_id}/{profile_id}.json")),
+            _ => problems.push(format!("meta/versions/{profile_id}/{profile_id}.json")),
         }
         for library in profile.libraries.iter().chain(profile.maven_files.iter()) {
             if let Some(artifact) = library.downloads.as_ref().and_then(|d| d.artifact.as_ref()) {
-                let path = mc_dir.join("libraries").join(&artifact.path);
+                let path = staging.join("libraries").join(&artifact.path);
                 let valid = if artifact.sha1.is_empty() {
                     // No upstream hash (see D-7): existence only.
                     path.exists()
@@ -1261,9 +1322,7 @@ impl LoaderInstaller {
         } else {
             // Invalidate the staging tree: a retry must
             // re-download instead of trusting these files.
-            if let Some(staging) = mc_dir.parent() {
-                let _ = tokio::fs::remove_dir_all(staging).await;
-            }
+            let _ = tokio::fs::remove_dir_all(staging).await;
             Err(LoaderInstallError::Launcher(LauncherError::Operation(
                 format!(
                     "loader staging validation failed, {} file(s) invalid: {}",
