@@ -283,6 +283,10 @@ fn kill_game(pid: u32, force: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Unix-only import: `Path` is only used by the `#[cfg(unix)]`
+    // helpers below; without this gate the Windows clippy run
+    // flags it as an unused import (same CI run 47610537823).
+    #[cfg(unix)]
     use std::path::Path;
 
     /// A fake `java`: a copy of `sleep` renamed to `java`, so the
