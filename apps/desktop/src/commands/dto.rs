@@ -560,6 +560,10 @@ pub struct AccountDto {
     pub minecraft_name: String,
     /// Always `"microsoft"` in Phase 4.
     pub account_type: String,
+    /// Full 64x64 skin texture URL from the profile — NOT a
+    /// headshot. The frontend (`AccountAvatar`) crops the head
+    /// region (8,8) out of it; when this is `None` the avatar
+    /// falls back to a head render by UUID.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skin_url: Option<String>,
     /// `active` | `refresh_failed`.
@@ -1199,6 +1203,32 @@ impl LauncherLogContentDto {
             content: content.content.clone(),
             truncated: content.truncated,
             size_bytes: content.size_bytes,
+        }
+    }
+}
+
+/// One log file the game wrote for an instance (see
+/// `list_instance_logs`). `source` is `"game"` for
+/// `<game-dir>/logs/` or `"crash-report"` for
+/// `<game-dir>/crash-reports/`; `modified_at` is RFC 3339 like
+/// the other DTO timestamps.
+#[derive(Debug, Clone, Serialize)]
+pub struct InstanceLogDto {
+    pub api_version: u32,
+    pub name: String,
+    pub size_bytes: u64,
+    pub modified_at: String,
+    pub source: String,
+}
+
+impl InstanceLogDto {
+    pub fn from_file(file: &instance_manager::instance_logs::InstanceLogFile) -> Self {
+        Self {
+            api_version: API_VERSION,
+            name: file.name.clone(),
+            size_bytes: file.size_bytes,
+            modified_at: file.modified_at.to_rfc3339(),
+            source: file.source.as_str().to_string(),
         }
     }
 }

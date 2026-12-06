@@ -104,7 +104,7 @@ export default function App() {
       onToggleTheme={() =>
         setTheme((t) => (t === "dark" ? "light" : "dark"))
       }
-      accountName={defaultAccount?.minecraft_name ?? null}
+      account={defaultAccount}
     >
       {page === "library" && (
         <Library

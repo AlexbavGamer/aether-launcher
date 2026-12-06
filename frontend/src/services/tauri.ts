@@ -12,6 +12,7 @@ import type {
   GameVersionDto,
   ImportModpackInput,
   InstanceDto,
+  InstanceLogDto,
   JavaInstallationDto,
   JavaRuntimeDto,
   JobDto,
@@ -111,6 +112,37 @@ export const api = {
   exportLauncherLog: (fileName: string, outputPath: string) =>
     invoke<FileOutputDto>("export_launcher_log", { fileName, outputPath }),
   openLogsFolder: () => invoke<void>("open_logs_folder"),
+  // Logs que o jogo escreveu para uma instância
+  // (`<game-dir>/logs/` e `<game-dir>/crash-reports/`).
+  // `source` é "game" ou "crash-report".
+  listInstanceLogs: (id: string) =>
+    invoke<InstanceLogDto[]>("list_instance_logs", { id }),
+  readInstanceLog: (
+    id: string,
+    source: string,
+    fileName: string,
+    maxBytes?: number | null,
+  ) =>
+    invoke<LauncherLogContentDto>("read_instance_log", {
+      id,
+      source,
+      fileName,
+      maxBytes: maxBytes ?? null,
+    }),
+  exportInstanceLog: (
+    id: string,
+    source: string,
+    fileName: string,
+    outputPath: string,
+  ) =>
+    invoke<FileOutputDto>("export_instance_log", {
+      id,
+      source,
+      fileName,
+      outputPath,
+    }),
+  openInstanceLogsFolder: (id: string) =>
+    invoke<void>("open_instance_logs_folder", { id }),
   beginAccountLogin: () => invoke<LoginStartDto>("begin_account_login"),
   completeAccountLogin: (codeOrUrl: string) =>
     invoke<AccountDto>("complete_account_login", { codeOrUrl }),

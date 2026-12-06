@@ -133,3 +133,65 @@ impl MinecraftProfile {
             .map(|s| s.url.clone())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn skin(id: &str, state: &str, url: &str) -> MinecraftSkin {
+        MinecraftSkin {
+            id: id.to_string(),
+            state: state.to_string(),
+            url: url.to_string(),
+            variant: None,
+            alias: None,
+        }
+    }
+
+    fn profile(skins: Vec<MinecraftSkin>) -> MinecraftProfile {
+        MinecraftProfile {
+            id: "069a79f444e94726a5befca90e38aaf5".to_string(),
+            name: "Notch".to_string(),
+            skins,
+            capes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn active_skin_url_prefers_the_active_skin() {
+        let p = profile(vec![
+            skin(
+                "1",
+                "INACTIVE",
+                "https://textures.minecraft.net/texture/old",
+            ),
+            skin(
+                "2",
+                "ACTIVE",
+                "https://textures.minecraft.net/texture/active",
+            ),
+        ]);
+        assert_eq!(
+            p.active_skin_url().as_deref(),
+            Some("https://textures.minecraft.net/texture/active")
+        );
+    }
+
+    #[test]
+    fn active_skin_url_falls_back_to_the_first_skin() {
+        let p = profile(vec![skin(
+            "1",
+            "INACTIVE",
+            "https://textures.minecraft.net/texture/only",
+        )]);
+        assert_eq!(
+            p.active_skin_url().as_deref(),
+            Some("https://textures.minecraft.net/texture/only")
+        );
+    }
+
+    #[test]
+    fn active_skin_url_is_none_without_skins() {
+        assert_eq!(profile(vec![]).active_skin_url(), None);
+    }
+}

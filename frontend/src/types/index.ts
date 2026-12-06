@@ -177,6 +177,20 @@ export interface LauncherLogContentDto {
   size_bytes: number;
 }
 
+/** One log file the game wrote for an instance (see
+ * `list_instance_logs`). Mirrors `InstanceLogDto` in
+ * `apps/desktop/src/commands/dto.rs` (api_version 1). */
+export interface InstanceLogDto {
+  api_version: number;
+  name: string;
+  size_bytes: number;
+  /** RFC 3339 timestamp of the last modification. */
+  modified_at: string;
+  /** `"game"` (`<game-dir>/logs/`) or `"crash-report"`
+   * (`<game-dir>/crash-reports/`). */
+  source: "game" | "crash-report";
+}
+
 /** Payload of the `game-log` Tauri event. */
 export interface GameLogEvent {
   event: "game-log";

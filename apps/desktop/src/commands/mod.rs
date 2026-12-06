@@ -600,6 +600,102 @@ pub async fn open_logs_folder(state: State<'_, AppState>) -> CmdResult<()> {
     open_in_file_manager(&dir)
 }
 
+// ----------------------------------------------------------------
+// Logs da instância — página "Logs", aba "Instância".
+//
+// Unlike the launcher logs above (the app's own files in
+// `<data-root>/logs/`), these read the log files the GAME wrote
+// for one instance: `<game-dir>/logs/` (`latest.log`,
+// `debug.log`, rotated) and `<game-dir>/crash-reports/`.
+// Read-only, same as the launcher logs: file names are
+// validated by `crash_log` (bare name only; the resolved path
+// must stay inside the listed directory) and the `source`
+// parameter only ever picks one of the two directories — it
+// can never point the read elsewhere. The live session log
+// stays where it was: `get_game_logs` (buffered stdout/stderr
+// of the current session, plus `game-log` events).
+// ----------------------------------------------------------------
+
+/// Parse the `source` parameter of the instance-log commands:
+/// `"game"` for `<game-dir>/logs/`, `"crash-report"` for
+/// `<game-dir>/crash-reports/`.
+fn parse_instance_log_source(
+    source: &str,
+) -> CmdResult<instance_manager::instance_logs::InstanceLogSource> {
+    instance_manager::instance_logs::InstanceLogSource::parse(source).ok_or_else(|| {
+        CommandError::new(
+            "validation",
+            format!("unknown instance log source: {source}"),
+        )
+    })
+}
+
+/// List the log files the game wrote for an instance:
+/// `latest.log` first, then `debug.log` and the rotated logs
+/// by recency, then the crash reports by recency. An instance
+/// that never ran returns an empty list.
+#[tauri::command]
+pub async fn list_instance_logs(
+    state: State<'_, AppState>,
+    id: String,
+) -> CmdResult<Vec<dto::InstanceLogDto>> {
+    let id = parse_id(&id)?;
+    let files = state.instances.list_instance_logs(id).map_err(map_err)?;
+    Ok(files.iter().map(dto::InstanceLogDto::from_file).collect())
+}
+
+/// Read the tail of one instance log file (same 2 MiB cap and
+/// line-boundary rule as the launcher logs).
+#[tauri::command]
+pub async fn read_instance_log(
+    state: State<'_, AppState>,
+    id: String,
+    source: String,
+    file_name: String,
+    max_bytes: Option<u64>,
+) -> CmdResult<dto::LauncherLogContentDto> {
+    let id = parse_id(&id)?;
+    let source = parse_instance_log_source(&source)?;
+    let max = max_bytes.unwrap_or(launcher_core::crash_log::MAX_LAUNCHER_LOG_READ_BYTES);
+    let content = state
+        .instances
+        .read_instance_log(id, source, &file_name, max)
+        .map_err(map_err)?;
+    Ok(dto::LauncherLogContentDto::from_content(&content))
+}
+
+/// Copy one instance log file to a path the user picked in a
+/// save dialog. Copies raw bytes — the export is the exact
+/// file, not the (possibly truncated, lossy) viewer text.
+#[tauri::command]
+pub async fn export_instance_log(
+    state: State<'_, AppState>,
+    id: String,
+    source: String,
+    file_name: String,
+    output_path: String,
+) -> CmdResult<dto::FileOutputDto> {
+    let id = parse_id(&id)?;
+    let source = parse_instance_log_source(&source)?;
+    let path = state
+        .instances
+        .export_instance_log(id, source, &file_name, std::path::Path::new(&output_path))
+        .map_err(map_err)?;
+    Ok(dto::FileOutputDto {
+        api_version: dto::API_VERSION,
+        path: path.to_string_lossy().to_string(),
+    })
+}
+
+/// Open the instance's `<game-dir>/logs/` directory in the
+/// system file manager.
+#[tauri::command]
+pub async fn open_instance_logs_folder(state: State<'_, AppState>, id: String) -> CmdResult<()> {
+    let id = parse_id(&id)?;
+    let dir = state.instances.instance_logs_dir(id).map_err(map_err)?;
+    open_in_file_manager(&dir)
+}
+
 /// Open a directory in the system file manager (Explorer /
 /// Finder / xdg-open). The caller checks the directory exists
 /// first.

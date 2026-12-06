@@ -1443,9 +1443,30 @@
   word-break: break-all;
 }
 
-/* ---- Logs page (launcher's own logs) ----
+/* ---- Logs page (instance logs + launcher logs) ----
    Two columns: the file list on the left, the viewer on the
    right. The viewer reuses .game-log for the monospace look. */
+.logs-tab-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 12px 0 4px;
+}
+
+.logs-instance-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 12px 0 4px;
+}
+
+.logs-instance-row select {
+  min-width: 220px;
+  max-width: 100%;
+}
+
 .logs-layout {
   display: grid;
   grid-template-columns: 280px minmax(0, 1fr);

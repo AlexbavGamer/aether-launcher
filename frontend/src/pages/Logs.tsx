@@ -1,24 +1,124 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { api, invokeErrorMessage } from "../services/tauri";
-import type { LauncherLogContentDto, LauncherLogDto } from "../types";
+import type {
+  InstanceDto,
+  InstanceLogDto,
+  LauncherLogContentDto,
+  LauncherLogDto,
+} from "../types";
 import { Button } from "../components/common/Button";
 import { formatBytes } from "../components/downloads/DownloadBar";
+import { useLaunch } from "../hooks/useLaunch";
 
 /**
- * Logs do próprio launcher (`<data-root>/logs/`): o arquivo
- * principal `aether.log`, as rotações e os relatórios de
- * encerramento inesperado. Não confundir com os logs do jogo —
- * esses continuam no painel de cada instância, na Biblioteca.
- * Somente leitura: nada aqui escreve ou apaga logs; Exportar
- * só copia o arquivo para um caminho escolhido pelo usuário.
+ * Página de Logs — o foco é o LOG DA INSTÂNCIA: os arquivos
+ * que o jogo escreve em `<instância>/minecraft/logs/`
+ * (`latest.log`, `debug.log`, rotacionados) e os relatórios de
+ * crash em `<instância>/minecraft/crash-reports/`, mais a
+ * sessão atual ao vivo. Os logs do próprio launcher
+ * (`aether.log` etc.) ficam na segunda aba, "Aplicativo", com
+ * o comportamento de antes. Somente leitura: nada aqui escreve
+ * ou apaga logs; Exportar só copia o arquivo para um caminho
+ * escolhido pelo usuário.
  */
+
+type LogTab = "instance" | "app";
+type FilesStatus = "loading" | "ready" | "error";
+
+/** A entrada "Sessão atual (ao vivo)" não é um arquivo. */
+const LIVE_KEY = "__live__";
+
+const LAST_INSTANCE_KEY = "aether-logs-instance";
+
 export function Logs() {
-  const [files, setFiles] = useState<LauncherLogDto[]>([]);
-  const [filesStatus, setFilesStatus] = useState<
-    "loading" | "ready" | "error" | "empty"
-  >("loading");
-  const [filesError, setFilesError] = useState<string | null>(null);
+  const [tab, setTab] = useState<LogTab>("instance");
+  return (
+    <div>
+      <p>
+        Logs do jogo da instância selecionada — `latest.log`, `debug.log` e
+        relatórios de crash — ou os logs do próprio launcher.
+      </p>
+      <div className="logs-tab-row">
+        <div className="filter-tabs" role="tablist" aria-label="Tipo de log">
+          {(
+            [
+              ["instance", "Instância"],
+              ["app", "Aplicativo"],
+            ] as const
+          ).map(([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              role="tab"
+              aria-selected={tab === value}
+              className={`btn btn-small${
+                tab === value ? " filter-tab-active" : ""
+              }`}
+              onClick={() => setTab(value)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+      {tab === "instance" ? <InstanceLogsTab /> : <LauncherLogsTab />}
+    </div>
+  );
+}
+
+// ----------------------------------------------------------------
+// Visualizador genérico (lista de arquivos + busca + copiar +
+// exportar + atualizar), usado pelas duas abas.
+// ----------------------------------------------------------------
+
+interface ViewerFile {
+  key: string;
+  name: string;
+  meta: string;
+  badge?: string;
+  exportable: boolean;
+  /** Origem no backend (só a aba da instância usa). */
+  source?: "game" | "crash-report";
+  /** RFC 3339, para a linha de metadados do conteúdo. */
+  modifiedAt?: string;
+}
+
+interface LogViewerProps {
+  files: ViewerFile[];
+  status: FilesStatus;
+  error: string | null;
+  /** Muda quando o escopo muda (outra instância): reseta a seleção. */
+  scopeKey: string;
+  loadContent: (file: ViewerFile) => Promise<LauncherLogContentDto>;
+  exportFile: (file: ViewerFile, outputPath: string) => Promise<string>;
+  refreshFiles: () => Promise<void>;
+  openFolder: () => Promise<void>;
+  folderLabel: string;
+  emptyMessage: string;
+  /** Chave da entrada ao vivo, quando a aba tem uma. */
+  liveKey?: string;
+  /** Conteúdo da entrada ao vivo, atualizado pelo pai. */
+  liveContent?: LauncherLogContentDto | null;
+  /** Texto extra na linha de metadados quando a entrada ao vivo está selecionada. */
+  liveExtraMeta?: string | null;
+}
+
+function LogViewer({
+  files,
+  status,
+  error,
+  scopeKey,
+  loadContent,
+  exportFile,
+  refreshFiles,
+  openFolder,
+  folderLabel,
+  emptyMessage,
+  liveKey,
+  liveContent,
+  liveExtraMeta,
+}: LogViewerProps) {
   const [selected, setSelected] = useState<string | null>(null);
   const [content, setContent] = useState<LauncherLogContentDto | null>(null);
   const [contentStatus, setContentStatus] = useState<
@@ -32,64 +132,88 @@ export function Logs() {
   const [exportBusy, setExportBusy] = useState(false);
   const [folderError, setFolderError] = useState<string | null>(null);
 
-  // The selected file name is mirrored in a ref so the
-  // refresh flow (list + re-read) always agrees on which file
-  // it is showing, even when the list changes underneath.
+  // The selected file key is mirrored in a ref so the refresh
+  // flow always agrees on which file it is showing, even when
+  // the list changes underneath.
   const selectedRef = useRef<string | null>(null);
 
-  const loadContent = useCallback(async (name: string) => {
-    setContentStatus("loading");
-    setContentError(null);
-    try {
-      const data = await api.readLauncherLog(name);
-      setContent(data);
-      setContentStatus("ready");
-    } catch (err) {
-      setContentError(invokeErrorMessage(err));
-      setContentStatus("error");
-    }
-  }, []);
+  // Callbacks em refs: os efeitos abaixo só dependem da lista
+  // de arquivos, não da identidade das funções do pai.
+  const loadContentRef = useRef(loadContent);
+  loadContentRef.current = loadContent;
+  const refreshFilesRef = useRef(refreshFiles);
+  refreshFilesRef.current = refreshFiles;
 
-  const refreshAll = useCallback(async () => {
-    setFilesStatus("loading");
-    setFilesError(null);
-    setExportMessage(null);
-    setExportError(null);
-    try {
-      const data = await api.listLauncherLogs();
-      setFiles(data);
-      if (data.length === 0) {
-        setFilesStatus("empty");
-        selectedRef.current = null;
-        setSelected(null);
-        setContent(null);
+  const loadFor = useCallback(
+    async (file: ViewerFile) => {
+      if (liveKey && file.key === liveKey) {
+        setContent(liveContent ?? null);
+        setContentStatus(liveContent ? "ready" : "loading");
+        setContentError(null);
         return;
       }
-      setFilesStatus("ready");
-      // Keep the current file when it still exists; the
-      // backend already sorts `aether.log` first.
-      const current = selectedRef.current;
-      const name =
-        current && data.some((f) => f.name === current)
-          ? current
-          : data[0].name;
-      selectedRef.current = name;
-      setSelected(name);
-      await loadContent(name);
-    } catch (err) {
-      setFilesError(invokeErrorMessage(err));
-      setFilesStatus("error");
-    }
-  }, [loadContent]);
+      setContentStatus("loading");
+      setContentError(null);
+      try {
+        const data = await loadContentRef.current(file);
+        setContent(data);
+        setContentStatus("ready");
+      } catch (err) {
+        setContentError(invokeErrorMessage(err));
+        setContentStatus("error");
+      }
+    },
+    [liveKey, liveContent],
+  );
+  const loadForRef = useRef(loadFor);
+  loadForRef.current = loadFor;
 
+  // Reseta a seleção quando o escopo muda (outra instância);
+  // o efeito da lista abaixo escolhe o primeiro arquivo.
+  const scopeRef = useRef(scopeKey);
   useEffect(() => {
-    void refreshAll();
-  }, [refreshAll]);
+    if (scopeRef.current !== scopeKey) {
+      scopeRef.current = scopeKey;
+      selectedRef.current = null;
+      setSelected(null);
+      setContent(null);
+    }
+  }, [scopeKey]);
 
-  function pickFile(name: string) {
-    selectedRef.current = name;
-    setSelected(name);
-    void loadContent(name);
+  // Mantém a seleção quando o arquivo ainda existe, senão
+  // escolhe o primeiro da lista — e (re)lê o conteúdo, o que
+  // também é o que o Atualizar faz depois de relistar.
+  useEffect(() => {
+    if (status !== "ready" || files.length === 0) {
+      selectedRef.current = null;
+      setSelected(null);
+      setContent(null);
+      return;
+    }
+    const current = selectedRef.current;
+    const target =
+      current && files.some((f) => f.key === current)
+        ? current
+        : files[0].key;
+    const file = files.find((f) => f.key === target);
+    if (!file) return;
+    selectedRef.current = target;
+    setSelected(target);
+    void loadForRef.current(file);
+  }, [files, status]);
+
+  // A entrada ao vivo atualiza sozinha quando chegam linhas.
+  useEffect(() => {
+    if (liveKey && selected === liveKey && liveContent) {
+      setContent(liveContent);
+      setContentStatus("ready");
+    }
+  }, [liveContent, liveKey, selected]);
+
+  function pickFile(file: ViewerFile) {
+    selectedRef.current = file.key;
+    setSelected(file.key);
+    void loadFor(file);
   }
 
   // Search filters lines (case-insensitive). The viewer, the
@@ -109,7 +233,7 @@ export function Logs() {
   );
   const visibleText = visibleLines.join("\n");
 
-  const selectedMeta = files.find((f) => f.name === selected) ?? null;
+  const selectedFile = files.find((f) => f.key === selected) ?? null;
 
   async function handleCopy() {
     try {
@@ -128,15 +252,15 @@ export function Logs() {
   }
 
   async function handleExport() {
-    if (!selected) return;
+    if (!selectedFile) return;
     setExportBusy(true);
     setExportError(null);
     setExportMessage(null);
     try {
-      const picked = await saveDialog({ defaultPath: selected });
+      const picked = await saveDialog({ defaultPath: selectedFile.name });
       if (!picked) return; // O usuário cancelou o diálogo.
-      const out = await api.exportLauncherLog(selected, picked);
-      setExportMessage(`Log exportado para ${out.path}`);
+      const out = await exportFile(selectedFile, picked);
+      setExportMessage(`Log exportado para ${out}`);
     } catch (err) {
       setExportError(invokeErrorMessage(err));
     } finally {
@@ -144,10 +268,17 @@ export function Logs() {
     }
   }
 
+  async function handleRefresh() {
+    setExportMessage(null);
+    setExportError(null);
+    await refreshFilesRef.current();
+    // O efeito da lista relê a seleção quando a nova lista chega.
+  }
+
   async function handleOpenFolder() {
     setFolderError(null);
     try {
-      await api.openLogsFolder();
+      await openFolder();
     } catch (err) {
       setFolderError(invokeErrorMessage(err));
     }
@@ -155,11 +286,6 @@ export function Logs() {
 
   return (
     <div>
-      <p>
-        Logs do próprio launcher — o arquivo principal e os relatórios de
-        encerramento inesperado ficam aqui. Os logs do jogo continuam no
-        painel de cada instância, na Biblioteca.
-      </p>
       <div className="toolbar">
         <input
           className="logs-search"
@@ -169,19 +295,22 @@ export function Logs() {
           placeholder="Buscar no log…"
           aria-label="Buscar no log"
         />
-        <Button onClick={() => void refreshAll()}>Atualizar</Button>
+        <Button onClick={() => void handleRefresh()}>Atualizar</Button>
         <Button onClick={() => void handleCopy()} disabled={!content}>
           {copied ? "Copiado!" : "Copiar"}
         </Button>
         <Button
           onClick={() => void handleExport()}
-          disabled={!selected || exportBusy}
+          disabled={!selectedFile || !selectedFile.exportable || exportBusy}
+          title={
+            selectedFile && !selectedFile.exportable
+              ? "A sessão ao vivo não é um arquivo; use Copiar"
+              : undefined
+          }
         >
           Exportar
         </Button>
-        <Button onClick={() => void handleOpenFolder()}>
-          Abrir pasta de logs
-        </Button>
+        <Button onClick={() => void handleOpenFolder()}>{folderLabel}</Button>
       </div>
       {exportMessage && (
         <div className="card state-box" role="status">
@@ -198,7 +327,7 @@ export function Logs() {
           Não foi possível abrir a pasta de logs: {folderError}
         </div>
       )}
-      {filesStatus === "loading" && (
+      {status === "loading" && (
         <div className="grid" aria-label="Carregando logs">
           <div className="card skeleton-card" aria-hidden="true">
             <div className="skeleton skeleton-line" />
@@ -206,18 +335,15 @@ export function Logs() {
           </div>
         </div>
       )}
-      {filesStatus === "error" && (
+      {status === "error" && (
         <div className="card state-box error" role="alert">
-          Não foi possível listar os logs: {filesError}
+          Não foi possível listar os logs: {error}
         </div>
       )}
-      {filesStatus === "empty" && (
-        <div className="card state-box">
-          Nenhum arquivo de log ainda. Eles aparecem aqui quando o launcher
-          escreve o primeiro log.
-        </div>
+      {status === "ready" && files.length === 0 && (
+        <div className="card state-box">{emptyMessage}</div>
       )}
-      {filesStatus === "ready" && (
+      {status === "ready" && files.length > 0 && (
         <div className="logs-layout">
           <div
             className="card logs-file-list"
@@ -226,19 +352,19 @@ export function Logs() {
           >
             {files.map((f) => (
               <button
-                key={f.name}
+                key={f.key}
                 type="button"
                 role="option"
-                aria-selected={selected === f.name}
+                aria-selected={selected === f.key}
                 className={`logs-file-item${
-                  selected === f.name ? " selected" : ""
+                  selected === f.key ? " selected" : ""
                 }`}
-                onClick={() => pickFile(f.name)}
+                onClick={() => pickFile(f)}
               >
                 <span className="logs-file-name">{f.name}</span>
                 <span className="logs-file-meta">
-                  {formatBytes(f.size_bytes)} •{" "}
-                  {formatDate(f.modified_at)}
+                  {f.badge && <span className="badge warning">{f.badge}</span>}{" "}
+                  {f.meta}
                 </span>
               </button>
             ))}
@@ -256,8 +382,11 @@ export function Logs() {
               <>
                 <p className="logs-meta">
                   {content.name} — {formatBytes(content.size_bytes)}
-                  {selectedMeta &&
-                    ` — modificado em ${formatDate(selectedMeta.modified_at)}`}
+                  {selectedFile?.modifiedAt &&
+                    ` — modificado em ${formatDate(selectedFile.modifiedAt)}`}
+                  {selectedFile?.key === liveKey &&
+                    liveExtraMeta &&
+                    ` — ${liveExtraMeta}`}
                   {` — ${visibleLines.length} de ${lines.length} linhas`}
                   {query ? ` (filtro: “${search.trim()}”)` : ""}
                 </p>
@@ -277,6 +406,270 @@ export function Logs() {
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+// ----------------------------------------------------------------
+// Aba "Instância": logs do jogo + sessão ao vivo.
+// ----------------------------------------------------------------
+
+function InstanceLogsTab() {
+  const [instances, setInstances] = useState<InstanceDto[]>([]);
+  const [instancesStatus, setInstancesStatus] = useState<
+    "loading" | "ready" | "error"
+  >("loading");
+  const [instancesError, setInstancesError] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem(LAST_INSTANCE_KEY);
+    } catch {
+      return null;
+    }
+  });
+  const [files, setFiles] = useState<InstanceLogDto[]>([]);
+  const [filesStatus, setFilesStatus] = useState<FilesStatus>("loading");
+  const [filesError, setFilesError] = useState<string | null>(null);
+
+  // Sessão atual ao vivo: linhas bufferizadas via
+  // `get_game_logs` + linhas que chegam pelo evento `game-log`
+  // (o mesmo padrão do painel de detalhes).
+  const { lines, running } = useLaunch(selectedId);
+
+  useEffect(() => {
+    let cancelled = false;
+    void api
+      .getInstances()
+      .then((data) => {
+        if (cancelled) return;
+        setInstances(data);
+        setInstancesStatus("ready");
+        setSelectedId((prev) => {
+          if (prev && data.some((i) => i.id === prev)) return prev;
+          return data.length > 0 ? data[0].id : null;
+        });
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setInstancesError(invokeErrorMessage(err));
+        setInstancesStatus("error");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    try {
+      if (selectedId) localStorage.setItem(LAST_INSTANCE_KEY, selectedId);
+      else localStorage.removeItem(LAST_INSTANCE_KEY);
+    } catch {
+      // Modo privado etc. — a seleção só não é lembrada.
+    }
+  }, [selectedId]);
+
+  const refreshFiles = useCallback(async () => {
+    if (!selectedId) return;
+    setFilesStatus("loading");
+    setFilesError(null);
+    try {
+      const data = await api.listInstanceLogs(selectedId);
+      setFiles(data);
+      setFilesStatus("ready");
+    } catch (err) {
+      setFilesError(invokeErrorMessage(err));
+      setFilesStatus("error");
+    }
+  }, [selectedId]);
+
+  useEffect(() => {
+    setFiles([]);
+    setFilesStatus("loading");
+    setFilesError(null);
+    if (!selectedId) return;
+    void refreshFiles();
+  }, [selectedId, refreshFiles]);
+
+  const liveContent = useMemo<LauncherLogContentDto>(() => {
+    const text = lines.map((l) => l.line).join("\n");
+    return {
+      api_version: 1,
+      name: "Sessão atual (ao vivo)",
+      content:
+        text.length > 0
+          ? text
+          : "Sem saída da sessão atual ainda.\nInicie o jogo nesta instância para ver os logs ao vivo aqui.",
+      truncated: false,
+      size_bytes: new TextEncoder().encode(text).length,
+    };
+  }, [lines]);
+
+  const viewerFiles = useMemo<ViewerFile[]>(
+    () => [
+      {
+        key: LIVE_KEY,
+        name: "Sessão atual (ao vivo)",
+        meta: "Ao vivo",
+        exportable: false,
+      },
+      ...files.map((f) => ({
+        key: `${f.source}:${f.name}`,
+        name: f.name,
+        meta: `${formatBytes(f.size_bytes)} • ${formatDate(f.modified_at)}`,
+        badge: f.source === "crash-report" ? "Crash report" : undefined,
+        exportable: true,
+        source: f.source,
+        modifiedAt: f.modified_at,
+      })),
+    ],
+    [files],
+  );
+
+  const loadContent = useCallback(
+    async (file: ViewerFile) => {
+      if (!selectedId || !file.source) {
+        throw new Error("Nenhuma instância selecionada");
+      }
+      return api.readInstanceLog(selectedId, file.source, file.name);
+    },
+    [selectedId],
+  );
+
+  const exportFile = useCallback(
+    async (file: ViewerFile, outputPath: string) => {
+      if (!selectedId || !file.source) {
+        throw new Error("Nenhuma instância selecionada");
+      }
+      const out = await api.exportInstanceLog(
+        selectedId,
+        file.source,
+        file.name,
+        outputPath,
+      );
+      return out.path;
+    },
+    [selectedId],
+  );
+
+  const openFolder = useCallback(async () => {
+    if (!selectedId) return;
+    await api.openInstanceLogsFolder(selectedId);
+  }, [selectedId]);
+
+  if (instancesStatus === "loading") {
+    return <div className="card state-box">Carregando instâncias…</div>;
+  }
+  if (instancesStatus === "error") {
+    return (
+      <div className="card state-box error" role="alert">
+        Não foi possível listar as instâncias: {instancesError}
+      </div>
+    );
+  }
+  if (instances.length === 0 || !selectedId) {
+    return (
+      <div className="card state-box">
+        Nenhuma instância ainda. Crie uma instância na Biblioteca para ver os
+        logs do jogo aqui.
+      </div>
+    );
+  }
+
+  return (
+    <div>
+      <div className="logs-instance-row">
+        <label htmlFor="logs-instance">Instância</label>
+        <select
+          id="logs-instance"
+          value={selectedId}
+          onChange={(e) => setSelectedId(e.target.value || null)}
+        >
+          {instances.map((i) => (
+            <option key={i.id} value={i.id}>
+              {i.name} — {i.game_version}
+              {i.loader_label ? ` (${i.loader_label})` : ""}
+            </option>
+          ))}
+        </select>
+      </div>
+      <LogViewer
+        files={viewerFiles}
+        status={filesStatus}
+        error={filesError}
+        scopeKey={selectedId}
+        loadContent={loadContent}
+        exportFile={exportFile}
+        refreshFiles={refreshFiles}
+        openFolder={openFolder}
+        folderLabel="Abrir pasta de logs"
+        emptyMessage="Nenhum log do jogo ainda. Rode o jogo uma vez para gerar o latest.log."
+        liveKey={LIVE_KEY}
+        liveContent={liveContent}
+        liveExtraMeta={running ? "Em execução" : "Sem sessão ativa"}
+      />
+    </div>
+  );
+}
+
+// ----------------------------------------------------------------
+// Aba "Aplicativo": logs do próprio launcher, como antes.
+// ----------------------------------------------------------------
+
+function LauncherLogsTab() {
+  const [files, setFiles] = useState<LauncherLogDto[]>([]);
+  const [filesStatus, setFilesStatus] = useState<FilesStatus>("loading");
+  const [filesError, setFilesError] = useState<string | null>(null);
+
+  const refreshFiles = useCallback(async () => {
+    setFilesStatus("loading");
+    setFilesError(null);
+    try {
+      const data = await api.listLauncherLogs();
+      setFiles(data);
+      setFilesStatus("ready");
+    } catch (err) {
+      setFilesError(invokeErrorMessage(err));
+      setFilesStatus("error");
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshFiles();
+  }, [refreshFiles]);
+
+  const viewerFiles = useMemo<ViewerFile[]>(
+    () =>
+      files.map((f) => ({
+        key: f.name,
+        name: f.name,
+        meta: `${formatBytes(f.size_bytes)} • ${formatDate(f.modified_at)}`,
+        exportable: true,
+        modifiedAt: f.modified_at,
+      })),
+    [files],
+  );
+
+  return (
+    <div>
+      <p>
+        Logs do próprio launcher — o arquivo principal e os relatórios de
+        encerramento inesperado ficam aqui.
+      </p>
+      <LogViewer
+        files={viewerFiles}
+        status={filesStatus}
+        error={filesError}
+        scopeKey="app"
+        loadContent={(file) => api.readLauncherLog(file.name)}
+        exportFile={async (file, outputPath) => {
+          const out = await api.exportLauncherLog(file.name, outputPath);
+          return out.path;
+        }}
+        refreshFiles={refreshFiles}
+        openFolder={() => api.openLogsFolder()}
+        folderLabel="Abrir pasta de logs"
+        emptyMessage="Nenhum arquivo de log ainda. Eles aparecem aqui quando o launcher escreve o primeiro log."
+      />
     </div>
   );
 }

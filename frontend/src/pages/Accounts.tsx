@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
-import { Check, Copy, RefreshCw, Trash2, User, UserPlus } from "lucide-react";
+import { Check, Copy, RefreshCw, Trash2, UserPlus } from "lucide-react";
 import { api, invokeErrorMessage } from "../services/tauri";
+import { AccountAvatar } from "../components/common/AccountAvatar";
 import type { AccountDto, DeviceCodeStartDto, LoginStartDto } from "../types";
 
 /**
@@ -255,19 +256,7 @@ export function Accounts() {
                   marginTop: 12,
                 }}
               >
-                {account.skin_url ? (
-                  <img
-                    src={account.skin_url}
-                    alt=""
-                    width={48}
-                    height={48}
-                    style={{ borderRadius: 8 }}
-                  />
-                ) : (
-                  <span className="avatar" aria-hidden="true">
-                    <User size={24} />
-                  </span>
-                )}
+                <AccountAvatar account={account} size={48} />
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <strong>{account.minecraft_name}</strong>{" "}
                   {account.is_default && <span className="badge">Padrão</span>}

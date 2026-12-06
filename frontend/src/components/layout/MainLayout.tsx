@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import type { InstanceDto, JobDto, Page } from "../../types";
+import type { AccountDto, InstanceDto, JobDto, Page } from "../../types";
 import { Header } from "./Header";
 import { Sidebar } from "./Sidebar";
 import { DownloadBar } from "../downloads/DownloadBar";
@@ -19,7 +19,7 @@ export function MainLayout({
   onCloseDetails,
   theme,
   onToggleTheme,
-  accountName,
+  account,
   children,
 }: {
   page: Page;
@@ -35,8 +35,8 @@ export function MainLayout({
   onCloseDetails: () => void;
   theme: "dark" | "light";
   onToggleTheme: () => void;
-  /** Player name of the default Microsoft account, if any. */
-  accountName?: string | null;
+  /** Default Microsoft account, if any. */
+  account?: AccountDto | null;
   children: ReactNode;
 }) {
   const showDetails = page === "library" && selectedInstance !== null;
@@ -59,7 +59,7 @@ export function MainLayout({
         onToggleTheme={onToggleTheme}
       />
       <div className="main">
-        <Header query={query} onQueryChange={onQueryChange} accountName={accountName} />
+        <Header query={query} onQueryChange={onQueryChange} account={account} />
         <main className="content">{children}</main>
         <DownloadBar jobs={jobs} onChanged={onJobsChanged} />
       </div>

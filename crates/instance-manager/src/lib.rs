@@ -8,6 +8,7 @@
 pub mod advanced;
 pub mod install;
 pub mod install_common;
+pub mod instance_logs;
 pub mod instance_manager;
 pub mod job_manager;
 pub mod launch;

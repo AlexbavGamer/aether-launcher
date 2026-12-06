@@ -1,4 +1,6 @@
 import { Search, User } from "lucide-react";
+import type { AccountDto } from "../../types";
+import { AccountAvatar } from "../common/AccountAvatar";
 
 /**
  * Top bar (mockup): centred search, the default Microsoft
@@ -11,12 +13,12 @@ import { Search, User } from "lucide-react";
 export function Header({
   query,
   onQueryChange,
-  accountName,
+  account,
 }: {
   query: string;
   onQueryChange: (value: string) => void;
-  /** Player name of the default Microsoft account, if any. */
-  accountName?: string | null;
+  /** Default Microsoft account, if any. */
+  account?: AccountDto | null;
 }) {
   return (
     <header className="header">
@@ -38,10 +40,14 @@ export function Header({
         </kbd>
       </div>
       <div className="header-user">
-        <span className="avatar" aria-hidden="true">
-          <User size={18} />
-        </span>
-        <span>{accountName ?? "Convidado"}</span>
+        {account ? (
+          <AccountAvatar account={account} size={36} />
+        ) : (
+          <span className="avatar" aria-hidden="true">
+            <User size={18} />
+          </span>
+        )}
+        <span>{account?.minecraft_name ?? "Convidado"}</span>
       </div>
     </header>
   );
