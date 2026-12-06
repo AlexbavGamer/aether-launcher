@@ -6,6 +6,7 @@ import {
   Library,
   Moon,
   Package,
+  ScrollText,
   Settings,
   Sun,
   User,
@@ -19,6 +20,7 @@ const NAV: { id: Page; label: string; icon: typeof Library }[] = [
   { id: "mods", label: "Mods", icon: Gem },
   { id: "downloads", label: "Downloads", icon: Download },
   { id: "accounts", label: "Contas", icon: User },
+  { id: "logs", label: "Logs", icon: ScrollText },
   { id: "settings", label: "Configurações", icon: Settings },
   { id: "about", label: "Sobre", icon: Info },
 ];

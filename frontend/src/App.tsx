@@ -5,6 +5,7 @@ import { Modpacks } from "./pages/Modpacks";
 import { Mods } from "./pages/Mods";
 import { Downloads } from "./pages/Downloads";
 import { Accounts } from "./pages/Accounts";
+import { Logs } from "./pages/Logs";
 import { Settings } from "./pages/Settings";
 import { About } from "./pages/About";
 import { useInstances } from "./hooks/useInstances";
@@ -118,6 +119,7 @@ export default function App() {
       {page === "mods" && <Mods />}
       {page === "downloads" && <Downloads />}
       {page === "accounts" && <Accounts />}
+      {page === "logs" && <Logs />}
       {page === "settings" && <Settings />}
       {page === "about" && <About />}
     </MainLayout>

@@ -127,6 +127,56 @@ export interface GameLogDto {
   timestamp: string;
 }
 
+/** One server saved in an instance's `servers.dat`. Mirrors
+ * `ServerDto` in `apps/desktop/src/commands/dto.rs` (api_version
+ * 1). `icon` is the raw base64 PNG from the file; render it as
+ * `data:image/png;base64,…`. */
+export interface ServerDto {
+  api_version: number;
+  name: string;
+  address: string;
+  port: number;
+  icon?: string | null;
+}
+
+/** Result of a Server List Ping (see `ping_minecraft_server`).
+ * When `online` is false the server did not answer; the other
+ * fields are only present when the server reported them.
+ * Mirrors `ServerStatusDto` in
+ * `apps/desktop/src/commands/dto.rs` (api_version 1). */
+export interface ServerStatusDto {
+  api_version: number;
+  online: boolean;
+  players_online?: number | null;
+  players_max?: number | null;
+  version?: string | null;
+  motd?: string | null;
+  latency_ms?: number | null;
+}
+
+/** One launcher log file in `<data-root>/logs/` (see
+ * `list_launcher_logs`). Mirrors `LauncherLogDto` in
+ * `apps/desktop/src/commands/dto.rs` (api_version 1). */
+export interface LauncherLogDto {
+  api_version: number;
+  name: string;
+  size_bytes: number;
+  /** RFC 3339 timestamp of the last modification. */
+  modified_at: string;
+}
+
+/** Tail of a launcher log file (see `read_launcher_log`).
+ * `truncated` means the file is longer than `content` — export
+ * it to see it whole. Mirrors `LauncherLogContentDto` in
+ * `apps/desktop/src/commands/dto.rs` (api_version 1). */
+export interface LauncherLogContentDto {
+  api_version: number;
+  name: string;
+  content: string;
+  truncated: boolean;
+  size_bytes: number;
+}
+
 /** Payload of the `game-log` Tauri event. */
 export interface GameLogEvent {
   event: "game-log";
@@ -196,6 +246,7 @@ export type Page =
   | "mods"
   | "downloads"
   | "accounts"
+  | "logs"
   | "settings"
   | "about";
 
@@ -331,6 +382,22 @@ export interface ModDto {
   source: string;
   enabled: boolean;
   size_bytes: number;
+}
+
+/** One installed mod and its update state (see `check_mod_updates`).
+ * `status` is `up_to_date` | `update_available` | `unknown`;
+ * `unknown` means the origin could not be established (with a
+ * `reason`) and no update is offered — never a guessed update. */
+export interface ModUpdateDto {
+  api_version: number;
+  file_name: string;
+  name: string;
+  status: string;
+  provider?: string | null;
+  project_id?: string | null;
+  latest_version_id?: string | null;
+  latest_version_number?: string | null;
+  reason?: string | null;
 }
 
 /** One resource pack. */

@@ -48,7 +48,7 @@
 
 use std::alloc::Layout;
 use std::fs::{File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -57,6 +57,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+use crate::LauncherError;
 
 /// Milliseconds since the Unix epoch (best effort: 0 on clock
 /// failure).
@@ -82,6 +84,182 @@ pub fn ensure_logs_dir(data_root: &Path) -> io::Result<PathBuf> {
     let dir = logs_dir(data_root);
     std::fs::create_dir_all(&dir)?;
     Ok(dir)
+}
+
+/// Maximum bytes a single log read returns to the Logs page
+/// (2 MiB). Log files rotate at 10 MiB, so a whole-file read
+/// could hand the frontend five times that; the tail is what
+/// the user actually needs, and the full file is one Export
+/// away.
+pub const MAX_LAUNCHER_LOG_READ_BYTES: u64 = 2 << 20;
+
+/// One log file in `<data-root>/logs/`, for the Logs page.
+#[derive(Debug, Clone)]
+pub struct LauncherLogFile {
+    pub name: String,
+    pub size_bytes: u64,
+    pub modified_at: DateTime<Utc>,
+}
+
+/// The tail of a log file, as shown by the Logs page. `content`
+/// is lossy UTF-8 (a log byte stream is not guaranteed to be
+/// valid UTF-8); `truncated` says the file is longer than the
+/// returned tail.
+#[derive(Debug, Clone)]
+pub struct LauncherLogContent {
+    pub name: String,
+    pub content: String,
+    pub size_bytes: u64,
+    pub truncated: bool,
+}
+
+/// Validate a log file name from the UI. Only a bare file name
+/// is accepted: no separators, no parent references, no NUL —
+/// the resolved path is always a direct child of the logs
+/// directory, so a crafted name can never read (or export) a
+/// file outside it. The content itself is never executed.
+pub fn validate_launcher_log_name(name: &str) -> crate::Result<()> {
+    if name.is_empty() {
+        return Err(LauncherError::validation("empty log file name"));
+    }
+    if name.contains('/') || name.contains('\\') || name.contains('\0') {
+        return Err(LauncherError::validation(format!(
+            "invalid log file name: {name}"
+        )));
+    }
+    if name == "." || name == ".." {
+        return Err(LauncherError::validation(format!(
+            "invalid log file name: {name}"
+        )));
+    }
+    // Catches a trailing separator or any other form that is
+    // not exactly one file name component.
+    if Path::new(name).file_name().map(|f| f.to_string_lossy()) != Some(name.into()) {
+        return Err(LauncherError::validation(format!(
+            "invalid log file name: {name}"
+        )));
+    }
+    Ok(())
+}
+
+/// Resolve a validated log file name to its path inside the
+/// logs directory, rejecting anything that does not stay there.
+/// The canonicalization check also defeats symlinks planted
+/// inside the logs directory that point elsewhere.
+fn resolve_launcher_log_path(logs_dir: &Path, name: &str) -> crate::Result<PathBuf> {
+    validate_launcher_log_name(name)?;
+    let candidate = logs_dir.join(name);
+    if !candidate.exists() {
+        return Err(LauncherError::Io(format!("log file not found: {name}")));
+    }
+    let canonical_dir = logs_dir
+        .canonicalize()
+        .map_err(|err| LauncherError::Io(format!("cannot resolve logs directory: {err}")))?;
+    let canonical = candidate
+        .canonicalize()
+        .map_err(|err| LauncherError::Io(format!("cannot resolve log file: {err}")))?;
+    if canonical.parent() != Some(canonical_dir.as_path()) {
+        return Err(LauncherError::validation(format!(
+            "log file is outside the logs directory: {name}"
+        )));
+    }
+    Ok(canonical)
+}
+
+/// List the log files in `<data-root>/logs/`: `aether.log`
+/// first, then newest first. Subdirectories and symlinks are
+/// skipped (a symlink is never a log the launcher wrote). A
+/// missing logs directory is an empty list, not an error — the
+/// app creates it on startup, but the page must not fail
+/// before the first log line is written.
+pub fn list_launcher_logs(logs_dir: &Path) -> crate::Result<Vec<LauncherLogFile>> {
+    let entries = match std::fs::read_dir(logs_dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(err.into()),
+    };
+    let mut files = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        if !file_type.is_file() {
+            continue;
+        }
+        let metadata = entry.metadata()?;
+        let modified_at = metadata
+            .modified()
+            .map(DateTime::<Utc>::from)
+            .unwrap_or(DateTime::<Utc>::from(UNIX_EPOCH));
+        files.push(LauncherLogFile {
+            name: entry.file_name().to_string_lossy().to_string(),
+            size_bytes: metadata.len(),
+            modified_at,
+        });
+    }
+    files.sort_by(|a, b| {
+        // `aether.log` is the live log and the one the user
+        // almost always wants; everything else by recency.
+        match (a.name.as_str(), b.name.as_str()) {
+            ("aether.log", "aether.log") => std::cmp::Ordering::Equal,
+            ("aether.log", _) => std::cmp::Ordering::Less,
+            (_, "aether.log") => std::cmp::Ordering::Greater,
+            _ => b
+                .modified_at
+                .cmp(&a.modified_at)
+                .then_with(|| a.name.cmp(&b.name)),
+        }
+    });
+    Ok(files)
+}
+
+/// Read the tail of a log file: at most `max_bytes` bytes from
+/// the end (clamped to [`MAX_LAUNCHER_LOG_READ_BYTES`]), starting
+/// at a line boundary so the viewer never opens mid-line. The
+/// whole file is read only when it fits in the cap.
+pub fn read_launcher_log_tail(
+    logs_dir: &Path,
+    name: &str,
+    max_bytes: u64,
+) -> crate::Result<LauncherLogContent> {
+    let path = resolve_launcher_log_path(logs_dir, name)?;
+    let mut file = File::open(&path)?;
+    let size_bytes = file.metadata()?.len();
+    let cap = max_bytes.clamp(1, MAX_LAUNCHER_LOG_READ_BYTES);
+    let truncated = size_bytes > cap;
+    let mut bytes = Vec::new();
+    if truncated {
+        file.seek(SeekFrom::Start(size_bytes - cap))?;
+        file.read_to_end(&mut bytes)?;
+        // Drop the partial first line: the window starts in
+        // the middle of a line unless it happens to land on a
+        // boundary. A window with no newline at all is a single
+        // very long line — keep it whole.
+        if let Some(pos) = bytes.iter().position(|b| *b == b'\n') {
+            bytes.drain(..=pos);
+        }
+    } else {
+        file.read_to_end(&mut bytes)?;
+    }
+    Ok(LauncherLogContent {
+        name: name.to_string(),
+        content: String::from_utf8_lossy(&bytes).into_owned(),
+        size_bytes,
+        truncated,
+    })
+}
+
+/// Copy a log file to a user-chosen destination (the Export
+/// button: the user picks the path in a save dialog). Copies
+/// raw bytes, so the export is the exact file — including any
+/// bytes the viewer shows lossy. Returns the destination path.
+pub fn export_launcher_log(
+    logs_dir: &Path,
+    name: &str,
+    output_path: &Path,
+) -> crate::Result<PathBuf> {
+    let source = resolve_launcher_log_path(logs_dir, name)?;
+    std::fs::copy(&source, output_path)?;
+    Ok(output_path.to_path_buf())
 }
 
 /// Append writer for the log file, rotating by size. When the
@@ -704,6 +882,181 @@ mod tests {
         // down cleanly, so there is nothing to report.
         mark_clean_shutdown(&logs).unwrap();
         assert!(check_unexpected_exit(&logs).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---- Logs page (list / tail / export) ----
+
+    #[test]
+    fn launcher_log_name_validation() {
+        for valid in [
+            "aether.log",
+            "aether.log.1",
+            "crash-123456789.log",
+            "alloc-error-123.log",
+            "last-step.json",
+            "shutdown-clean",
+        ] {
+            assert!(
+                validate_launcher_log_name(valid).is_ok(),
+                "{valid} should be a valid log file name"
+            );
+        }
+        for invalid in [
+            "",
+            ".",
+            "..",
+            "a/b",
+            "a\\b",
+            "a\0b",
+            "/etc/passwd",
+            "../aether.log",
+            "aether.log/",
+            "logs/aether.log",
+        ] {
+            assert!(
+                validate_launcher_log_name(invalid).is_err(),
+                "{invalid:?} should be rejected as a log file name"
+            );
+        }
+    }
+
+    #[test]
+    fn launcher_log_list_orders_aether_first_then_newest() {
+        let dir = temp_dir("aether-logs-list");
+        let logs = dir.join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        // aether.log is created FIRST (oldest) on purpose: it
+        // must still sort first; the rest sort by recency.
+        std::fs::write(logs.join("aether.log"), b"live").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        std::fs::write(logs.join("crash-111.log"), b"old crash").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        std::fs::write(logs.join("crash-222.log"), b"new crash").unwrap();
+        // A subdirectory and a symlink are not log files.
+        std::fs::create_dir_all(logs.join("subdir")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(logs.join("aether.log"), logs.join("link.log")).unwrap();
+        #[cfg(windows)]
+        let _ = std::os::windows::fs::symlink_file(logs.join("aether.log"), logs.join("link.log"));
+        let listed = list_launcher_logs(&logs).unwrap();
+        let names: Vec<&str> = listed.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["aether.log", "crash-222.log", "crash-111.log"]);
+        assert_eq!(listed[0].size_bytes, 4);
+        // A missing logs directory lists as empty, not an error.
+        assert!(
+            list_launcher_logs(&dir.join("no-such-dir"))
+                .unwrap()
+                .is_empty()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn launcher_log_tail_reads_small_files_whole() {
+        let dir = temp_dir("aether-logs-tail-small");
+        let logs = dir.join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        std::fs::write(logs.join("aether.log"), "linha um\nlinha dois\n").unwrap();
+        let read = read_launcher_log_tail(&logs, "aether.log", 1024).unwrap();
+        assert_eq!(read.content, "linha um\nlinha dois\n");
+        assert!(!read.truncated);
+        assert_eq!(read.size_bytes, 20);
+        // An empty file reads as an empty tail.
+        std::fs::write(logs.join("empty.log"), b"").unwrap();
+        let read = read_launcher_log_tail(&logs, "empty.log", 1024).unwrap();
+        assert_eq!(read.content, "");
+        assert!(!read.truncated);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn launcher_log_tail_limits_to_max_bytes_and_starts_on_a_line() {
+        let dir = temp_dir("aether-logs-tail-big");
+        let logs = dir.join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        let mut text = String::new();
+        for i in 0..20 {
+            text.push_str(&format!("linha {i:02}\n"));
+        }
+        std::fs::write(logs.join("aether.log"), &text).unwrap();
+        let total = text.len() as u64; // 20 lines x 9 bytes = 180
+        let read = read_launcher_log_tail(&logs, "aether.log", 50).unwrap();
+        assert!(read.truncated);
+        assert_eq!(read.size_bytes, total);
+        // The tail ends with the file's last line and starts at
+        // a line boundary — never mid-line.
+        assert!(read.content.ends_with("linha 19\n"));
+        assert!(read.content.starts_with("linha "));
+        assert!(read.content.len() <= 50);
+        for line in read.content.lines() {
+            assert!(line.starts_with("linha "), "partial line leaked: {line:?}");
+        }
+        // Non-UTF-8 bytes are shown lossy, never an error.
+        std::fs::write(
+            logs.join("binary.log"),
+            [0xFF, 0xFE, b'\n', b'a', b'b', b'\n'],
+        )
+        .unwrap();
+        let read = read_launcher_log_tail(&logs, "binary.log", 1024).unwrap();
+        assert!(read.content.contains("ab\n"));
+        assert!(!read.truncated);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn launcher_log_tail_rejects_traversal_and_missing_files() {
+        let dir = temp_dir("aether-logs-tail-reject");
+        let logs = dir.join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        std::fs::write(logs.join("aether.log"), b"ok").unwrap();
+        assert!(read_launcher_log_tail(&logs, "../aether.log", 1024).is_err());
+        assert!(read_launcher_log_tail(&logs, "a/b.log", 1024).is_err());
+        assert!(read_launcher_log_tail(&logs, "missing.log", 1024).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn launcher_log_tail_rejects_symlink_pointing_outside() {
+        let dir = temp_dir("aether-logs-tail-link");
+        let logs = dir.join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        let outside = dir.join("outside.log");
+        std::fs::write(&outside, b"secret").unwrap();
+        // Symlink creation is platform-specific; on Windows it
+        // also needs the privilege (Developer Mode / admin), so
+        // a machine without it skips the test instead of
+        // failing it.
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, logs.join("evil.log")).unwrap();
+        #[cfg(windows)]
+        {
+            if std::os::windows::fs::symlink_file(&outside, logs.join("evil.log")).is_err() {
+                eprintln!("skipping symlink test: cannot create symlinks on this machine");
+                let _ = std::fs::remove_dir_all(&dir);
+                return;
+            }
+        }
+        let err = read_launcher_log_tail(&logs, "evil.log", 1024).unwrap_err();
+        assert!(
+            err.to_string().contains("outside the logs directory"),
+            "unexpected error: {err}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn launcher_log_export_copies_exact_bytes() {
+        let dir = temp_dir("aether-logs-export");
+        let logs = dir.join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        let bytes = [0xFF, b'a', b'\n', b'b'];
+        std::fs::write(logs.join("aether.log"), bytes).unwrap();
+        let dest = dir.join("copy.log");
+        let out = export_launcher_log(&logs, "aether.log", &dest).unwrap();
+        assert_eq!(out, dest);
+        assert_eq!(std::fs::read(&dest).unwrap(), bytes);
+        assert!(export_launcher_log(&logs, "../aether.log", &dest).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

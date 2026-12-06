@@ -133,6 +133,36 @@ impl ModrinthClient {
                 url: url.to_string(),
                 message: e.to_string(),
             })?;
+        self.read_json_response(response, url).await
+    }
+
+    /// POST a JSON body and parse a JSON response (same status
+    /// and size-cap handling as `get_json`).
+    async fn post_json<B: serde::Serialize, T: serde::de::DeserializeOwned>(
+        &self,
+        url: &str,
+        body: &B,
+    ) -> Result<T> {
+        self.check_url(url)?;
+        let response =
+            self.client
+                .post(url)
+                .json(body)
+                .send()
+                .await
+                .map_err(|e| ModpackError::Network {
+                    provider: "modrinth".to_string(),
+                    url: url.to_string(),
+                    message: e.to_string(),
+                })?;
+        self.read_json_response(response, url).await
+    }
+
+    async fn read_json_response<T: serde::de::DeserializeOwned>(
+        &self,
+        response: reqwest::Response,
+        url: &str,
+    ) -> Result<T> {
         let status = response.status();
         if status.as_u16() == 404 {
             return Err(ModpackError::NotFound(url.to_string()));
@@ -284,6 +314,35 @@ impl ModpackProvider for ModrinthClient {
                 .to_string(),
         ))
     }
+
+    /// Identify files by SHA-1 (`POST /v2/version_files`,
+    /// one request for all hashes). The response maps each
+    /// known hash to its full version object, including the
+    /// project id — hashes the API does not know are simply
+    /// absent from the map, which the caller reports as
+    /// "unknown origin" rather than an error.
+    async fn versions_by_hash(
+        &self,
+        sha1s: &[String],
+    ) -> Result<std::collections::HashMap<String, ModpackVersion>> {
+        if sha1s.is_empty() {
+            return Ok(std::collections::HashMap::new());
+        }
+        let url = format!("{}/v2/version_files", self.base_url);
+        let body = serde_json::json!({
+            "hashes": sha1s,
+            "algorithm": "sha1",
+        });
+        let found: std::collections::HashMap<String, VersionResponse> =
+            self.post_json(&url, &body).await?;
+        Ok(found
+            .into_iter()
+            .map(|(hash, version)| {
+                let project_id = version.project_id.clone();
+                (hash, version.into_version(&project_id))
+            })
+            .collect())
+    }
 }
 
 fn url_encode(value: &str) -> String {
@@ -405,10 +464,19 @@ impl ProjectResponse {
 struct VersionResponse {
     #[serde(default)]
     id: String,
+    /// Present on the version-files endpoint (and on single
+    /// version lookups); empty on the project-versions list,
+    /// where the caller supplies the project id.
+    #[serde(default)]
+    project_id: String,
     #[serde(default)]
     name: String,
     #[serde(default)]
     version_number: String,
+    /// RFC 3339 publish time, used to order versions when the
+    /// installed one is not in the compatible list.
+    #[serde(default)]
+    date_published: Option<String>,
     #[serde(default)]
     game_versions: Vec<String>,
     #[serde(default)]
@@ -444,7 +512,11 @@ impl VersionResponse {
     fn into_version(self, project_id: &str) -> ModpackVersion {
         ModpackVersion {
             provider: ProviderKind::Modrinth,
-            project_id: project_id.to_string(),
+            project_id: if self.project_id.is_empty() {
+                project_id.to_string()
+            } else {
+                self.project_id
+            },
             version_id: self.id,
             version_number: self.version_number,
             name: if self.name.trim().is_empty() {
@@ -458,6 +530,7 @@ impl VersionResponse {
                 .iter()
                 .filter_map(|l| parse_loader(l))
                 .collect(),
+            date_published: self.date_published,
             files: {
                 let mut files: Vec<(bool, ModpackFile)> = self
                     .files
@@ -674,5 +747,44 @@ mod tests {
             client.get_file("1", "2").await,
             Err(ModpackError::Unsupported(_))
         ));
+    }
+
+    /// The version-files endpoint answers with a map from the
+    /// looked-up hash to the full version object (including
+    /// its project id and publish date); hashes it does not
+    /// know are absent from the map.
+    const VERSION_FILES_JSON: &str = r#"{
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
+            "id": "v1", "project_id": "abc123", "name": "Cool Mod 1.0.0",
+            "version_number": "1.0.0", "date_published": "2024-01-01T00:00:00.000000Z",
+            "game_versions": ["1.21.1"], "loaders": ["fabric"],
+            "files": [{"hashes": {"sha1": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+                       "url": "https://cdn.modrinth.com/data/abc123/cool-mod-1.0.0.jar",
+                       "filename": "cool-mod-1.0.0.jar", "primary": true, "size": 1234}]
+        }
+    }"#;
+
+    #[test]
+    fn version_files_response_maps_hash_to_version() {
+        let mut found: std::collections::HashMap<String, VersionResponse> =
+            serde_json::from_str(VERSION_FILES_JSON).unwrap();
+        assert_eq!(found.len(), 1);
+        let version = found
+            .remove("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+            .unwrap();
+        // into_version needs the project id from the response
+        // itself here (the list endpoint gets it from the URL).
+        let mapped = version.into_version("");
+        assert_eq!(mapped.project_id, "abc123");
+        assert_eq!(mapped.version_id, "v1");
+        assert_eq!(
+            mapped.date_published.as_deref(),
+            Some("2024-01-01T00:00:00.000000Z")
+        );
+        assert_eq!(mapped.files.len(), 1);
+        assert_eq!(
+            mapped.files[0].sha1.as_deref(),
+            Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        );
     }
 }

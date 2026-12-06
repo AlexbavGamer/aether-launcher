@@ -156,6 +156,17 @@ impl ModpackManager {
             .await
     }
 
+    /// Identify installed files by SHA-1 on one provider (see
+    /// `ModpackProvider::versions_by_hash`).
+    pub async fn versions_by_hash(
+        &self,
+        kind: ProviderKind,
+        sha1s: &[String],
+    ) -> Result<std::collections::HashMap<String, ModpackVersion>> {
+        let provider = self.require_provider(kind)?;
+        provider.versions_by_hash(sha1s).await
+    }
+
     fn require_provider(&self, kind: ProviderKind) -> Result<Arc<dyn ModpackProvider>> {
         match self.provider(kind) {
             Some(provider) => {

@@ -33,7 +33,7 @@ use launch_engine::{
     AuthInfo, GameEvent, GameHandle, GameLogLine, LaunchRequest, build_launch_command, launch,
 };
 use launcher_core::{
-    EventPayload, InstallStatus, Instance, JobType, LauncherError, Platform, Result,
+    EventPayload, InstallStatus, Instance, JobType, LauncherError, Platform, Result, ServerAddress,
 };
 use metadata_parser::{VersionJson, parse_version_json_with_options};
 use tokio::sync::RwLock;
@@ -189,6 +189,18 @@ impl InstanceManager {
     /// base + loader profile: loader main class, libraries and
     /// arguments); otherwise it launches Vanilla.
     pub async fn launch_instance(&self, id: Uuid) -> Result<launcher_core::Job> {
+        self.launch_instance_on_server(id, None).await
+    }
+
+    /// Launch the game for an instance, optionally direct-
+    /// connecting to a server (`--server <host> --port <port>`,
+    /// appended after the instance's own game arguments). `None`
+    /// launches normally, as before.
+    pub async fn launch_instance_on_server(
+        &self,
+        id: Uuid,
+        server: Option<ServerAddress>,
+    ) -> Result<launcher_core::Job> {
         let instance = self.get_instance(id)?;
         if instance.loader.is_some() && instance.loader_install_status != InstallStatus::Installed {
             return Err(LauncherError::validation(
@@ -254,6 +266,7 @@ impl InstanceManager {
             game_dir: &crate::layout::SharedLayout::game_dir(&instance),
             auth: &auth,
             platform: Platform::current(),
+            quick_join: server.as_ref(),
         };
         let command = build_launch_command(&request).map_err(|e| {
             LauncherError::validation(format!("could not build the launch command: {e}"))

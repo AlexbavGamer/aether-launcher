@@ -124,29 +124,7 @@ impl super::InstanceManager {
         // versions / loaders must include this instance's; a
         // version that declares neither is taken as-is (some
         // providers leave them blank).
-        if !version.game_versions.is_empty()
-            && !version.game_versions.contains(&instance.game_version)
-        {
-            return Err(LauncherError::validation(format!(
-                "version {} of this mod is for Minecraft {}, not {}",
-                version.version_number,
-                version.game_versions.join(", "),
-                instance.game_version
-            )));
-        }
-        if !version.loaders.is_empty() && !version.loaders.contains(&loader_kind) {
-            return Err(LauncherError::validation(format!(
-                "version {} of this mod is for {}, not {}",
-                version.version_number,
-                version
-                    .loaders
-                    .iter()
-                    .map(|l| l.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", "),
-                loader_kind.as_str()
-            )));
-        }
+        assert_mod_version_compatible(version, &instance.game_version, loader_kind)?;
         // The first file is the install candidate: Modrinth
         // orders the author's primary file first, CurseForge
         // versions carry exactly one file.
@@ -196,7 +174,45 @@ impl super::InstanceManager {
         let _ = std::fs::remove_dir(downloaded.parent().unwrap_or(Path::new("")));
         Ok(installed?)
     }
+}
 
+/// A provider version is compatible with an instance when it
+/// declares the instance's Minecraft version and loader — or
+/// declares neither (some providers leave them blank, and such
+/// a version is taken as-is). Shared by `install_mod` and the
+/// mod updater so both refuse the same mismatches.
+pub(crate) fn assert_mod_version_compatible(
+    version: &modpack_manager::ModpackVersion,
+    game_version: &str,
+    loader_kind: launcher_core::LoaderType,
+) -> Result<()> {
+    if !version.game_versions.is_empty()
+        && !version.game_versions.contains(&game_version.to_string())
+    {
+        return Err(LauncherError::validation(format!(
+            "version {} of this mod is for Minecraft {}, not {}",
+            version.version_number,
+            version.game_versions.join(", "),
+            game_version
+        )));
+    }
+    if !version.loaders.is_empty() && !version.loaders.contains(&loader_kind) {
+        return Err(LauncherError::validation(format!(
+            "version {} of this mod is for {}, not {}",
+            version.version_number,
+            version
+                .loaders
+                .iter()
+                .map(|l| l.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+            loader_kind.as_str()
+        )));
+    }
+    Ok(())
+}
+
+impl super::InstanceManager {
     // ------------------------------------------------------------
     // Resource packs
     // ------------------------------------------------------------

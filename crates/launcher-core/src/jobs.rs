@@ -19,6 +19,9 @@ pub enum JobType {
     InstallModpack,
     Download,
     Launch,
+    /// Update installed mods of an instance to their newest
+    /// compatible versions (mod updater).
+    UpdateMods,
 }
 
 impl JobType {
@@ -31,6 +34,7 @@ impl JobType {
             Self::InstallModpack => "install_modpack",
             Self::Download => "download",
             Self::Launch => "launch",
+            Self::UpdateMods => "update_mods",
         }
     }
 
@@ -46,6 +50,7 @@ impl JobType {
             "install_modpack" => Some(Self::InstallModpack),
             "download" => Some(Self::Download),
             "launch" => Some(Self::Launch),
+            "update_mods" => Some(Self::UpdateMods),
             _ => None,
         }
     }

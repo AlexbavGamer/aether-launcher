@@ -596,6 +596,10 @@ impl FileData {
             game_versions,
             loaders,
             files,
+            // CurseForge does not report a publish time in the
+            // file payloads used here; the updater only relies
+            // on dates for Modrinth versions.
+            date_published: None,
         }
     }
 

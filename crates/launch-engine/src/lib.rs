@@ -40,7 +40,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use launcher_core::{Instance, LoaderType, Platform};
+use launcher_core::{Instance, LoaderType, Platform, ServerAddress};
 use library_resolver::resolve_libraries;
 use metadata_parser::{VersionJson, expand_arguments};
 use serde::{Deserialize, Serialize};
@@ -196,6 +196,11 @@ pub struct LaunchRequest<'a> {
     pub game_dir: &'a Path,
     pub auth: &'a AuthInfo,
     pub platform: Platform,
+    /// Direct-connect target for a quick join (the server the
+    /// user picked in the UI). Appended AFTER the instance's own
+    /// game arguments, so it wins if the instance also carries a
+    /// `--server` argument. `None` launches normally.
+    pub quick_join: Option<&'a ServerAddress>,
 }
 
 /// The built command: executable + argument vector + working
@@ -427,6 +432,15 @@ pub fn build_launch_command(request: &LaunchRequest<'_>) -> Result<LaunchCommand
         game_args.push(resolution.width.to_string());
         game_args.push("--height".to_string());
         game_args.push(resolution.height.to_string());
+    }
+    // Quick join: direct-connect to the chosen server. Appended
+    // last so it wins over any `--server` in the instance's own
+    // game arguments.
+    if let Some(server) = request.quick_join {
+        game_args.push("--server".to_string());
+        game_args.push(server.host.clone());
+        game_args.push("--port".to_string());
+        game_args.push(server.port.to_string());
     }
     args.extend(game_args);
 
@@ -807,6 +821,7 @@ mod tests {
                 os: Os::Linux,
                 arch: Arch::X86_64,
             },
+            quick_join: None,
         }
     }
 
@@ -962,6 +977,35 @@ mod tests {
         assert_eq!(args[w + 1], "1280");
         let h = args.iter().position(|a| a == "--height").unwrap();
         assert_eq!(args[h + 1], "720");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_command_appends_quick_join_last() {
+        let dir = std::env::temp_dir().join("aether-launch-test-java6");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let java = dir.join("java");
+        std::fs::write(&java, b"").unwrap();
+        let version = fixture_version();
+        let mut instance = test_instance();
+        // Even when the instance itself carries a `--server`
+        // argument, the quick-join target appended last wins.
+        instance.game_arguments = vec!["--server".to_string(), "old.example.com".to_string()];
+        let auth = AuthInfo::offline("Player");
+        let server = ServerAddress::parse("mc.example.com:25570").unwrap();
+        let mut req = request(&version, &instance, &auth);
+        req.java_executable = &java;
+        req.quick_join = Some(&server);
+        let command = build_launch_command(&req).unwrap();
+        let args = &command.args;
+        let pos = args.iter().rposition(|a| a == "--server").unwrap();
+        assert_eq!(args[pos + 1], "mc.example.com");
+        assert_eq!(args[pos + 2], "--port");
+        assert_eq!(args[pos + 3], "25570");
+        // Nothing but the quick-join args follows the last
+        // `--server`.
+        assert_eq!(args.len(), pos + 4);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

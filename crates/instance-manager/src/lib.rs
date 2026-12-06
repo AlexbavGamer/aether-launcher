@@ -13,10 +13,12 @@ pub mod job_manager;
 pub mod launch;
 pub mod layout;
 pub mod loader;
+pub mod mod_updates;
 pub mod modpack;
 pub(crate) mod persist;
 pub mod profile_image;
 pub mod reconcile;
+pub mod servers;
 
 pub use install::{InstallError, VanillaInstaller};
 pub use instance_manager::{CreateInstanceInput, InstanceManager, RenameInstanceInput};
@@ -26,12 +28,14 @@ pub use launch::LaunchStatus;
 pub use layout::SharedLayout;
 pub use loader::LoaderInstallError;
 pub use mod_manager::{BackupSelection, ModInfo, ResourcePackInfo, ShaderInfo, WorldInfo};
+pub use mod_updates::{ModUpdateInfo, ModUpdateStatus};
 pub use modpack::{
     ExportModpackOutcome, ImportModpackRequest, ImportSource, ModpackInstallError, ModpackInstaller,
 };
 pub use modpack_manager::ShareCodeOutcome;
 pub use profile_image::{find_profile_image, profile_image_data_url};
 pub use reconcile::StartupReconciliation;
+pub use servers::{SavedServer, ServerStatus};
 
 /// Validate an instance display name. Shared by the service and the
 /// desktop command layer so both reject the same inputs.

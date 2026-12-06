@@ -16,15 +16,20 @@ import type {
   JavaRuntimeDto,
   JobDto,
   LaunchStatusDto,
+  LauncherLogContentDto,
+  LauncherLogDto,
   LoaderVersionDto,
   LoginStartDto,
   ModDto,
   ModpackRecordDto,
   ModpackSummaryDto,
   ModpackVersionDto,
+  ModUpdateDto,
   ProviderStatusDto,
   ResourcePackDto,
   SearchModpacksFilters,
+  ServerDto,
+  ServerStatusDto,
   ShaderDto,
   ShareCodeDto,
   UpdateAppConfigRequest,
@@ -78,11 +83,34 @@ export const api = {
       id,
       javaExecutable,
     }),
-  launchInstance: (id: string) => invoke<JobDto>("launch_instance", { id }),
+  launchInstance: (id: string, server?: string | null) =>
+    invoke<JobDto>("launch_instance", { id, server: server ?? null }),
   stopInstance: (id: string) => invoke<void>("stop_instance", { id }),
   getLaunchStatus: (id: string) =>
     invoke<LaunchStatusDto>("get_launch_status", { id }),
   getGameLogs: (id: string) => invoke<GameLogDto[]>("get_game_logs", { id }),
+  // Servidores salvos (`servers.dat`) e Server List Ping.
+  // `server` em launchInstance é `host` ou `host:port` — o jogo
+  // abre e conecta direto nele (`--server/--port`).
+  listInstanceServers: (id: string) =>
+    invoke<ServerDto[]>("list_instance_servers", { id }),
+  pingMinecraftServer: (host: string, port: number) =>
+    invoke<ServerStatusDto>("ping_minecraft_server", { host, port }),
+  // Logs do launcher (página "Logs"): os arquivos de log do
+  // próprio launcher em `<data-root>/logs/` — não os logs do
+  // jogo por instância (`getGameLogs`). Tauri 2 renomeia os
+  // parâmetros planos para camelCase no IPC: `fileName`,
+  // `maxBytes`, `outputPath`.
+  listLauncherLogs: () =>
+    invoke<LauncherLogDto[]>("list_launcher_logs"),
+  readLauncherLog: (fileName: string, maxBytes?: number | null) =>
+    invoke<LauncherLogContentDto>("read_launcher_log", {
+      fileName,
+      maxBytes: maxBytes ?? null,
+    }),
+  exportLauncherLog: (fileName: string, outputPath: string) =>
+    invoke<FileOutputDto>("export_launcher_log", { fileName, outputPath }),
+  openLogsFolder: () => invoke<void>("open_logs_folder"),
   beginAccountLogin: () => invoke<LoginStartDto>("begin_account_login"),
   completeAccountLogin: (codeOrUrl: string) =>
     invoke<AccountDto>("complete_account_login", { codeOrUrl }),
@@ -176,6 +204,25 @@ export const api = {
     invoke<void>("remove_mod", { id, fileName }),
   addMod: (id: string, sourcePath: string) =>
     invoke<ModDto>("add_mod", { id, sourcePath }),
+  // Mod updates (Modrinth hash lookup — see `check_mod_updates`).
+  checkModUpdates: (id: string) =>
+    invoke<ModUpdateDto[]>("check_mod_updates", { id }),
+  updateMod: (
+    id: string,
+    fileName: string,
+    provider: string,
+    projectId: string,
+    versionId: string,
+  ) =>
+    invoke<ModDto>("update_mod", {
+      id,
+      fileName,
+      provider,
+      projectId,
+      versionId,
+    }),
+  updateAllMods: (id: string, fileNames: string[]) =>
+    invoke<JobDto>("update_all_mods", { id, fileNames }),
   listResourcePacks: (id: string) =>
     invoke<ResourcePackDto[]>("list_resource_packs", { id }),
   setResourcePackEnabled: (id: string, fileName: string, enabled: boolean) =>

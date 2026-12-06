@@ -185,6 +185,12 @@ pub struct ModpackVersion {
     /// The pack archives for this version (usually exactly one).
     #[serde(default)]
     pub files: Vec<ModpackFile>,
+    /// When the provider published this version (RFC 3339, e.g.
+    /// Modrinth's `date_published`). Used to order versions
+    /// when the installed one is not in the compatible list;
+    /// `None` when the provider does not report it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date_published: Option<String>,
 }
 
 /// Whether a provider is usable right now, and why not when it
@@ -236,4 +242,22 @@ pub trait ModpackProvider: Send + Sync {
     /// manifests carry their own URLs, so the Modrinth provider
     /// returns `Unsupported` here.
     async fn get_file(&self, project_id: &str, file_id: &str) -> Result<ModpackFile>;
+
+    /// Identify installed files by their SHA-1 hashes: returns
+    /// the provider version each hash belongs to, keyed by the
+    /// hash that was looked up. This is how the mod updater
+    /// finds the origin of a mod the launcher did not install
+    /// itself (installed mods carry no provider/project id —
+    /// only the file on disk). The default is an empty map:
+    /// providers without a hash lookup (CurseForge has no
+    /// equivalent endpoint in this codebase) simply never
+    /// identify a file, and those mods report "unknown origin"
+    /// instead of a guessed update.
+    async fn versions_by_hash(
+        &self,
+        sha1s: &[String],
+    ) -> Result<std::collections::HashMap<String, ModpackVersion>> {
+        let _ = sha1s;
+        Ok(std::collections::HashMap::new())
+    }
 }

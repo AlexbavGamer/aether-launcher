@@ -13,6 +13,7 @@ base64 = { workspace = true }
 chrono = { workspace = true }
 dirs = { workspace = true }
 download-manager = { workspace = true }
+flate2 = { workspace = true }
 java-manager = { workspace = true }
 java-runtime = { workspace = true }
 launch-engine = { workspace = true }

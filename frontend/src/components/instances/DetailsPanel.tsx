@@ -5,6 +5,7 @@ import {
   Archive,
   Box,
   CheckCircle2,
+  ChevronDown,
   Copy,
   Cpu,
   Download,
@@ -15,8 +16,10 @@ import {
   Pencil,
   Play,
   Puzzle,
+  Server,
   Square,
   Trash2,
+  Users,
   X,
 } from "lucide-react";
 import { api, invokeErrorMessage } from "../../services/tauri";
@@ -27,6 +30,8 @@ import type {
   JavaRuntimeDto,
   JobDto,
   ModpackRecordDto,
+  ServerDto,
+  ServerStatusDto,
 } from "../../types";
 import { useLaunch } from "../../hooks/useLaunch";
 import { Button } from "../common/Button";
@@ -91,6 +96,15 @@ export function DetailsPanel({
   const [runtimes, setRuntimes] = useState<JavaRuntimeDto[]>([]);
   const [runtimeBusy, setRuntimeBusy] = useState(false);
   const [runtimeMessage, setRuntimeMessage] = useState<string | null>(null);
+  // Quick join: saved servers (`servers.dat`) + their ping
+  // status, for the menu next to Jogar.
+  const [serverMenuOpen, setServerMenuOpen] = useState(false);
+  const [servers, setServers] = useState<ServerDto[] | null>(null);
+  const [serversLoading, setServersLoading] = useState(false);
+  const [serversError, setServersError] = useState<string | null>(null);
+  const [serverStatus, setServerStatus] = useState<
+    Record<string, ServerStatusDto>
+  >({});
   const { lines, running, exitCode, requiredJavaMajor } = useLaunch(
     instance.id,
   );
@@ -111,6 +125,60 @@ export function DetailsPanel({
       cancelled = true;
     };
   }, [instance.id]);
+
+  // Quick join: when the server menu opens, load the saved
+  // servers (`servers.dat`) and ping each one in parallel; the
+  // rows update as the pings answer, and a dead server just shows
+  // "Offline" instead of blocking the list.
+  useEffect(() => {
+    if (!serverMenuOpen) return;
+    let cancelled = false;
+    setServersLoading(true);
+    setServersError(null);
+    setServerStatus({});
+    void api
+      .listInstanceServers(instance.id)
+      .then((data) => {
+        if (cancelled) return;
+        setServers(data);
+        setServersLoading(false);
+        for (const server of data) {
+          const key = `${server.address}:${server.port}`;
+          void api
+            .pingMinecraftServer(server.address, server.port)
+            .then((status) => {
+              if (cancelled) return;
+              setServerStatus((prev) => ({ ...prev, [key]: status }));
+            })
+            .catch(() => {
+              if (cancelled) return;
+              setServerStatus((prev) => ({
+                ...prev,
+                [key]: { api_version: 1, online: false },
+              }));
+            });
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setServers([]);
+        setServersLoading(false);
+        setServersError(invokeErrorMessage(err));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [serverMenuOpen, instance.id]);
+
+  // Esc closes the quick-join menu.
+  useEffect(() => {
+    if (!serverMenuOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setServerMenuOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [serverMenuOpen]);
 
   // Detected Javas, for the per-instance selector.
   useEffect(() => {
@@ -347,6 +415,26 @@ export function DetailsPanel({
     }
   }
 
+  /// Quick join: launch the game direct-connecting to a saved
+  /// server (`--server <host> --port <port>`). IPv6 literals go
+  /// in brackets so the backend parses host and port apart.
+  async function handlePlayOnServer(server: ServerDto) {
+    setServerMenuOpen(false);
+    setBusy(true);
+    setError(null);
+    try {
+      const target = server.address.includes(":")
+        ? `[${server.address}]:${server.port}`
+        : `${server.address}:${server.port}`;
+      await api.launchInstance(instance.id, target);
+      onChanged();
+    } catch (err) {
+      setError(invokeErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleStop() {
     setBusy(true);
     setError(null);
@@ -497,15 +585,117 @@ export function DetailsPanel({
           <Square size={16} /> Parar
         </Button>
       ) : (
-        <Button
-          variant="primary"
-          className="details-play"
-          onClick={handlePlay}
-          disabled={busy || !canPlay}
-          title={playDisabledReason}
-        >
-          <Play size={16} /> Jogar
-        </Button>
+        <div className="details-play-split">
+          <Button
+            variant="primary"
+            className="details-play"
+            onClick={handlePlay}
+            disabled={busy || !canPlay}
+            title={playDisabledReason}
+          >
+            <Play size={16} /> Jogar
+          </Button>
+          <Button
+            variant="primary"
+            className="details-play-chevron"
+            onClick={() => setServerMenuOpen((open) => !open)}
+            disabled={busy || !canPlay}
+            title="Entrar em servidor"
+            aria-label="Entrar em servidor"
+            aria-expanded={serverMenuOpen}
+          >
+            <ChevronDown size={16} />
+          </Button>
+          {serverMenuOpen && (
+            <>
+              <div
+                className="server-menu-backdrop"
+                onClick={() => setServerMenuOpen(false)}
+                aria-hidden="true"
+              />
+              <div
+                className="server-menu"
+                role="menu"
+                aria-label="Servidores salvos"
+              >
+                {serversLoading && (
+                  <p className="server-menu-note">
+                    Carregando servidores…
+                  </p>
+                )}
+                {serversError && (
+                  <p className="server-menu-note server-menu-error">
+                    {serversError}
+                  </p>
+                )}
+                {!serversLoading &&
+                  !serversError &&
+                  servers !== null &&
+                  servers.length === 0 && (
+                    <p className="server-menu-note">
+                      Nenhum servidor salvo — adicione servidores dentro
+                      do jogo.
+                    </p>
+                  )}
+                {servers?.map((server, index) => {
+                  const key = `${server.address}:${server.port}`;
+                  const status = serverStatus[key];
+                  return (
+                    <button
+                      key={`${key}:${index}`}
+                      type="button"
+                      className="server-menu-item"
+                      role="menuitem"
+                      onClick={() => void handlePlayOnServer(server)}
+                    >
+                      {server.icon ? (
+                        <img
+                          className="server-menu-icon"
+                          src={`data:image/png;base64,${server.icon}`}
+                          alt=""
+                        />
+                      ) : (
+                        <span className="server-menu-icon server-menu-icon-fallback">
+                          <Server size={16} />
+                        </span>
+                      )}
+                      <span className="server-menu-main">
+                        <span className="server-menu-name">
+                          {server.name}
+                        </span>
+                        <span className="server-menu-address">
+                          {server.address}:{server.port}
+                          {status?.version
+                            ? ` · ${status.version}`
+                            : ""}
+                        </span>
+                        {status?.motd && (
+                          <span className="server-menu-motd">
+                            {status.motd}
+                          </span>
+                        )}
+                      </span>
+                      <span className="server-menu-players">
+                        {status === undefined ? (
+                          "…"
+                        ) : status.online ? (
+                          <>
+                            <Users size={14} />{" "}
+                            {status.players_online ?? "?"}
+                            {"/"}
+                            {status.players_max ?? "?"}
+                          </>
+                        ) : (
+                          "Offline"
+                        )}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
+        </div>
       )}
       <p className="details-play-note">
         {running

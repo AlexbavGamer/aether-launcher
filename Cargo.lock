@@ -2101,9 +2101,11 @@ version = "0.1.0"
 dependencies = [
  "asset-manager",
  "auth-manager",
+ "base64 0.23.1",
  "chrono",
  "dirs 6.0.0",
  "download-manager",
+ "flate2",
  "java-manager",
  "java-runtime",
  "launch-engine",

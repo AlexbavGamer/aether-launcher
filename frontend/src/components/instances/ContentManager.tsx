@@ -1,14 +1,16 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { Box, Globe, Plus, Puzzle, Trash2 } from "lucide-react";
 import { api, invokeErrorMessage } from "../../services/tauri";
 import type {
   ModDto,
+  ModUpdateDto,
   ResourcePackDto,
   ShaderDto,
   WorldDto,
 } from "../../types";
 import { Button } from "../common/Button";
+import { ModList } from "./ModList";
 
 export interface ContentCounts {
   mods: number;
@@ -38,9 +40,12 @@ function formatBytes(bytes: number): string {
  * Worlds tabs of an instance. Every row comes from the backend —
  * mods with their metadata (when the JAR carries it), packs and
  * shaders with their enabled state from `options.txt`, worlds
- * with their size. Adding a file uses the desktop file dialog
- * with a path field as fallback (browser dev mode); nothing is
- * ever faked. Content changes are blocked while the game runs.
+ * with their size. The Mods tab is a dedicated `ModList` with
+ * search, filters, sorting and the Modrinth update check
+ * ("Verificar atualizações" / "Atualizar todos"). Adding a file
+ * uses the desktop file dialog with a path field as fallback
+ * (browser dev mode); nothing is ever faked. Content changes
+ * are blocked while the game runs.
  */
 export function ContentManager({
   instanceId,
@@ -64,6 +69,29 @@ export function ContentManager({
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
 
+  // Mod updates (Modrinth hash lookup). `null` means the check
+  // never ran for this instance — the badges only appear after
+  // "Verificar atualizações". Entries whose file no longer
+  // exists (renamed by a toggle, removed, replaced by an
+  // update) are pruned on the next refresh.
+  const [updates, setUpdates] = useState<ModUpdateDto[] | null>(null);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [checkError, setCheckError] = useState<string | null>(null);
+  const [updatingFile, setUpdatingFile] = useState<string | null>(null);
+  const [updateJob, setUpdateJob] = useState<{
+    jobId: string;
+    current: number;
+    total: number;
+    stage: string | null;
+  } | null>(null);
+  const [updateMessage, setUpdateMessage] = useState<string | null>(null);
+
+  const updatesByFile = useMemo(
+    () =>
+      updates == null ? null : new Map(updates.map((u) => [u.file_name, u] as const)),
+    [updates],
+  );
+
   const refresh = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -78,6 +106,13 @@ export function ContentManager({
       setPacks(p);
       setShaders(s);
       setWorlds(w);
+      // Drop update entries for files that are gone (toggled
+      // files change name; updated files are replaced).
+      setUpdates((current) =>
+        current == null
+          ? null
+          : current.filter((u) => m.some((mod) => mod.file_name === u.file_name)),
+      );
       onCounts?.({
         mods: m.length,
         resourcePacks: p.length,
@@ -94,6 +129,128 @@ export function ContentManager({
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  // A different instance starts with no update state.
+  useEffect(() => {
+    setUpdates(null);
+    setCheckError(null);
+    setUpdateMessage(null);
+    setUpdateJob(null);
+    setUpdatingFile(null);
+  }, [instanceId]);
+
+  const handleCheckUpdates = useCallback(async () => {
+    setCheckingUpdates(true);
+    setCheckError(null);
+    setUpdateMessage(null);
+    try {
+      const data = await api.checkModUpdates(instanceId);
+      setUpdates(data);
+    } catch (err) {
+      setCheckError(invokeErrorMessage(err));
+    } finally {
+      setCheckingUpdates(false);
+    }
+  }, [instanceId]);
+
+  async function handleUpdateMod(update: ModUpdateDto) {
+    if (
+      update.provider == null ||
+      update.project_id == null ||
+      update.latest_version_id == null
+    ) {
+      return;
+    }
+    setUpdatingFile(update.file_name);
+    setUpdateMessage(null);
+    setCheckError(null);
+    try {
+      await api.updateMod(
+        instanceId,
+        update.file_name,
+        update.provider,
+        update.project_id,
+        update.latest_version_id,
+      );
+      setUpdateMessage(
+        `"${update.name}" atualizado para v${update.latest_version_number ?? ""}.`,
+      );
+      await refresh();
+      await handleCheckUpdates();
+    } catch (err) {
+      setCheckError(invokeErrorMessage(err));
+    } finally {
+      setUpdatingFile(null);
+    }
+  }
+
+  async function handleUpdateAll() {
+    const targets = (updates ?? []).filter((u) => u.status === "update_available");
+    if (targets.length === 0) return;
+    setUpdateMessage(null);
+    setCheckError(null);
+    try {
+      const job = await api.updateAllMods(
+        instanceId,
+        targets.map((u) => u.file_name),
+      );
+      setUpdateJob({ jobId: job.id, current: 0, total: targets.length, stage: null });
+    } catch (err) {
+      setCheckError(invokeErrorMessage(err));
+    }
+  }
+
+  // Poll the update-all job until it reaches a terminal
+  // state, then refresh the list and re-check so the badges
+  // reflect the new versions. A failed poll never kills the
+  // view — the next tick retries.
+  const updateJobId = updateJob?.jobId;
+  useEffect(() => {
+    if (updateJobId == null) return;
+    const timer = window.setInterval(() => {
+      void api
+        .getDownloadJobs()
+        .then((jobs) => {
+          const job = jobs.find((j) => j.id === updateJobId);
+          if (!job) {
+            window.clearInterval(timer);
+            setUpdateJob(null);
+            void refresh().then(() => void handleCheckUpdates());
+            return;
+          }
+          setUpdateJob((current) =>
+            current == null
+              ? null
+              : {
+                  ...current,
+                  current: job.progress_current ?? current.current,
+                  total: job.progress_total ?? current.total,
+                  stage: job.stage ?? current.stage,
+                },
+          );
+          if (
+            job.state === "completed" ||
+            job.state === "failed" ||
+            job.state === "cancelled"
+          ) {
+            window.clearInterval(timer);
+            setUpdateJob(null);
+            if (job.state === "completed") {
+              setUpdateMessage(job.stage ?? "Mods atualizados.");
+            } else {
+              setCheckError(job.error_message ?? "A atualização de mods falhou.");
+            }
+            void refresh().then(() => void handleCheckUpdates());
+          }
+        })
+        .catch(() => {
+          // Next tick retries.
+        });
+    }, 1500);
+    return () => window.clearInterval(timer);
+    // Only the job identity matters here.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [updateJobId]);
 
   async function run(action: () => Promise<unknown>, okMessage?: string) {
     setBusy(true);
@@ -181,31 +338,31 @@ export function ContentManager({
       {!loading && !error && (
         <>
           {tab === "mods" && (
-            <ContentList
-              empty="Nenhum mod instalado. Adicione um arquivo .jar abaixo."
-              items={mods.map((m) => ({
-                key: m.file_name,
-                title: m.name,
-                subtitle: [
-                  m.version ? `v${m.version}` : null,
-                  m.authors.length > 0 ? `por ${m.authors.join(", ")}` : null,
-                  m.source !== "none" ? m.source : null,
-                ]
-                  .filter(Boolean)
-                  .join(" · "),
-                description: m.description ?? undefined,
-                size: formatBytes(m.size_bytes),
-                enabled: m.enabled,
-                onToggle: () =>
-                  void run(() =>
-                    api.setModEnabled(instanceId, m.file_name, !m.enabled),
-                  ),
-                onRemove: () => void run(() => api.removeMod(instanceId, m.file_name)),
-              }))}
+            <ModList
+              mods={mods}
+              updates={updatesByFile}
+              checking={checkingUpdates}
+              checkError={checkError}
+              updatingFile={updatingFile}
+              updateJob={
+                updateJob == null
+                  ? null
+                  : {
+                      current: updateJob.current,
+                      total: updateJob.total,
+                      stage: updateJob.stage,
+                    }
+              }
+              updateMessage={updateMessage}
               busy={busy}
               running={running}
-              confirmRemove={confirmRemove}
-              setConfirmRemove={setConfirmRemove}
+              onCheckUpdates={() => void handleCheckUpdates()}
+              onUpdateMod={(u) => void handleUpdateMod(u)}
+              onUpdateAll={() => void handleUpdateAll()}
+              onToggle={(m) =>
+                void run(() => api.setModEnabled(instanceId, m.file_name, !m.enabled))
+              }
+              onRemove={(m) => void run(() => api.removeMod(instanceId, m.file_name))}
             />
           )}
           {tab === "packs" && (

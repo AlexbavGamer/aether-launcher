@@ -996,6 +996,45 @@ impl ModDto {
     }
 }
 
+/// One installed mod and its update state (see
+/// `check_mod_updates`). A mod whose origin could not be
+/// established reports `status: "unknown"` with a `reason`
+/// and no latest version — never a guessed update.
+#[derive(Debug, Clone, Serialize)]
+pub struct ModUpdateDto {
+    pub api_version: u32,
+    pub file_name: String,
+    pub name: String,
+    /// `up_to_date` | `update_available` | `unknown`.
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latest_version_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latest_version_number: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+impl ModUpdateDto {
+    pub fn from_update(info: &instance_manager::ModUpdateInfo) -> Self {
+        Self {
+            api_version: API_VERSION,
+            file_name: info.file_name.clone(),
+            name: info.name.clone(),
+            status: info.status.as_str().to_string(),
+            provider: info.provider.map(|p| p.as_str().to_string()),
+            project_id: info.project_id.clone(),
+            latest_version_id: info.latest_version_id.clone(),
+            latest_version_number: info.latest_version_number.clone(),
+            reason: info.reason.clone(),
+        }
+    }
+}
+
 /// One resource pack (see `list_resource_packs`).
 #[derive(Debug, Clone, Serialize)]
 pub struct ResourcePackDto {
@@ -1116,4 +1155,109 @@ impl From<BackupSelectionDto> for mod_manager::BackupSelection {
 pub struct FileOutputDto {
     pub api_version: u32,
     pub path: String,
+}
+
+/// One launcher log file in `<data-root>/logs/` (see
+/// `list_launcher_logs`). `modified_at` is RFC 3339, like the
+/// other DTO timestamps.
+#[derive(Debug, Clone, Serialize)]
+pub struct LauncherLogDto {
+    pub api_version: u32,
+    pub name: String,
+    pub size_bytes: u64,
+    pub modified_at: String,
+}
+
+impl LauncherLogDto {
+    pub fn from_file(file: &launcher_core::crash_log::LauncherLogFile) -> Self {
+        Self {
+            api_version: API_VERSION,
+            name: file.name.clone(),
+            size_bytes: file.size_bytes,
+            modified_at: file.modified_at.to_rfc3339(),
+        }
+    }
+}
+
+/// The tail of a launcher log file (see `read_launcher_log`).
+/// `truncated` says the file is longer than the returned tail;
+/// export the file to see it whole.
+#[derive(Debug, Clone, Serialize)]
+pub struct LauncherLogContentDto {
+    pub api_version: u32,
+    pub name: String,
+    pub content: String,
+    pub truncated: bool,
+    pub size_bytes: u64,
+}
+
+impl LauncherLogContentDto {
+    pub fn from_content(content: &launcher_core::crash_log::LauncherLogContent) -> Self {
+        Self {
+            api_version: API_VERSION,
+            name: content.name.clone(),
+            content: content.content.clone(),
+            truncated: content.truncated,
+            size_bytes: content.size_bytes,
+        }
+    }
+}
+
+/// One server saved in an instance's `servers.dat`.
+#[derive(Debug, Clone, Serialize)]
+pub struct ServerDto {
+    pub api_version: u32,
+    pub name: String,
+    pub address: String,
+    pub port: u16,
+    /// Raw base64 PNG from the `icon` field, when the entry has
+    /// one. The frontend renders it as
+    /// `data:image/png;base64,…`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+}
+
+impl ServerDto {
+    pub fn from_saved(server: &instance_manager::SavedServer) -> Self {
+        Self {
+            api_version: API_VERSION,
+            name: server.name.clone(),
+            address: server.address.host.clone(),
+            port: server.address.port,
+            icon: server.icon.clone(),
+        }
+    }
+}
+
+/// Result of a Server List Ping. `online == false` means the
+/// server did not answer; the player fields are only present
+/// when the server reported them.
+#[derive(Debug, Clone, Serialize)]
+pub struct ServerStatusDto {
+    pub api_version: u32,
+    pub online: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub players_online: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub players_max: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub motd: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latency_ms: Option<u64>,
+}
+
+impl ServerStatusDto {
+    pub fn from_status(status: &instance_manager::ServerStatus) -> Self {
+        Self {
+            api_version: API_VERSION,
+            online: status.online,
+            players_online: status.players_online,
+            players_max: status.players_max,
+            version: status.version.clone(),
+            motd: status.motd.clone(),
+            latency_ms: status.latency_ms,
+        }
+    }
 }

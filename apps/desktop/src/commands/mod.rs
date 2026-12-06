@@ -16,9 +16,16 @@
 //! modpacks; Phase 7 adds content management (`list_mods`,
 //! `set_mod_enabled`, `remove_mod`, `add_mod`,
 //! `list_resource_packs`, `list_shaders`, `list_worlds`, …),
+//! mod updates (`check_mod_updates`, `update_mod`,
+//! `update_all_mods` — Modrinth hash lookup, see
+//! `instance-manager/src/mod_updates.rs`),
 //! instance duplication and backup/restore
 //! (`duplicate_instance`, `backup_instance`,
 //! `restore_instance`) and diagnostics (`export_diagnostics`).
+//! The Logs page reads the launcher's own log files
+//! (`list_launcher_logs`, `read_launcher_log`,
+//! `export_launcher_log`, `open_logs_folder`) — read-only, and
+//! never the per-instance game logs (`get_game_logs`).
 //!
 //! Paths (S-10): commands that take a file path (`export_*`,
 //! `backup_*`, `restore_*`, `add_*`, `set_instance_java`) accept
@@ -44,11 +51,12 @@ pub mod dto;
 use dto::{
     AccountDto, AppConfigDto, CreateInstanceRequest, DeviceCodeStartDto, GameLogDto,
     GameVersionDto, InstanceDto, JavaInstallationDto, JavaRuntimeDto, JobDto, LaunchStatusDto,
-    LoaderVersionDto, LoginStartDto, RenameInstanceRequest, UpdateAppConfigRequest,
+    LoaderVersionDto, LoginStartDto, RenameInstanceRequest, ServerDto, ServerStatusDto,
+    UpdateAppConfigRequest,
 };
 use instance_manager::{CreateInstanceInput, RenameInstanceInput};
 use launcher_config::AppConfig;
-use launcher_core::{Job, LauncherError, LoaderType};
+use launcher_core::{Job, LauncherError, LoaderType, ServerAddress};
 use serde::Serialize;
 use tauri::State;
 use tracing::error;
@@ -151,28 +159,7 @@ pub async fn open_instance_folder(state: State<'_, AppState>, id: String) -> Cmd
         ));
     }
 
-    #[cfg(target_os = "windows")]
-    const FILE_MANAGER: &str = "explorer.exe";
-    #[cfg(target_os = "macos")]
-    const FILE_MANAGER: &str = "open";
-    #[cfg(all(unix, not(target_os = "macos")))]
-    const FILE_MANAGER: &str = "xdg-open";
-
-    #[cfg(any(target_os = "windows", target_os = "macos", unix))]
-    std::process::Command::new(FILE_MANAGER)
-        .arg(path)
-        .spawn()
-        .map_err(|err| {
-            CommandError::new("io", format!("could not open instance directory: {err}"))
-        })?;
-
-    #[cfg(not(any(target_os = "windows", target_os = "macos", unix)))]
-    return Err(CommandError::new(
-        "unsupported",
-        "opening instance directories is not supported on this platform",
-    ));
-
-    Ok(())
+    open_in_file_manager(path)
 }
 
 #[tauri::command]
@@ -431,11 +418,27 @@ pub async fn install_java_runtime_for_instance(
 /// Start the game for an installed Vanilla instance. Returns the
 /// `Launch` job immediately; game output arrives through the
 /// `game-log` / `game-exited` events. The session is offline until
-/// Phase 4 (no Microsoft account yet).
+/// Phase 4 (no Microsoft account yet). When `server` is given
+/// (`host` or `host:port`), the game direct-connects to it
+/// (`--server <host> --port <port>`); otherwise it launches
+/// normally.
 #[tauri::command]
-pub async fn launch_instance(state: State<'_, AppState>, id: String) -> CmdResult<JobDto> {
+pub async fn launch_instance(
+    state: State<'_, AppState>,
+    id: String,
+    server: Option<String>,
+) -> CmdResult<JobDto> {
     let id = parse_id(&id)?;
-    let job = state.instances.launch_instance(id).await.map_err(map_err)?;
+    let server = server
+        .filter(|text| !text.trim().is_empty())
+        .map(|text| ServerAddress::parse(&text))
+        .transpose()
+        .map_err(map_err)?;
+    let job = state
+        .instances
+        .launch_instance_on_server(id, server)
+        .await
+        .map_err(map_err)?;
     Ok(JobDto::from_job(&job))
 }
 
@@ -469,6 +472,158 @@ pub async fn get_game_logs(state: State<'_, AppState>, id: String) -> CmdResult<
     state.instances.get_instance(id).map_err(map_err)?;
     let logs = state.instances.game_logs(id).await;
     Ok(logs.iter().map(GameLogDto::from_line).collect())
+}
+
+// ----------------------------------------------------------------
+// Servidores salvos (`servers.dat`) e Server List Ping.
+//
+// Unlike `get_game_logs` (live stdout/stderr of a running game),
+// these read the game's own multiplayer list: `servers.dat` in
+// the instance's game directory. Read-only — the game owns the
+// list. The ping runs on a blocking thread with a short timeout
+// and degrades to "offline" instead of failing.
+// ----------------------------------------------------------------
+
+/// Servers saved in the instance's `servers.dat` (empty when the
+/// instance never opened multiplayer; an error when the file is
+/// corrupt).
+#[tauri::command]
+pub async fn list_instance_servers(
+    state: State<'_, AppState>,
+    id: String,
+) -> CmdResult<Vec<ServerDto>> {
+    let id = parse_id(&id)?;
+    let servers = state.instances.list_servers(id).map_err(map_err)?;
+    Ok(servers.iter().map(ServerDto::from_saved).collect())
+}
+
+/// Server List Ping for one address: player counts, version and
+/// MOTD when the server answers, `online: false` when it does
+/// not. The ping is blocking socket I/O, so it runs on a
+/// blocking thread and never stalls the async runtime.
+#[tauri::command]
+pub async fn ping_minecraft_server(host: String, port: u16) -> CmdResult<ServerStatusDto> {
+    let address = ServerAddress::new(&host, port).map_err(map_err)?;
+    let status = tokio::task::spawn_blocking(move || {
+        instance_manager::servers::ping_server(&address, std::time::Duration::from_secs(3))
+    })
+    .await
+    .map_err(|e| CommandError::new("internal", format!("server ping failed: {e}")))?;
+    Ok(ServerStatusDto::from_status(&status))
+}
+
+// ----------------------------------------------------------------
+// Logs do launcher — página "Logs".
+//
+// Unlike `get_game_logs` (live stdout/stderr of a running game,
+// per instance), these commands read the launcher's own log
+// files in `<data-root>/logs/` (`aether.log`, its rotations,
+// `crash-*.log`, `alloc-error-*.log`, `unexpected-exit-*.log`).
+// Read-only: nothing here writes or deletes a log file —
+// Export only copies one to a path the user picked. File names
+// are validated by `crash_log` (bare name only; the resolved
+// path must stay inside the logs directory); log content is
+// never executed.
+// ----------------------------------------------------------------
+
+/// The launcher's own logs directory (`<data-root>/logs/`).
+fn logs_dir(state: &State<'_, AppState>) -> CmdResult<std::path::PathBuf> {
+    let config = state
+        .config
+        .read()
+        .map_err(|_| CommandError::new("internal", "configuration lock is poisoned"))?;
+    Ok(launcher_core::crash_log::logs_dir(
+        &config.effective_data_root(),
+    ))
+}
+
+/// List the launcher's log files: `aether.log` first, then
+/// newest first.
+#[tauri::command]
+pub async fn list_launcher_logs(state: State<'_, AppState>) -> CmdResult<Vec<dto::LauncherLogDto>> {
+    let dir = logs_dir(&state)?;
+    let files = launcher_core::crash_log::list_launcher_logs(&dir).map_err(map_err)?;
+    Ok(files.iter().map(dto::LauncherLogDto::from_file).collect())
+}
+
+/// Read the tail of one launcher log file (at most
+/// `MAX_LAUNCHER_LOG_READ_BYTES`, 2 MiB — the default when
+/// `max_bytes` is absent), starting at a line boundary.
+#[tauri::command]
+pub async fn read_launcher_log(
+    state: State<'_, AppState>,
+    file_name: String,
+    max_bytes: Option<u64>,
+) -> CmdResult<dto::LauncherLogContentDto> {
+    let dir = logs_dir(&state)?;
+    let max = max_bytes.unwrap_or(launcher_core::crash_log::MAX_LAUNCHER_LOG_READ_BYTES);
+    let content =
+        launcher_core::crash_log::read_launcher_log_tail(&dir, &file_name, max).map_err(map_err)?;
+    Ok(dto::LauncherLogContentDto::from_content(&content))
+}
+
+/// Copy one launcher log file to a path the user picked in a
+/// save dialog. Copies raw bytes — the export is the exact
+/// file, not the (possibly truncated, lossy) viewer text.
+#[tauri::command]
+pub async fn export_launcher_log(
+    state: State<'_, AppState>,
+    file_name: String,
+    output_path: String,
+) -> CmdResult<dto::FileOutputDto> {
+    let dir = logs_dir(&state)?;
+    let path = launcher_core::crash_log::export_launcher_log(
+        &dir,
+        &file_name,
+        std::path::Path::new(&output_path),
+    )
+    .map_err(map_err)?;
+    Ok(dto::FileOutputDto {
+        api_version: dto::API_VERSION,
+        path: path.to_string_lossy().to_string(),
+    })
+}
+
+/// Open the launcher's logs directory in the system file manager.
+#[tauri::command]
+pub async fn open_logs_folder(state: State<'_, AppState>) -> CmdResult<()> {
+    let data_root = {
+        let config = state
+            .config
+            .read()
+            .map_err(|_| CommandError::new("internal", "configuration lock is poisoned"))?;
+        config.effective_data_root()
+    };
+    let dir = launcher_core::crash_log::ensure_logs_dir(&data_root).map_err(|err| {
+        CommandError::new("io", format!("could not create logs directory: {err}"))
+    })?;
+    open_in_file_manager(&dir)
+}
+
+/// Open a directory in the system file manager (Explorer /
+/// Finder / xdg-open). The caller checks the directory exists
+/// first.
+fn open_in_file_manager(path: &std::path::Path) -> CmdResult<()> {
+    #[cfg(target_os = "windows")]
+    const FILE_MANAGER: &str = "explorer.exe";
+    #[cfg(target_os = "macos")]
+    const FILE_MANAGER: &str = "open";
+    #[cfg(all(unix, not(target_os = "macos")))]
+    const FILE_MANAGER: &str = "xdg-open";
+
+    #[cfg(any(target_os = "windows", target_os = "macos", unix))]
+    std::process::Command::new(FILE_MANAGER)
+        .arg(path)
+        .spawn()
+        .map_err(|err| CommandError::new("io", format!("could not open directory: {err}")))?;
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos", unix)))]
+    return Err(CommandError::new(
+        "unsupported",
+        "opening directories is not supported on this platform",
+    ));
+
+    Ok(())
 }
 
 // ----------------------------------------------------------------
@@ -1006,6 +1161,68 @@ pub async fn add_mod(
         .await
         .map_err(map_err)?;
     Ok(dto::ModDto::from_mod(&info))
+}
+
+/// Check the installed mods of an instance for updates.
+/// The origin of each mod is found by its file hash on
+/// Modrinth; a mod whose origin is unknown reports
+/// `status: "unknown"` with a reason instead of a guessed
+/// update. A per-mod provider failure never fails the whole
+/// check.
+#[tauri::command]
+pub async fn check_mod_updates(
+    state: State<'_, AppState>,
+    id: String,
+) -> CmdResult<Vec<dto::ModUpdateDto>> {
+    let id = parse_id(&id)?;
+    let updates = state
+        .instances
+        .check_mod_updates(id)
+        .await
+        .map_err(map_err)?;
+    Ok(updates.iter().map(dto::ModUpdateDto::from_update).collect())
+}
+
+/// Update one installed mod to a specific provider version.
+/// Returns the installed mod, as listed by `list_mods`.
+#[tauri::command]
+pub async fn update_mod(
+    state: State<'_, AppState>,
+    id: String,
+    file_name: String,
+    provider: String,
+    project_id: String,
+    version_id: String,
+) -> CmdResult<dto::ModDto> {
+    let id = parse_id(&id)?;
+    let kind = modpack_manager::ProviderKind::parse(&provider)
+        .ok_or_else(|| CommandError::validation(format!("unknown provider: {provider}")))?;
+    let info = state
+        .instances
+        .update_mod(id, &file_name, kind, &project_id, &version_id)
+        .await
+        .map_err(map_err)?;
+    Ok(dto::ModDto::from_mod(&info))
+}
+
+/// Start updating the given installed mods (by file name, as
+/// listed by `check_mod_updates`). Returns the update job
+/// immediately; the updates run in the background, one
+/// failure never aborts the others, and the job's final
+/// stage summarises the outcome.
+#[tauri::command]
+pub async fn update_all_mods(
+    state: State<'_, AppState>,
+    id: String,
+    file_names: Vec<String>,
+) -> CmdResult<dto::JobDto> {
+    let id = parse_id(&id)?;
+    let job = state
+        .instances
+        .update_all_mods(id, file_names)
+        .await
+        .map_err(map_err)?;
+    Ok(dto::JobDto::from_job(&job))
 }
 
 /// Resource packs installed in an instance (`resourcepacks/`).
