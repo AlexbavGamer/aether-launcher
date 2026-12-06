@@ -168,6 +168,32 @@ export function Library({
     memory_min_mb: 512,
     memory_max_mb: 4096,
   });
+  // Memory defaults from Settings (live config): the create form
+  // starts with them, and a save in Settings applies to the next
+  // created instance. Falls back to 512/4096 when the config
+  // cannot be read.
+  const [defaultMemory, setDefaultMemory] = useState({ min: 512, max: 4096 });
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .getConfig()
+      .then((cfg) => {
+        if (cancelled) return;
+        setDefaultMemory({ min: cfg.memory_min_mb, max: cfg.memory_max_mb });
+        setForm((f) => ({
+          ...f,
+          memory_min_mb: cfg.memory_min_mb,
+          memory_max_mb: cfg.memory_max_mb,
+        }));
+      })
+      .catch(() => {
+        // Defaults above stay in place.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // "Modpacks em Destaque" (Fase 6): the most downloaded
   // Modrinth modpacks, from the real API — no sample data.
@@ -294,8 +320,8 @@ export function Library({
         game_version: "1.21.1",
         loader_type: null,
         loader_version: null,
-        memory_min_mb: 512,
-        memory_max_mb: 4096,
+        memory_min_mb: defaultMemory.min,
+        memory_max_mb: defaultMemory.max,
       });
       await refresh();
       onSelect(created);
@@ -1081,7 +1107,7 @@ export function Library({
               <input
                 id="create-min"
                 type="number"
-                value={form.memory_min_mb ?? 512}
+                value={form.memory_min_mb ?? defaultMemory.min}
                 onChange={(e) =>
                   setForm({ ...form, memory_min_mb: Number(e.target.value) })
                 }
@@ -1092,7 +1118,7 @@ export function Library({
               <input
                 id="create-max"
                 type="number"
-                value={form.memory_max_mb ?? 4096}
+                value={form.memory_max_mb ?? defaultMemory.max}
                 onChange={(e) =>
                   setForm({ ...form, memory_max_mb: Number(e.target.value) })
                 }

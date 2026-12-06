@@ -16,7 +16,8 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::{Arc, OnceLock, RwLock};
+use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use reqwest::redirect::Policy;
@@ -25,6 +26,7 @@ use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 use thiserror::Error;
 use tokio::io::AsyncWriteExt;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tracing::{debug, info, warn};
 
 /// Errors from a download.
@@ -122,6 +124,153 @@ fn redirect_policy(allow_insecure: bool) -> Policy {
     })
 }
 
+/// Live limits for downloads, read from the app config
+/// (`concurrent_downloads`, `speed_limit_kbps`) and applied
+/// without a restart: `update_config` calls `set_global_limits`
+/// after a save, and every `DownloadManager` reads the shared
+/// instance (see `global_limits`).
+///
+/// Concurrency is a semaphore shared by ALL download managers in
+/// the process — each installer builds its own manager, so a
+/// per-manager semaphore would limit nothing. Replacing the limit
+/// swaps in a fresh semaphore; downloads already running keep the
+/// permits they hold on the old one.
+#[derive(Debug)]
+pub struct DownloadLimits {
+    state: RwLock<LimitsState>,
+}
+
+#[derive(Debug)]
+struct LimitsState {
+    semaphore: Arc<Semaphore>,
+    concurrent: u32,
+    /// Bytes per second, or `None` for unlimited. A configured
+    /// `0` is treated as unlimited (defensive: the Settings UI
+    /// sends empty for "no limit", and 0 KB/s could never
+    /// complete a download).
+    speed_limit_bps: Option<u64>,
+}
+
+impl DownloadLimits {
+    /// Defaults match `AppConfig::default` (4 concurrent, no
+    /// speed limit). `concurrent` is clamped to at least 1.
+    pub fn new(concurrent_downloads: u32, speed_limit_kbps: Option<u64>) -> Self {
+        Self {
+            state: RwLock::new(LimitsState::from_values(
+                concurrent_downloads,
+                speed_limit_kbps,
+            )),
+        }
+    }
+
+    /// Replace both limits. In-flight downloads keep running
+    /// under the old semaphore/speed; new downloads use these.
+    pub fn set(&self, concurrent_downloads: u32, speed_limit_kbps: Option<u64>) {
+        if let Ok(mut state) = self.state.write() {
+            *state = LimitsState::from_values(concurrent_downloads, speed_limit_kbps);
+        }
+    }
+
+    /// The configured concurrency (for tests/diagnostics).
+    pub fn concurrent(&self) -> u32 {
+        self.state.read().map(|s| s.concurrent).unwrap_or(4)
+    }
+
+    /// Speed limit in bytes per second, or `None`.
+    pub fn speed_limit_bps(&self) -> Option<u64> {
+        self.state.read().ok().and_then(|s| s.speed_limit_bps)
+    }
+
+    /// Wait for a download slot. The permit is held for the whole
+    /// download (retries included) and released on drop.
+    pub async fn acquire(&self) -> OwnedSemaphorePermit {
+        let semaphore = self
+            .state
+            .read()
+            .map(|s| Arc::clone(&s.semaphore))
+            .unwrap_or_else(|e| Arc::clone(&e.into_inner().semaphore));
+        semaphore
+            .acquire_owned()
+            .await
+            .expect("download semaphore is never closed")
+    }
+
+    /// Non-blocking slot check, for tests.
+    #[cfg(test)]
+    fn try_acquire(&self) -> Option<OwnedSemaphorePermit> {
+        let semaphore = self
+            .state
+            .read()
+            .map(|s| Arc::clone(&s.semaphore))
+            .unwrap_or_else(|e| Arc::clone(&e.into_inner().semaphore));
+        semaphore.try_acquire_owned().ok()
+    }
+}
+
+impl LimitsState {
+    fn from_values(concurrent_downloads: u32, speed_limit_kbps: Option<u64>) -> Self {
+        let concurrent = concurrent_downloads.max(1);
+        Self {
+            semaphore: Arc::new(Semaphore::new(concurrent as usize)),
+            concurrent,
+            speed_limit_bps: speed_limit_kbps
+                .filter(|&kbps| kbps > 0)
+                .map(|kbps| kbps.saturating_mul(1024)),
+        }
+    }
+}
+
+/// The process-wide limits. `DownloadManager::new` uses these;
+/// tests inject their own instance with `with_limits` instead.
+static GLOBAL_LIMITS: OnceLock<Arc<DownloadLimits>> = OnceLock::new();
+
+pub fn global_limits() -> Arc<DownloadLimits> {
+    Arc::clone(GLOBAL_LIMITS.get_or_init(|| Arc::new(DownloadLimits::new(4, None))))
+}
+
+/// Apply the config's download limits process-wide (called at
+/// startup and by `update_config` after a save).
+pub fn set_global_limits(concurrent_downloads: u32, speed_limit_kbps: Option<u64>) {
+    global_limits().set(concurrent_downloads, speed_limit_kbps);
+}
+
+/// Per-download speed throttle: keeps the average rate at or
+/// below the configured bytes/second by sleeping the difference
+/// after each chunk. The math lives in `delay_for` so it is
+/// unit-testable without sleeping.
+struct RateLimiter {
+    limit_bps: u64,
+    start: Instant,
+    bytes: u64,
+}
+
+impl RateLimiter {
+    fn new(limit_bps: u64) -> Self {
+        Self {
+            limit_bps,
+            start: Instant::now(),
+            bytes: 0,
+        }
+    }
+
+    /// How long to sleep after `bytes` more bytes, given the
+    /// current time — the time needed for `self.bytes + bytes`
+    /// at `limit_bps`, minus what has already elapsed.
+    fn delay_for(&self, bytes: u64, now: Instant) -> Duration {
+        let total = self.bytes.saturating_add(bytes);
+        let expected = Duration::from_secs_f64(total as f64 / self.limit_bps as f64);
+        expected.saturating_sub(now.duration_since(self.start))
+    }
+
+    async fn throttle(&mut self, bytes: u64) {
+        let delay = self.delay_for(bytes, Instant::now());
+        self.bytes += bytes;
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
+    }
+}
+
 /// A download client. Cheap to clone; the underlying reqwest client
 /// is shared.
 #[derive(Debug, Clone)]
@@ -131,6 +280,10 @@ pub struct DownloadManager {
     /// Allow `http://` loopback URLs. Only used by tests against a
     /// local fixture server; production URLs are always HTTPS.
     allow_insecure: bool,
+    /// Live download limits (concurrency + speed). Production
+    /// managers share the process-wide instance; tests inject
+    /// their own with `with_limits`.
+    limits: Arc<DownloadLimits>,
 }
 
 impl Default for DownloadManager {
@@ -163,7 +316,16 @@ impl DownloadManager {
             client,
             max_retries,
             allow_insecure,
+            limits: global_limits(),
         }
+    }
+
+    /// Test override: use these limits instead of the
+    /// process-wide ones, so tests can assert throttling and
+    /// serialisation without mutating global state.
+    pub fn with_limits(mut self, limits: Arc<DownloadLimits>) -> Self {
+        self.limits = limits;
+        self
     }
 
     fn check_url(&self, url: &str) -> Result<()> {
@@ -218,6 +380,10 @@ impl DownloadManager {
         }
 
         let mut attempt: u32 = 0;
+        // One concurrency slot per download, held for the whole
+        // attempt loop (retries included). Cache hits above return
+        // before this, so they never occupy a slot.
+        let _permit = self.limits.acquire().await;
         loop {
             attempt += 1;
             match self.download_once(request, &mut on_progress, cancel).await {
@@ -335,6 +501,7 @@ impl DownloadManager {
         }
         on_progress(DownloadProgress { downloaded, total });
         let mut stream = response.bytes_stream();
+        let mut limiter = self.limits.speed_limit_bps().map(RateLimiter::new);
         while let Some(chunk) = stream.next().await {
             if cancel.load(Ordering::SeqCst) {
                 drop(file);
@@ -350,6 +517,9 @@ impl DownloadManager {
                     url: request.url.clone(),
                     message: e.to_string(),
                 })?;
+            if let Some(limiter) = limiter.as_mut() {
+                limiter.throttle(chunk.len() as u64).await;
+            }
             downloaded += chunk.len() as u64;
             // Abort mid-stream as soon as the download grows
             // past its expected size (or the absolute cap when
@@ -848,5 +1018,89 @@ mod tests {
     fn sha1_file_future_does_not_embed_read_buffer() {
         let future = sha1_file(Path::new("unused"));
         assert!(std::mem::size_of_val(&future) < 1024);
+    }
+
+    #[test]
+    fn limits_clamp_and_normalize() {
+        let limits = DownloadLimits::new(0, Some(0));
+        assert_eq!(limits.concurrent(), 1);
+        assert_eq!(limits.speed_limit_bps(), None);
+        let limits = DownloadLimits::new(4, Some(100));
+        assert_eq!(limits.concurrent(), 4);
+        assert_eq!(limits.speed_limit_bps(), Some(102_400));
+    }
+
+    #[test]
+    fn limits_acquire_respects_limit_and_set() {
+        let limits = DownloadLimits::new(1, None);
+        let first = limits.try_acquire().expect("first permit");
+        assert!(
+            limits.try_acquire().is_none(),
+            "limit 1 must block a second download"
+        );
+        drop(first);
+        assert!(limits.try_acquire().is_some());
+        // Raising the limit applies to new downloads immediately.
+        limits.set(2, None);
+        let a = limits.try_acquire().expect("permit after raise");
+        let b = limits.try_acquire().expect("second permit after raise");
+        assert!(limits.try_acquire().is_none());
+        drop((a, b));
+    }
+
+    #[test]
+    fn rate_limiter_delay_math() {
+        let start = Instant::now();
+        let limiter = RateLimiter {
+            limit_bps: 1024,
+            start,
+            bytes: 0,
+        };
+        // 2048 bytes at 1024 B/s should take 2 s from the start;
+        // 500 ms in, ~1.5 s remain.
+        let delay = limiter.delay_for(2048, start + Duration::from_millis(500));
+        assert!(
+            delay >= Duration::from_millis(1400) && delay <= Duration::from_millis(1600),
+            "unexpected delay {delay:?}"
+        );
+        // Already over budget: no delay.
+        let delay = limiter.delay_for(512, start + Duration::from_secs(3));
+        assert_eq!(delay, Duration::ZERO);
+    }
+
+    #[tokio::test]
+    async fn speed_limit_throttles_download() {
+        let server = TestServer::start().await;
+        let payload: Vec<u8> = (0..8192u32).map(|i| (i % 251) as u8).collect();
+        server.serve("/slow.bin", payload.clone());
+        let dir = tmp_dir("slow");
+        let dest = dir.join("slow.bin");
+        // 8 KiB at 8 KiB/s: about 1 s of streaming. The lower
+        // bound is generous so a loaded machine still passes.
+        let limits = Arc::new(DownloadLimits::new(4, Some(8)));
+        let manager = DownloadManager::with_options(0, true).with_limits(limits);
+        let cancel = AtomicBool::new(false);
+        let started = Instant::now();
+        let outcome = manager
+            .download(
+                &DownloadRequest {
+                    url: format!("{}/slow.bin", server.base_url),
+                    destination: dest.clone(),
+                    expected_sha1: Some(sha1_hex(&payload)),
+                    expected_size: Some(payload.len() as u64),
+                },
+                |_| {},
+                &cancel,
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome, DownloadOutcome::Downloaded);
+        assert!(
+            started.elapsed() >= Duration::from_millis(700),
+            "8 KiB at 8 KiB/s must take ~1 s, took {:?}",
+            started.elapsed()
+        );
+        assert_eq!(std::fs::read(&dest).unwrap(), payload);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

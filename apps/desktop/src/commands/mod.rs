@@ -175,7 +175,10 @@ pub async fn get_download_jobs(state: State<'_, AppState>) -> CmdResult<Vec<JobD
 // `update_config` applies a partial update, validates it with
 // `AppConfig::validate`, persists it to `config.json`, and writes
 // the new values back into the in-memory `AppState.config`, so
-// `get_config` reflects them without a restart.
+// `get_config` reflects them without a restart. It also pushes
+// the new config into the instance manager's live config (memory
+// defaults, default Java) and the process-wide download limits,
+// so those settings take effect on save.
 // NOTE: the managers built from the config at startup (auth client
 // id, CurseForge key, data roots) are NOT rebuilt by this command
 // — values that only startup consumes take effect after a restart.
@@ -195,7 +198,11 @@ pub async fn get_config(state: State<'_, AppState>) -> CmdResult<AppConfigDto> {
 /// Apply a partial config update (only the fields present in
 /// `input` change), validate, persist to `config.json`, and refresh
 /// the in-memory copy so later `get_config` calls see the new
-/// values without a restart. Returns the resulting configuration.
+/// values without a restart. The instance manager's live config
+/// and the download limits are refreshed too, so memory defaults,
+/// the default Java and the download settings take effect on save
+/// (auth client id and CurseForge key still need a restart — see
+/// the note above). Returns the resulting configuration.
 #[tauri::command]
 pub async fn update_config(
     state: State<'_, AppState>,
@@ -216,6 +223,8 @@ pub async fn update_config(
         .write()
         .map_err(|_| CommandError::new("internal", "configuration lock is poisoned"))?;
     *guard = config.clone();
+    drop(guard);
+    state.instances.refresh_config(config.clone());
     Ok(AppConfigDto::from_config(&config))
 }
 

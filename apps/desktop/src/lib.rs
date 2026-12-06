@@ -76,6 +76,12 @@ pub fn run() {
                 }
             };
             let instances = InstanceManager::new(config.clone(), jobs.clone(), sink);
+            // Apply the saved settings that take effect without
+            // a restart (download limits go to the process-wide
+            // limiter; memory defaults and the default Java go to
+            // the manager's live config). `update_config` calls
+            // the same refresh after a save.
+            instances.refresh_config(config.clone());
             // P-1/P-5: reconcile `instance.json` on disk with the
             // SQLite index (re-index what the index lost, report
             // orphans) and reset installs interrupted by a crash

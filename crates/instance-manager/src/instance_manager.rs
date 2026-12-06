@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use launcher_config::AppConfig;
 use launcher_core::{
@@ -48,6 +48,13 @@ pub struct RenameInstanceInput {
 /// is written atomically first, then the SQLite index row.
 pub struct InstanceManager {
     pub(crate) config: AppConfig,
+    /// Live configuration, refreshed by `update_config` when the
+    /// user saves settings. Settings that take effect on save
+    /// (memory defaults, default Java, download limits) read from
+    /// here; paths (`data_root`/`instances_root`) keep using the
+    /// startup snapshot in `config`, which never changes at
+    /// runtime.
+    pub(crate) live_config: Arc<RwLock<AppConfig>>,
     pub(crate) db_path: PathBuf,
     pub(crate) jobs: JobManager,
     pub(crate) sink: Arc<dyn EventSink>,
@@ -122,8 +129,10 @@ impl InstanceManager {
         let java_runtime_manager = Arc::new(java_runtime::JavaRuntimeManager::new(
             config.effective_data_root(),
         ));
+        let live_config = Arc::new(RwLock::new(config.clone()));
         Self {
             config,
+            live_config,
             db_path,
             jobs,
             sink,
@@ -290,6 +299,30 @@ impl InstanceManager {
         &self.config
     }
 
+    /// Replace the live configuration after the user saves
+    /// settings (`update_config`), and push the download limits
+    /// to the process-wide limiter so the next downloads use
+    /// them. The startup snapshot in `self.config` is untouched
+    /// (paths never change at runtime).
+    pub fn refresh_config(&self, config: AppConfig) {
+        download_manager::set_global_limits(
+            config.downloads.concurrent_downloads,
+            config.downloads.speed_limit_kbps,
+        );
+        if let Ok(mut guard) = self.live_config.write() {
+            *guard = config;
+        }
+    }
+
+    /// A clone of the live configuration (defaults to the
+    /// startup config until `refresh_config` runs).
+    pub(crate) fn live_config(&self) -> AppConfig {
+        match self.live_config.read() {
+            Ok(guard) => guard.clone(),
+            Err(err) => err.into_inner().clone(),
+        }
+    }
+
     /// The shared storage layout for this configuration
     /// (`libraries/`, `meta/`, `assets/` under the data root).
     pub(crate) fn layout(&self) -> crate::layout::SharedLayout {
@@ -335,8 +368,12 @@ impl InstanceManager {
         if let Some(loader) = &input.loader {
             validate_loader(&input.game_version, loader)?;
         }
-        let memory_min = input.memory_min_mb.unwrap_or(512);
-        let memory_max = input.memory_max_mb.unwrap_or(4096);
+        // Memory defaults come from the live config (Settings):
+        // a save applies them to the next created instance.
+        // Instances already created keep their own values.
+        let live = self.live_config();
+        let memory_min = input.memory_min_mb.unwrap_or(live.minecraft.memory_min_mb);
+        let memory_max = input.memory_max_mb.unwrap_or(live.minecraft.memory_max_mb);
         validate_memory(memory_min, memory_max)?;
         if let Some(res) = input.resolution {
             if res.width < 320 || res.width > 7680 || res.height < 240 || res.height > 4320 {
