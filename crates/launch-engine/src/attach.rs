@@ -295,6 +295,11 @@ mod tests {
     /// monitor treats zombies as gone (see `process_alive`), the
     /// same way a game reparented to init disappears from
     /// `/proc` once init reaps it.
+    ///
+    /// Unix-only helper: only the `#[cfg(unix)]` tests use it, so
+    /// without this gate the Windows clippy run flags it as dead
+    /// code (CI run 47610537823).
+    #[cfg(unix)]
     fn fake_java_game(dir: &Path, game_dir: &Path) -> std::process::Child {
         let java = dir.join("java");
         if !java.exists() {
@@ -319,6 +324,9 @@ mod tests {
             .unwrap()
     }
 
+    /// Unix-only helper (see `fake_java_game`): without this gate
+    /// the Windows clippy run flags it as dead code.
+    #[cfg(unix)]
     fn temp_dir(name: &str) -> std::path::PathBuf {
         // Unique per test-process run: a previous run's detached
         // `sleep` may still hold its `java` copy, and overwriting
@@ -330,6 +338,9 @@ mod tests {
         dir
     }
 
+    /// Unix-only helper (see `fake_java_game`): without this gate
+    /// the Windows clippy run flags it as dead code.
+    #[cfg(unix)]
     fn expectation_for(child: &std::process::Child, game_dir: &Path) -> AttachExpectation {
         let pid = child.id();
         let started = process_start_time(pid).expect("spawned process must be visible");
