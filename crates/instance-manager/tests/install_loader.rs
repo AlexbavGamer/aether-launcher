@@ -196,7 +196,10 @@ async fn mark_vanilla_installed(
 }
 
 /// Put the fake Java 21 first on PATH so the loader install's
-/// Java validation finds it (this VM has no real Java).
+/// Java validation finds it (this VM has no real Java), and also
+/// install it as a managed runtime under `<root>/java/` so
+/// launches — which only ever use managed runtimes — find it
+/// without downloading a real one from Mojang.
 fn install_fake_java_on_path(root: &Path) -> PathBuf {
     let java_dir = root.join("fake-java");
     std::fs::create_dir_all(&java_dir).unwrap();
@@ -218,6 +221,22 @@ fn install_fake_java_on_path(root: &Path) -> PathBuf {
             format!("{}:{}", java_dir.to_string_lossy(), old_path),
         );
     }
+    // Managed copy: the version JSONs in this file ask for
+    // `java-runtime-alpha`, so the runtime lives under that
+    // component; the marker is what makes the directory count as
+    // an installed runtime.
+    let managed_bin = root
+        .join("java")
+        .join("java-runtime-alpha")
+        .join("21.0.2-test")
+        .join("bin");
+    std::fs::create_dir_all(&managed_bin).unwrap();
+    let _ = fake_java(&managed_bin, 21);
+    std::fs::write(
+        managed_bin.join("..").join(".aether-runtime.json"),
+        r#"{"component":"java-runtime-alpha","version":"21.0.2-test","released":"2024-01-01T00:00:00+00:00","manifest_sha1":"a9993e364706816aba3e25717850c26c9cd0d89d"}"#,
+    )
+    .unwrap();
     java
 }
 

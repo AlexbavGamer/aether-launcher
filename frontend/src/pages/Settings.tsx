@@ -36,6 +36,7 @@ export function Settings() {
   const [runtimes, setRuntimes] = useState<JavaRuntimeDto[]>([]);
   const [runtimesError, setRuntimesError] = useState<string | null>(null);
   const [installingRuntime, setInstallingRuntime] = useState<string | null>(null);
+  const [removingRuntime, setRemovingRuntime] = useState<string | null>(null);
   const [runtimeMessage, setRuntimeMessage] = useState<string | null>(null);
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
 
@@ -154,9 +155,34 @@ export function Settings() {
       );
       setRuntimes(await api.listJavaRuntimes());
     } catch (err) {
-      setRuntimeError(invokeErrorMessage(err));
+      setRuntimeError(
+        t("settings.runtime_download_error", {
+          error: invokeErrorMessage(err),
+        }),
+      );
     } finally {
       setInstallingRuntime(null);
+    }
+  }
+
+  async function handleRemoveRuntime(component: string, major: number) {
+    setRemovingRuntime(component);
+    setRuntimeError(null);
+    setRuntimeMessage(null);
+    try {
+      await api.removeJavaRuntime(component);
+      setRuntimeMessage(
+        t("settings.runtime_removed", { major, component }),
+      );
+      setRuntimes(await api.listJavaRuntimes());
+    } catch (err) {
+      setRuntimeError(
+        t("settings.runtime_remove_error", {
+          error: invokeErrorMessage(err),
+        }),
+      );
+    } finally {
+      setRemovingRuntime(null);
     }
   }
 
@@ -243,12 +269,28 @@ export function Settings() {
             </div>
             <div className="form-field">
               <label htmlFor="cfg-java">{t("settings.java_label")}</label>
-              <input
+              <select
                 id="cfg-java"
                 value={defaultJava}
                 onChange={(e) => setDefaultJava(e.target.value)}
-                placeholder={t("settings.java_placeholder")}
-              />
+              >
+                <option value="">{t("settings.java_auto")}</option>
+                {runtimes.map((runtime) => (
+                  <option
+                    key={runtime.java_executable}
+                    value={runtime.java_executable}
+                  >
+                    Java {runtime.version_major ?? "?"} — {runtime.component}{" "}
+                    {runtime.version}
+                  </option>
+                ))}
+                {defaultJava !== "" &&
+                  !runtimes.some(
+                    (r) => r.java_executable === defaultJava,
+                  ) && (
+                    <option value={defaultJava}>{defaultJava}</option>
+                  )}
+              </select>
             </div>
             <div className="form-row">
               <div className="form-field">
@@ -346,42 +388,47 @@ export function Settings() {
             {t("settings.runtimes_list_error", { error: runtimesError })}
           </p>
         )}
-        {runtimes.length === 0 && !runtimesError && (
-          <p>{t("settings.runtimes_empty")}</p>
-        )}
-        {runtimes.length > 0 && (
-          <ul>
-            {runtimes.map((runtime) => (
-              <li key={`${runtime.component}/${runtime.version}`}>
-                {runtime.component} {runtime.version}
-                {runtime.version_major != null && (
-                  <> {t("settings.runtime_java_major", { major: runtime.version_major })}</>
-                )}{" "}
-                — <code>{runtime.java_executable}</code>
+        <ul>
+          {RUNTIME_COMPONENTS.map(({ major, component }) => {
+            const installed = runtimes.find(
+              (r) => r.version_major === major,
+            );
+            return (
+              <li key={component}>
+                Java {major} —{" "}
+                {installed
+                  ? `${installed.component} ${installed.version}`
+                  : t("settings.runtime_not_installed")}{" "}
+                <Button
+                  size="small"
+                  onClick={() => void handleInstallRuntime(component)}
+                  disabled={
+                    installingRuntime !== null || removingRuntime !== null
+                  }
+                >
+                  {installingRuntime === component
+                    ? t("settings.runtime_downloading", { major })
+                    : t("settings.runtime_download", { major })}
+                </Button>{" "}
+                <Button
+                  size="small"
+                  onClick={() => void handleRemoveRuntime(component, major)}
+                  disabled={
+                    !installed ||
+                    installingRuntime !== null ||
+                    removingRuntime !== null
+                  }
+                >
+                  {removingRuntime === component
+                    ? t("settings.runtime_removing", { major })
+                    : t("settings.runtime_remove", { major })}
+                </Button>
               </li>
-            ))}
-          </ul>
-        )}
-        <div className="toolbar">
-          {RUNTIME_COMPONENTS.map(({ major, component }) => (
-            <Button
-              key={component}
-              size="small"
-              onClick={() => void handleInstallRuntime(component)}
-              disabled={installingRuntime !== null}
-            >
-              {installingRuntime === component
-                ? t("settings.runtime_downloading", { major })
-                : t("settings.runtime_download", { major })}
-            </Button>
-          ))}
-        </div>
+            );
+          })}
+        </ul>
         {runtimeMessage && <p>{runtimeMessage}</p>}
-        {runtimeError && (
-          <p style={{ color: "var(--error)" }}>
-            {t("settings.runtime_download_error", { error: runtimeError })}
-          </p>
-        )}
+        {runtimeError && <p style={{ color: "var(--error)" }}>{runtimeError}</p>}
       </div>
 
       <div className="card state-box" style={{ marginTop: 20 }}>

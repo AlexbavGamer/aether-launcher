@@ -14,7 +14,6 @@ import type {
   ImportModpackInput,
   InstanceDto,
   InstanceLogDto,
-  JavaInstallationDto,
   JavaRuntimeDto,
   JobDto,
   LaunchStatusDto,
@@ -75,13 +74,13 @@ export const api = {
   verifyLoaderInstall: (id: string) =>
     invoke<InstanceDto>("verify_loader_install", { id }),
   removeLoader: (id: string) => invoke<InstanceDto>("remove_loader", { id }),
-  getJavaInstallations: () =>
-    invoke<JavaInstallationDto[]>("get_java_installations"),
   listJavaRuntimes: () => invoke<JavaRuntimeDto[]>("list_java_runtimes"),
   installJavaRuntime: (component: string) =>
     invoke<JavaRuntimeDto>("install_java_runtime", { component }),
   installJavaRuntimeForInstance: (id: string) =>
     invoke<JavaRuntimeDto>("install_java_runtime_for_instance", { id }),
+  removeJavaRuntime: (component: string) =>
+    invoke<boolean>("remove_java_runtime", { component }),
   setInstanceJava: (id: string, javaExecutable: string | null) =>
     invoke<InstanceDto>("set_instance_java", {
       id,

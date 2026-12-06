@@ -1,10 +1,13 @@
 //! Java runtime download through `InstanceManager`, against a
 //! local fixture server (same pattern as `install_vanilla.rs`):
 //! `install_java_runtime` installs a fake runtime, `list_java_runtimes`
-//! finds it, and `java_installations()` — the selection path the
-//! launcher uses — includes the managed runtime with the right
-//! major version. A second test installs the runtime an instance's
-//! version JSON asks for (`javaVersion.component`).
+//! finds it, and `managed_java_installations` — the selection path
+//! the launcher uses (managed runtimes only, never the computer's
+//! own Java) — includes it with the right major version. A second
+//! test installs the runtime an instance's version JSON asks for
+//! (`javaVersion.component`). A third test plays the instance with
+//! no Java installed: the launch downloads the runtime and starts
+//! the game with it.
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -87,12 +90,19 @@ fn xz_compress(payload: &[u8]) -> Vec<u8> {
 }
 
 fn fake_java_script() -> Vec<u8> {
+    // A game launch carries the game's main class among its
+    // arguments; probes (`-version`) do not. The script logs only
+    // game launches, next to itself, so a test can prove the game
+    // actually ran with this Java.
     b"#!/bin/sh\n\
       if [ \"$1\" = \"-XshowSettings:properties\" ]; then\n\
       echo \"os.arch = amd64\" >&2\n\
       fi\n\
       echo \"openjdk version \\\"17.0.2\\\"\" >&2\n\
       echo \"OpenJDK Runtime Environment Temurin-17.0.2+8\" >&2\n\
+      case \"$*\" in\n\
+      *net.minecraft*) echo \"$@\" >> \"$(dirname \"$0\")/launched.log\" ;;\n\
+      esac\n\
       exit 0\n"
         .to_vec()
 }
@@ -199,9 +209,10 @@ async fn install_java_runtime_via_manager() {
     assert_eq!(installed.version, "17.0.2-test");
     assert!(installed.java_executable.is_file());
 
-    // Listed, and visible to Java selection as a managed runtime.
+    // Listed, and visible to the managed-only Java selection the
+    // launcher uses (system Javas never enter this list).
     assert_eq!(manager.list_java_runtimes().len(), 1);
-    let installations = manager.java_installations();
+    let installations = java_manager::managed_java_installations(&root);
     let managed = installations
         .iter()
         .find(|i| i.source == JavaSource::Managed)
@@ -265,5 +276,92 @@ async fn install_java_runtime_for_instance() {
         .unwrap();
     assert_eq!(installed.component, "java-runtime-gamma");
     assert_eq!(installed.version, "17.0.2-test");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Jogar with no Java installed: the launch downloads the Mojang
+/// runtime the version asks for (inside the `Launch` job, with
+/// progress) and starts the game with it — no Java from the
+/// computer is involved at any point.
+#[tokio::test]
+#[cfg(unix)]
+async fn launch_downloads_missing_java_runtime() {
+    let server = FixtureServer::start().await;
+    build_runtime_fixtures(&server);
+    let (root, manager) = setup("launch-downloads-java", &server).await;
+    let instance = manager
+        .create_instance(CreateInstanceInput {
+            name: "Launch Java Test".to_string(),
+            game_version: "1.21.1".to_string(),
+            loader: None,
+            memory_min_mb: None,
+            memory_max_mb: None,
+            resolution: None,
+            java_executable: None,
+        })
+        .await
+        .unwrap();
+    // Pretend Vanilla 1.21.1 is installed: write the version JSON
+    // the launcher reads (only the fields it parses matter here)
+    // at the shared `meta/` root, plus the client JAR.
+    let version_dir = root.join("meta").join("versions").join("1.21.1");
+    std::fs::create_dir_all(&version_dir).unwrap();
+    let version_json = json!({
+        "id": "1.21.1",
+        "type": "release",
+        "mainClass": "net.minecraft.client.main.Main",
+        "javaVersion": {"component": "java-runtime-gamma", "majorVersion": 17},
+        "downloads": {"client": {
+            "sha1": sha1_hex(b"client"), "size": 6,
+            "url": "https://example.com/client.jar"}},
+        "libraries": [],
+        "arguments": {"jvm": [], "game": []}
+    });
+    std::fs::write(
+        version_dir.join("1.21.1.json"),
+        serde_json::to_vec(&version_json).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(version_dir.join("1.21.1.jar"), b"fake client jar").unwrap();
+    // Mark the instance installed in instance.json, then
+    // reconcile so the SQLite index agrees with the file.
+    let json_path = std::path::PathBuf::from(&instance.game_directory).join("instance.json");
+    let mut disk: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&json_path).unwrap()).unwrap();
+    disk["install_status"] = json!("installed");
+    std::fs::write(&json_path, serde_json::to_string_pretty(&disk).unwrap()).unwrap();
+    manager.reconcile_on_startup().unwrap();
+    assert!(manager.list_java_runtimes().is_empty());
+
+    let _job = manager
+        .launch_instance_on_server(instance.id, None)
+        .await
+        .unwrap();
+    // The fake Java exits at once; wait for the launch to settle.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let status = manager.launch_status(instance.id).await.unwrap();
+        if !status.running && status.exit_code.is_some() {
+            assert_eq!(status.exit_code, Some(0));
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "game did not exit in time"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    // The runtime was downloaded during the launch...
+    let runtimes = manager.list_java_runtimes();
+    assert_eq!(runtimes.len(), 1);
+    assert_eq!(runtimes[0].component, "java-runtime-gamma");
+    // ...and the game actually ran with it (the fake Java logs
+    // invocations that carry the game's main class).
+    let log = runtimes[0]
+        .java_executable
+        .parent()
+        .unwrap()
+        .join("launched.log");
+    assert!(log.is_file(), "fake Java was never run with the game");
     let _ = std::fs::remove_dir_all(&root);
 }

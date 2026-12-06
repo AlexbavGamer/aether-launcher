@@ -299,7 +299,11 @@ impl RuntimeManifest {
                     let target = entry.target.as_deref().ok_or_else(|| {
                         JavaRuntimeError::Parse(format!("link {path} has no target"))
                     })?;
-                    validate_relative_path(target)?;
+                    if !link_target_stays_inside(path, target) {
+                        return Err(JavaRuntimeError::Parse(format!(
+                            "link {path} target {target:?} escapes the runtime directory"
+                        )));
+                    }
                     if entry.downloads.is_some() {
                         return Err(JavaRuntimeError::Parse(format!(
                             "link {path} must not have downloads"
@@ -363,6 +367,39 @@ pub fn validate_relative_path(path: &str) -> Result<(), JavaRuntimeError> {
         )));
     }
     Ok(())
+}
+
+/// Is a symlink `target` (relative to the link's parent
+/// directory) safe — i.e. does it resolve to a path inside the
+/// runtime directory? Real Mojang manifests link the per-module
+/// legal files back to `java.base` with targets like
+/// `../java.base/LICENSE`, so a plain `validate_relative_path`
+/// (which rejects every `..`) would reject every real runtime.
+/// The target is resolved lexically against the link's parent
+/// directory: `..` pops one directory and fails when it would
+/// leave the root; absolute targets, backslashes and empty
+/// segments are rejected outright.
+pub fn link_target_stays_inside(link_path: &str, target: &str) -> bool {
+    if target.is_empty() || target.starts_with('/') || target.contains(['\\', '\0']) {
+        return false;
+    }
+    let mut depth = link_path
+        .rsplit_once('/')
+        .map(|(parent, _)| parent.split('/').filter(|s| !s.is_empty()).count())
+        .unwrap_or(0);
+    for seg in target.split('/') {
+        match seg {
+            "" | "." => return false,
+            ".." => {
+                if depth == 0 {
+                    return false;
+                }
+                depth -= 1;
+            }
+            _ => depth += 1,
+        }
+    }
+    true
 }
 
 fn validate_download_info(
@@ -580,6 +617,46 @@ mod tests {
             "bin/java": {"type": "link", "target": "../../evil"}
         }}"#;
         assert!(RuntimeManifest::parse(text, false).is_err());
+    }
+
+    #[test]
+    fn link_target_stays_inside_allows_mojang_legal_links() {
+        // Real Mojang manifests link the per-module legal files
+        // back to java.base (`legal/java.compiler/LICENSE` ->
+        // `../java.base/LICENSE`): the `..` stays inside the
+        // runtime directory, so it must parse.
+        assert!(link_target_stays_inside(
+            "legal/java.compiler/LICENSE",
+            "../java.base/LICENSE"
+        ));
+        assert!(link_target_stays_inside(
+            "legal/java.compiler/ADDITIONAL_LICENSE_INFO",
+            "../java.base/ADDITIONAL_LICENSE_INFO"
+        ));
+        assert!(link_target_stays_inside("bin/java-link", "java"));
+        // Escapes are still rejected.
+        assert!(!link_target_stays_inside("legal/LICENSE", "../../evil"));
+        assert!(!link_target_stays_inside("LICENSE", "../evil"));
+        assert!(!link_target_stays_inside("bin/java-link", "/etc/passwd"));
+        assert!(!link_target_stays_inside("bin/java-link", "a//b"));
+        assert!(!link_target_stays_inside("bin/java-link", ""));
+    }
+
+    #[test]
+    fn manifest_with_mojang_legal_link_parses() {
+        // The shape of a real Mojang runtime manifest: a link
+        // whose target climbs one directory to a sibling module.
+        // Before the fix this failed `parse` (`validate_relative_
+        // path` rejected every `..`), so no real Mojang runtime
+        // could ever be installed.
+        let text = r#"{"files": {
+            "legal/java.base/LICENSE": {"type": "file",
+                "downloads": {"raw": {"sha1": "a9993e364706816aba3e25717850c26c9cd0d89d",
+                                      "size": 3, "url": "https://example.com/LICENSE"}}},
+            "legal/java.compiler/LICENSE": {"type": "link", "target": "../java.base/LICENSE"}
+        }}"#;
+        let manifest = RuntimeManifest::parse(text, false).unwrap();
+        assert_eq!(manifest.files.len(), 2);
     }
 
     #[test]

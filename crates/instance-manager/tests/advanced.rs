@@ -140,7 +140,7 @@ async fn restore_drops_dangerous_args_and_unknown_java() {
     assert!(!restored.custom_args_trusted);
     assert_eq!(
         restored.java_executable, None,
-        "a java_executable that is not a detected installation must be dropped"
+        "a java_executable that is not a managed runtime must be dropped"
     );
     let _ = std::fs::remove_dir_all(&root);
 }

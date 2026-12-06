@@ -64,6 +64,35 @@ fn setup(name: &str) -> (PathBuf, InstanceManager) {
     (root, manager)
 }
 
+/// Install the fake Java as a managed runtime under
+/// `<root>/java/<component>/<version>/` (marker + probeable
+/// `bin/java`), the way a real Mojang download would. Launches
+/// only ever use managed runtimes, so the fake game Java has to
+/// live here — a `fake-java/` directory next to the data root
+/// is ignored at launch time. Returns the executable path.
+fn install_managed_fake_java(root: &Path, major: u32) -> PathBuf {
+    let component = match major {
+        8 => "jre-legacy",
+        21 => "java-runtime-delta",
+        _ => "java-runtime-gamma",
+    };
+    let bin = root
+        .join("java")
+        .join(component)
+        .join(format!("{major}.0.2-test"))
+        .join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let exe = fake_java(&bin, major);
+    std::fs::write(
+        bin.join("..").join(".aether-runtime.json"),
+        format!(
+            r#"{{"component":"{component}","version":"{major}.0.2-test","released":"2024-01-01T00:00:00+00:00","manifest_sha1":"a9993e364706816aba3e25717850c26c9cd0d89d"}}"#
+        ),
+    )
+    .unwrap();
+    exe
+}
+
 async fn create_vanilla(manager: &InstanceManager) -> Instance {
     manager
         .create_instance(CreateInstanceInput {
@@ -129,9 +158,7 @@ async fn wait_for_job(manager: &InstanceManager, job_id: Uuid) -> launcher_core:
 #[tokio::test]
 async fn launch_fake_game_completes_and_captures_logs() {
     let (root, manager) = setup("ok");
-    let java_dir = root.join("fake-java");
-    std::fs::create_dir_all(&java_dir).unwrap();
-    let java = fake_java(&java_dir, 21);
+    let java = install_managed_fake_java(&root, 21);
 
     let mut instance = create_vanilla(&manager).await;
     mark_installed(&mut instance, |_| {});
@@ -174,10 +201,8 @@ async fn launch_rejects_not_installed_instance() {
 #[tokio::test]
 async fn launch_rejects_too_old_java() {
     let (root, manager) = setup("old-java");
-    let java_dir = root.join("fake-java");
-    std::fs::create_dir_all(&java_dir).unwrap();
     // Java 8 for a version that requires 21.
-    let java = fake_java(&java_dir, 8);
+    let java = install_managed_fake_java(&root, 8);
 
     let mut instance = create_vanilla(&manager).await;
     mark_installed(&mut instance, |_| {});
@@ -199,9 +224,7 @@ async fn launch_rejects_too_old_java() {
 #[tokio::test]
 async fn stop_cancels_a_running_fake_game() {
     let (root, manager) = setup("stop");
-    let java_dir = root.join("fake-java");
-    std::fs::create_dir_all(&java_dir).unwrap();
-    let java = fake_java(&java_dir, 21);
+    let java = install_managed_fake_java(&root, 21);
 
     let mut instance = create_vanilla(&manager).await;
     mark_installed(&mut instance, |i| {

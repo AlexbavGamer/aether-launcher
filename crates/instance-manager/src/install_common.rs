@@ -28,8 +28,16 @@ use crate::job_manager::JobManager;
 
 /// Messages from download callbacks to the progress reporter.
 pub enum ProgressMsg {
-    Bytes { downloaded: u64 },
+    Bytes {
+        downloaded: u64,
+    },
     Stage(String),
+    /// Total size, learned after the download started (the Java
+    /// runtime download only knows its manifest total once the
+    /// manifest is fetched). The reporter clamps `downloaded` to
+    /// the last known total, so a `Total` arriving late still
+    /// fixes the percentage.
+    Total(u64),
 }
 
 /// Turns per-file byte progress into throttled job updates (at most
@@ -72,6 +80,7 @@ impl ProgressReporter {
                     match msg {
                         ProgressMsg::Bytes { downloaded: d } => downloaded = downloaded.max(d),
                         ProgressMsg::Stage(s) => pending_stage = Some(s),
+                        ProgressMsg::Total(total) => self.total = total,
                     }
                     if last_report.elapsed() >= Duration::from_millis(250) {
                         self.report(downloaded, pending_stage.take()).await;

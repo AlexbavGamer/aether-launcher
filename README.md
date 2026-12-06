@@ -7,9 +7,11 @@ Rust e interface desktop em Tauri 2 + React + TypeScript.
 > abre, persiste configurações, gerencia instâncias, instala o
 > Minecraft Vanilla de verdade (manifesto da Mojang, client JAR,
 > bibliotecas, natives e assets, com validação SHA-1 e instalação
-> transacional) e **lança o jogo**: detecta o Java instalado,
-> valida a versão exigida, monta o comando a partir do version
-> JSON e executa o processo com logs em tempo real e botão Parar.
+> transacional) e **lança o jogo**: usa só os runtimes Java
+> baixados pelo próprio launcher (e baixa o necessário ao clicar
+> em Jogar, com progresso no job), valida a versão exigida, monta
+> o comando a partir do version JSON e executa o processo com
+> logs em tempo real e botão Parar.
 > A sessão de lançamento usa a **conta Microsoft padrão**
 > (nome, UUID e token reais do Minecraft) quando há uma conta
 > selecionada, e continua **offline** quando não há. A Fase 5
@@ -188,20 +190,32 @@ confirmação do CSP da skin no WebView real.
   `-XshowSettings:properties`, `os.arch`), validação de versão /
   arquitetura contra o `javaVersion` do version JSON, e seleção do
   melhor Java (match exato de major, depois o menor major acima do
-  exigido). A escolha por instância é persistida em
-  `instance.json` / SQLite e nunca é substituída sem confirmação.
+  exigido). A detecção do sistema continua existindo como API da
+  biblioteca, mas **o lançamento nunca usa o Java do computador**:
+  só entram os runtimes gerenciados pelo launcher (abaixo). A
+  escolha por instância é persistida em `instance.json` / SQLite
+  e nunca é substituída sem confirmação — e só aceita um runtime
+  gerenciado; um caminho fora de `<data-root>/java/` é ignorado
+  no lançamento (com aviso no log) em vez de executado.
   **Download de runtimes**: novo crate `java-runtime` baixa os
   runtimes da Mojang a partir do índice público
   (`launchermeta.mojang.com/v1/products/java-runtime/…/all.json`,
   o mesmo do launcher oficial), com validação SHA-1/tamanho por
   arquivo, em `<data-root>/java/<componente>/<versão>/`. O
   `java-manager` detecta os runtimes gerenciados
-  (`JavaSource::Managed`); a seleção manual continua existindo e
-  tem prioridade, e o lançamento nunca baixa um runtime
-  implicitamente — o download é uma ação explícita (comandos
+  (`JavaSource::Managed`). **Auto-download no Jogar**: quando a
+  versão exige um Java que ainda não está instalado, o lançamento
+  baixa o runtime da Mojang (`javaVersion.component` do version
+  JSON, ou o componente do major) dentro do job `Launch`, com
+  estágio ("Baixando Java 17…") e progresso em bytes — e só
+  depois inicia o jogo. Um runtime já instalado e válido nunca é
+  re-baixado. Sem internet na primeira vez, o job falha com erro
+  claro em português e o jogo não inicia. Os comandos
   `list_java_runtimes` / `install_java_runtime` /
-  `install_java_runtime_for_instance`, com seção própria em
-  Configurações).
+  `install_java_runtime_for_instance` / `remove_java_runtime`
+  pré-baixam, listam e removem runtimes (seção própria em
+  Configurações, com botões de baixar/remover por major); a
+  remoção é recusada enquanto um jogo usa o runtime.
 - `launch-engine`: montagem do comando Java a partir do version
   JSON instalado (classpath = client JAR + bibliotecas na ordem do
   version JSON, via `library-resolver`; argumentos JVM do
@@ -224,13 +238,16 @@ confirmação do CSP da skin no WebView real.
 - Integração em `instance-manager`: `launch_instance` (só Vanilla
   instalada, só um jogo por instância, Java válido obrigatório),
   `stop_instance`, `launch_status`, `game_logs`,
-  `set_instance_java` e `java_installations`, com o job `Launch`
+  `set_instance_java` (só runtimes gerenciados) e
+  `remove_java_runtime`, com o job `Launch`
   (concluído com código 0, falhado com código diferente de zero,
   cancelado quando o usuário para o jogo) e eventos `game-log` /
   `game-exited` (novos em `launcher-core`).
-- Comandos Tauri (Fase 3): `get_java_installations`,
-  `set_instance_java`, `launch_instance`, `stop_instance`,
-  `get_launch_status` e `get_game_logs`.
+- Comandos Tauri (Fase 3): `set_instance_java`,
+  `launch_instance`, `stop_instance`, `get_launch_status` e
+  `get_game_logs`; runtimes: `list_java_runtimes`,
+  `install_java_runtime`, `install_java_runtime_for_instance` e
+  `remove_java_runtime`.
 - Frontend: botão Jogar habilitado de verdade nas condições reais
   (Vanilla instalada + Java válido), botão Parar enquanto o jogo
   roda, estado de execução (rodando/parado, na sidebar, no card e
@@ -1150,7 +1167,7 @@ inicial do projeto), o `cargo tauri dev` deve funcionar; aqui, a
 janela do app não foi aberta. Isso não afeta os crates de domínio
 nem o build do frontend, ambos verificados acima. Consequência
 para as Fases 2, 3, 4, 5, 6 e 7: os comandos novos (`get_game_versions`,
-`install_vanilla`, `get_java_installations`, `set_instance_java`,
+`install_vanilla`, `set_instance_java`,
 `launch_instance`, `stop_instance`, `get_launch_status`,
 `get_game_logs`, `begin_account_login`, `finish_account_login`,
 `cancel_account_login`,

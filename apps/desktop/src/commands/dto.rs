@@ -296,48 +296,6 @@ impl GameVersionDto {
     }
 }
 
-/// One detected Java installation (see `get_java_installations`).
-#[derive(Debug, Clone, Serialize)]
-pub struct JavaInstallationDto {
-    pub api_version: u32,
-    /// Absolute path of the `java` executable.
-    pub executable: String,
-    /// Major version, e.g. `21`.
-    pub version_major: u32,
-    /// Full version string as reported, e.g. `21.0.2`.
-    pub version: String,
-    /// Human-readable vendor label, e.g. `Eclipse Temurin`.
-    pub vendor: String,
-    /// `x64` / `arm64` / `x86` (Mojang naming).
-    pub arch: String,
-    /// `path` / `java_home` / `common_directory` / `manual` / `managed`.
-    pub source: String,
-}
-
-impl JavaInstallationDto {
-    pub fn from_installation(installation: &java_manager::JavaInstallation) -> Self {
-        Self {
-            api_version: API_VERSION,
-            executable: installation.executable.to_string_lossy().to_string(),
-            version_major: installation.version_major,
-            version: installation.version.clone(),
-            vendor: installation.vendor.label(),
-            arch: installation.arch.mojang_name().to_string(),
-            source: match installation.source {
-                java_manager::JavaSource::Path => "path",
-                java_manager::JavaSource::JavaHome => "java_home",
-                java_manager::JavaSource::CommonDirectory => "common_directory",
-                java_manager::JavaSource::Manual => "manual",
-                // New variant from the Java runtime download work
-                // (D-8): the match is exhaustive, so a managed
-                // runtime needs its own label.
-                java_manager::JavaSource::Managed => "managed",
-            }
-            .to_string(),
-        }
-    }
-}
-
 /// One Mojang Java runtime downloaded by Aether into
 /// `<data-root>/java/<component>/<version>/` (see
 /// `install_java_runtime` / `list_java_runtimes`).

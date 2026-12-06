@@ -368,6 +368,29 @@ impl InstanceManager {
         if let Some(loader) = &input.loader {
             validate_loader(&input.game_version, loader)?;
         }
+        // A Java given at creation must be a runtime the launcher
+        // manages (`<data-root>/java/...`): launches never run a
+        // Java from the computer, so storing one would only fail
+        // at launch time. (The UI never sends one today; this
+        // guards API callers. `set_instance_java` enforces the
+        // same rule when the choice changes later.)
+        if let Some(java) = input
+            .java_executable
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if !java_manager::is_managed_java_path(
+                &self.config.effective_data_root(),
+                Path::new(java),
+            ) {
+                return Err(LauncherError::validation(
+                    "o Java da instância precisa ser um runtime baixado pelo launcher, \
+                     em <diretório de dados>/java/ — Java instalado no computador não \
+                     é mais usado para jogar",
+                ));
+            }
+        }
         // Memory defaults come from the live config (Settings):
         // a save applies them to the next created instance.
         // Instances already created keep their own values.

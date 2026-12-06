@@ -61,6 +61,13 @@ pub struct MinecraftSettings {
     pub memory_min_mb: u32,
     #[serde(default = "default_memory_max")]
     pub memory_max_mb: u32,
+    /// Default Java for launches, as an executable path. Only
+    /// honoured when it points inside the runtimes the launcher
+    /// manages (`<data-root>/java/...`): a legacy value pointing
+    /// at a Java installed on the computer is ignored at launch
+    /// (with a warning in the log) instead of executed — launches
+    /// never run the computer's own Java. The Settings UI only
+    /// offers managed runtimes for this field.
     #[serde(default)]
     pub default_java_executable: Option<String>,
     #[serde(default)]

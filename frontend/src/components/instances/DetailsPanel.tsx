@@ -27,7 +27,6 @@ import { useTranslation } from "../../i18n";
 import type {
   AccountDto,
   InstanceDto,
-  JavaInstallationDto,
   JavaRuntimeDto,
   JobDto,
   MemoryMeasurementDto,
@@ -57,9 +56,11 @@ import { ContentManager, type ContentCounts } from "./ContentManager";
  *   game log is shown below. The session uses the default
  *   Microsoft account (Phase 4) when one is selected, and is
  *   offline otherwise — the note under the button says which.
- * - Java: the detected installations can be picked per instance
- *   (or left on Automático); the requirement comes from the
- *   installed version's metadata.
+ * - Java: only runtimes the launcher itself downloaded
+ *   (`<data-root>/java/`) can be picked per instance (or left on
+ *   Automático); the requirement comes from the installed
+ *   version's metadata. When the required Java is missing, the
+ *   launch downloads it automatically.
  * - Conteúdo counts are real values, loaded from the backend
  *   (Phase 7), and the Mods / Resource Packs / Shaders / Mundos
  *   tabs manage the instance's real content.
@@ -84,8 +85,6 @@ export function DetailsPanel({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [javas, setJavas] = useState<JavaInstallationDto[]>([]);
-  const [javasError, setJavasError] = useState<string | null>(null);
   const [defaultAccount, setDefaultAccount] = useState<AccountDto | null>(null);
   const [counts, setCounts] = useState<ContentCounts | null>(null);
   const [backupMessage, setBackupMessage] = useState<string | null>(null);
@@ -244,17 +243,9 @@ export function DetailsPanel({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [serverMenuOpen]);
 
-  // Detected Javas, for the per-instance selector.
+  // Managed Java runtimes, for the per-instance selector.
   useEffect(() => {
     let cancelled = false;
-    void api
-      .getJavaInstallations()
-      .then((data) => {
-        if (!cancelled) setJavas(data);
-      })
-      .catch((err) => {
-        if (!cancelled) setJavasError(invokeErrorMessage(err));
-      });
     void api
       .listJavaRuntimes()
       .then((data) => {
@@ -1009,71 +1000,74 @@ export function DetailsPanel({
 
       <div className="details-section">
         <h3>{t("details.java")}</h3>
-        {javasError ? (
-          <p style={{ color: "var(--error)" }}>
-            {t("details.java_list_error_prefix")} {javasError}
+        <div className="form-field">
+          <label htmlFor="java-select">
+            {t("details.java_executable")}
+          </label>
+          <select
+            id="java-select"
+            value={instance.java_executable ?? ""}
+            onChange={(e) => void handleJavaChange(e.target.value)}
+            disabled={busy || running}
+          >
+            <option value="">{t("details.java_auto")}</option>
+            {runtimes.map((runtime) => (
+              <option
+                key={runtime.java_executable}
+                value={runtime.java_executable}
+              >
+                Java {runtime.version_major ?? "?"} — {runtime.component}{" "}
+                {runtime.version}
+              </option>
+            ))}
+            {instance.java_executable &&
+              !runtimes.some(
+                (r) => r.java_executable === instance.java_executable,
+              ) && (
+                <option value={instance.java_executable}>
+                  {instance.java_executable}
+                </option>
+              )}
+          </select>
+        </div>
+        <p style={{ fontSize: 12 }}>
+          {requiredJavaMajor !== null
+            ? `${t("details.java_required", {
+                version: instance.game_version,
+                major: requiredJavaMajor,
+              })} `
+            : ""}
+          {runtimes.length === 0
+            ? t("details.no_java_runtime")
+            : t("details.java_auto_note")}
+        </p>
+        {runtimes.length > 0 && (
+          <p style={{ fontSize: 12 }}>
+            {t("details.downloaded_runtimes", {
+              list: runtimes
+                .map((r) => `${r.component} ${r.version}`)
+                .join(", "),
+            })}
           </p>
-        ) : (
-          <>
-            <div className="form-field">
-              <label htmlFor="java-select">
-                {t("details.java_executable")}
-              </label>
-              <select
-                id="java-select"
-                value={instance.java_executable ?? ""}
-                onChange={(e) => void handleJavaChange(e.target.value)}
-                disabled={busy || running}
-              >
-                <option value="">{t("details.java_auto")}</option>
-                {javas.map((java) => (
-                  <option key={java.executable} value={java.executable}>
-                    {java.vendor} {java.version_major} ({java.arch}) —{" "}
-                    {java.executable}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <p style={{ fontSize: 12 }}>
-              {requiredJavaMajor !== null
-                ? `${t("details.java_required", {
-                    version: instance.game_version,
-                    major: requiredJavaMajor,
-                  })} `
-                : ""}
-              {javas.length === 0
-                ? t("details.no_java_detected")
-                : t("details.java_auto_note")}
-            </p>
-            {runtimes.length > 0 && (
-              <p style={{ fontSize: 12 }}>
-                {t("details.downloaded_runtimes", {
-                  list: runtimes
-                    .map((r) => `${r.component} ${r.version}`)
-                    .join(", "),
-                })}
-              </p>
-            )}
-            <div className="modal-actions">
-              <Button
-                size="small"
-                onClick={handleInstallJavaRuntime}
-                disabled={busy || runtimeBusy || !installed}
-                title={
-                  installed
-                    ? t("details.download_runtime_title_installed")
-                    : t("details.download_runtime_title_not_installed")
-                }
-              >
-                <Download size={14} />{" "}
-                {runtimeBusy
-                  ? t("details.downloading_runtime")
-                  : t("details.download_runtime")}
-              </Button>
-            </div>
-            {runtimeMessage && <p style={{ fontSize: 12 }}>{runtimeMessage}</p>}
-          </>
         )}
+        <div className="modal-actions">
+          <Button
+            size="small"
+            onClick={handleInstallJavaRuntime}
+            disabled={busy || runtimeBusy || !installed}
+            title={
+              installed
+                ? t("details.download_runtime_title_installed")
+                : t("details.download_runtime_title_not_installed")
+            }
+          >
+            <Download size={14} />{" "}
+            {runtimeBusy
+              ? t("details.downloading_runtime")
+              : t("details.download_runtime")}
+          </Button>
+        </div>
+        {runtimeMessage && <p style={{ fontSize: 12 }}>{runtimeMessage}</p>}
       </div>
 
       <div className="details-section">

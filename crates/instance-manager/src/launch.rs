@@ -2,10 +2,13 @@
 //! sessions — see `resolve_auth`; Phase 5 adds loaders).
 //!
 //! `InstanceManager::launch_instance` validates that an instance
-//! is installed, resolves the Java runtime (the instance's
-//! configured executable, or the best detected one for the
-//! version's required major version), builds the launch command
-//! with `launch-engine`, and tracks the running game in memory.
+//! is installed, resolves the Java runtime — only runtimes the
+//! launcher itself downloaded into `<data-root>/java/` are ever
+//! used, and when the required major version is not installed
+//! yet, the launch downloads the Mojang runtime for the version
+//! (inside the `Launch` job, with progress) and only then starts
+//! the game — builds the launch command with `launch-engine`,
+//! and tracks the running game in memory.
 //! When the instance has a loader installed, the command is
 //! built from the merged version (Vanilla base + loader profile);
 //! otherwise it launches Vanilla. Game output is forwarded to
@@ -26,7 +29,8 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use java_manager::{
-    JavaInstallation, detect_java_installations_including_managed, probe_java, select_best_java,
+    JavaInstallation, is_managed_java_path, managed_java_installations, probe_java,
+    select_best_java,
 };
 use java_runtime::{InstalledRuntime, component_for_major};
 use launch_engine::{
@@ -37,9 +41,11 @@ use launcher_core::{
 };
 use metadata_parser::{VersionJson, parse_version_json_with_options};
 use tokio::sync::RwLock;
+use tokio::sync::mpsc;
 use tracing::{info, warn};
 use uuid::Uuid;
 
+use crate::install_common::{ProgressMsg, ProgressReporter};
 use crate::instance_manager::InstanceManager;
 
 /// Runtime state of a launch, as the frontend reads it.
@@ -63,14 +69,6 @@ pub fn new_launch_registry() -> LaunchRegistry {
 }
 
 impl InstanceManager {
-    /// All Java installations detected on this machine (PATH,
-    /// JAVA_HOME, common directories, and the runtimes Aether
-    /// downloaded itself), probed and sorted newest first. Never
-    /// fails: no Java installed is an empty list.
-    pub fn java_installations(&self) -> Vec<JavaInstallation> {
-        detect_java_installations_including_managed(&self.config.effective_data_root())
-    }
-
     /// Runtimes Aether downloaded from Mojang into
     /// `<data-root>/java/<component>/<version>/`. Never fails: no
     /// downloaded runtime is an empty list.
@@ -82,10 +80,11 @@ impl InstanceManager {
     /// component (e.g. `"java-runtime-gamma"`) for this platform,
     /// into `<data-root>/java/<component>/<version>/`. Returns the
     /// installed runtime without re-downloading when it is already
-    /// valid. This is the hook the UI calls (via a Tauri command,
-    /// added separately) to offer a runtime download; launching
-    /// itself only *uses* downloaded runtimes, it never downloads
-    /// one implicitly.
+    /// valid. This is the hook the UI calls (via a Tauri command)
+    /// to pre-download a runtime from Settings; the launch itself
+    /// also downloads the runtime a version needs when it is
+    /// missing (see `ensure_java_for_launch`), so this is only
+    /// needed to download ahead of time.
     pub async fn install_java_runtime(&self, component: &str) -> Result<InstalledRuntime> {
         let cancel = AtomicBool::new(false);
         self.java_runtime_manager
@@ -98,10 +97,11 @@ impl InstanceManager {
     /// asks for (`javaVersion.component` in its version JSON).
     /// Versions without a `javaVersion` default to the Java 8
     /// runtime (`jre-legacy`), matching the `unwrap_or(8)` used
-    /// elsewhere. The instance itself is untouched: picking this
-    /// runtime for the instance is still `set_instance_java`'s
-    /// job, and a manually configured Java keeps priority at
-    /// launch.
+    /// elsewhere. The instance itself is untouched: the launch
+    /// picks the downloaded runtime automatically when it is the
+    /// best managed one for the version, and an explicit
+    /// per-instance Java (a managed runtime) still keeps priority
+    /// at launch.
     pub async fn install_java_runtime_for_instance(&self, id: Uuid) -> Result<InstalledRuntime> {
         let instance = self.get_instance(id)?;
         let version = self.installed_version(&instance)?;
@@ -113,10 +113,50 @@ impl InstanceManager {
         self.install_java_runtime(&component).await
     }
 
+    /// Remove every installed version of a Mojang Java runtime
+    /// component (e.g. `"java-runtime-gamma"`). Returns `true`
+    /// when a directory was actually removed, `false` when
+    /// nothing of that component was installed. Refused while a
+    /// running game uses a runtime of this component — deleting
+    /// the files under a live game would break it. Instances
+    /// that explicitly picked a removed runtime keep the (now
+    /// stale) path and fail the next launch with a clear error
+    /// until the user picks another runtime or clears the choice.
+    pub fn remove_java_runtime(&self, component: &str) -> Result<bool> {
+        java_runtime::index::validate_name(component, "component")
+            .map_err(|e| LauncherError::validation(format!("invalid runtime component: {e}")))?;
+        let component_dir = self.java_runtime_manager.runtimes_dir().join(component);
+        let running_dir = crate::reattach::running_games_dir(&self.config.effective_data_root());
+        if let Ok(entries) = std::fs::read_dir(&running_dir) {
+            for entry in entries.flatten() {
+                let Ok(text) = std::fs::read_to_string(entry.path()) else {
+                    continue;
+                };
+                let Ok(record) = serde_json::from_str::<crate::reattach::RunningGameRecord>(&text)
+                else {
+                    continue;
+                };
+                if Path::new(&record.java_executable).starts_with(&component_dir) {
+                    return Err(LauncherError::validation(format!(
+                        "o runtime {component} está em uso por um jogo em execução; \
+                         feche o jogo antes de removê-lo"
+                    )));
+                }
+            }
+        }
+        self.java_runtime_manager
+            .remove_runtime(component)
+            .map_err(|e| LauncherError::Operation(e.to_string()))
+    }
+
     /// Set (or clear, with `None`) the Java executable for an
     /// instance, persisting it to `instance.json` and SQLite. A
-    /// given path must point at a usable Java (it is probed); an
-    /// unusable path is rejected instead of stored.
+    /// given path must point at a runtime the launcher itself
+    /// manages (`<data-root>/java/...`): a Java installed on the
+    /// computer is rejected — launches only ever run managed
+    /// runtimes. A managed path must still point at a usable Java
+    /// (it is probed); an unusable path is rejected instead of
+    /// stored.
     pub async fn set_instance_java(
         &self,
         id: Uuid,
@@ -129,6 +169,13 @@ impl InstanceManager {
             .filter(|s| !s.is_empty())
         {
             Some(path) => {
+                if !is_managed_java_path(&self.config.effective_data_root(), Path::new(path)) {
+                    return Err(LauncherError::validation(
+                        "o Java da instância precisa ser um runtime baixado pelo launcher, \
+                         em <diretório de dados>/java/ — Java instalado no computador não \
+                         é mais usado para jogar",
+                    ));
+                }
                 let probed = probe_java(Path::new(path)).map_err(|e| {
                     LauncherError::validation(format!("Java at {path} is not usable: {e}"))
                 })?;
@@ -242,9 +289,64 @@ impl InstanceManager {
             .as_ref()
             .map(|j| j.major_version)
             .unwrap_or(8);
-        let java = self.resolve_java(&instance, required_major)?;
+        // The job is created before the Java resolution, so a
+        // runtime download (and any failure before the spawn)
+        // shows up on the `Launch` job instead of failing
+        // silently: the user sees "Baixando Java 17…" while the
+        // download runs, and a failed job with the reason when it
+        // does not.
+        let job = self
+            .jobs
+            .create(
+                JobType::Launch,
+                Some(id),
+                Some(format!(
+                    "Play Minecraft {} ({})",
+                    instance.game_version, instance.name
+                )),
+            )
+            .await?;
+        let job_id = job.id;
+        let _ = self
+            .jobs
+            .set_stage(job_id, "Iniciando o jogo".to_string())
+            .await;
+        let java = match self
+            .ensure_java_for_launch(&instance, version, required_major, job_id)
+            .await
+        {
+            Ok(java) => java,
+            Err(err) => {
+                let _ = self
+                    .jobs
+                    .fail(
+                        job_id,
+                        launcher_core::JobError {
+                            code: err.code().to_string(),
+                            message: err.to_string(),
+                        },
+                    )
+                    .await;
+                return Err(err);
+            }
+        };
         let layout = self.layout();
-        let auth = self.resolve_auth().await?;
+        let auth = match self.resolve_auth().await {
+            Ok(auth) => auth,
+            Err(err) => {
+                let _ = self
+                    .jobs
+                    .fail(
+                        job_id,
+                        launcher_core::JobError {
+                            code: err.code().to_string(),
+                            message: err.to_string(),
+                        },
+                    )
+                    .await;
+                return Err(err);
+            }
+        };
         let request = LaunchRequest {
             java_executable: &java.executable,
             version,
@@ -269,26 +371,24 @@ impl InstanceManager {
             platform: Platform::current(),
             quick_join: server.as_ref(),
         };
-        let command = build_launch_command(&request).map_err(|e| {
-            LauncherError::validation(format!("could not build the launch command: {e}"))
-        })?;
-
-        let job = self
-            .jobs
-            .create(
-                JobType::Launch,
-                Some(id),
-                Some(format!(
-                    "Play Minecraft {} ({})",
-                    instance.game_version, instance.name
-                )),
-            )
-            .await?;
-        let job_id = job.id;
-        let _ = self
-            .jobs
-            .set_stage(job_id, "Iniciando o jogo".to_string())
-            .await;
+        let command = match build_launch_command(&request) {
+            Ok(command) => command,
+            Err(e) => {
+                let err =
+                    LauncherError::validation(format!("could not build the launch command: {e}"));
+                let _ = self
+                    .jobs
+                    .fail(
+                        job_id,
+                        launcher_core::JobError {
+                            code: err.code().to_string(),
+                            message: err.to_string(),
+                        },
+                    )
+                    .await;
+                return Err(err);
+            }
+        };
 
         // Shared with the exit handler (filled in once the game
         // process exists): the PID identifies which running-game
@@ -566,33 +666,142 @@ impl InstanceManager {
         })
     }
 
-    /// Resolve the Java executable for a launch, in priority
-    /// order: the instance's configured one (probed and
-    /// validated), the default from Settings (live config — a
-    /// save applies it to the next launch), or the best detected
-    /// installation for the required major version.
+    /// Resolve the Java executable for a launch, from the runtimes
+    /// the launcher itself manages — never from the computer's
+    /// own Java. Priority: the instance's configured executable,
+    /// then the default from Settings (live config — a save
+    /// applies it to the next launch), then the best managed
+    /// runtime for the required major version (`select_best_java`:
+    /// exact major first, then the lowest major above it). A
+    /// configured value that points outside `<data-root>/java/`
+    /// is ignored with a warning: legacy values from before
+    /// managed-only launches fall back to automatic instead of
+    /// breaking the instance. When no managed runtime satisfies
+    /// the requirement, the error is `JavaRuntimeMissing`, which
+    /// the launch flow turns into a download instead of a
+    /// failure.
     fn resolve_java(&self, instance: &Instance, required_major: u32) -> Result<JavaInstallation> {
         let platform = Platform::current();
+        let data_root = self.config.effective_data_root();
         let default_java = self.live_config().minecraft.default_java_executable.clone();
         if let Some((configured, what)) =
             effective_java_executable(instance.java_executable.as_deref(), default_java.as_deref())
         {
-            return probe_configured_java(&configured, required_major, platform, what);
+            if is_managed_java_path(&data_root, Path::new(&configured)) {
+                return probe_configured_java(&configured, required_major, platform, what);
+            }
+            warn!(
+                instance_id = %instance.id,
+                java = %configured,
+                source = what,
+                "ignoring configured Java outside the managed runtimes directory; using a managed runtime instead"
+            );
         }
-        let installations =
-            detect_java_installations_including_managed(&self.config.effective_data_root());
+        let installations = managed_java_installations(&data_root);
         select_best_java(&installations, required_major, platform)
             .cloned()
-            .ok_or_else(|| {
-                LauncherError::validation(format!(
-                    "no Java {required_major} or newer ({}) was found on this machine; \
-                     download a Java runtime with the launcher's Java runtime install \
-                     (Mojang publishes a public runtime index) or install one manually \
-                     (for example Eclipse Temurin {required_major}) and try again",
-                    platform.arch.mojang_name()
-                ))
+            .ok_or(LauncherError::JavaRuntimeMissing {
+                major: required_major,
             })
     }
+
+    /// Resolve the Java for a launch, downloading the Mojang
+    /// runtime when the required major version is not installed
+    /// yet. The download runs inside the `Launch` job: the stage
+    /// says what is being downloaded and the job progress follows
+    /// the download bytes, so the user sees "Baixando Java 17…"
+    /// instead of silence. A runtime that is already installed
+    /// and valid is never re-downloaded. A download failure (no
+    /// internet, Mojang error) fails with a clear message and
+    /// never launches the game.
+    async fn ensure_java_for_launch(
+        &self,
+        instance: &Instance,
+        version: &VersionJson,
+        required_major: u32,
+        job_id: Uuid,
+    ) -> Result<JavaInstallation> {
+        match self.resolve_java(instance, required_major) {
+            Ok(java) => return Ok(java),
+            Err(LauncherError::JavaRuntimeMissing { .. }) => {}
+            Err(err) => return Err(err),
+        }
+        let Some(component) = runtime_component_for_version(version, required_major) else {
+            return Err(LauncherError::validation(format!(
+                "o Aether não conhece um runtime Java da Mojang para o Java {required_major} \
+                 exigido por esta versão"
+            )));
+        };
+        let _ = self
+            .jobs
+            .set_stage(job_id, format!("Baixando Java {required_major}…"))
+            .await;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (progress_tx, progress_rx) = mpsc::channel::<ProgressMsg>(128);
+        let reporter = ProgressReporter::new(
+            self.jobs.clone(),
+            job_id,
+            0,
+            Arc::clone(&cancel),
+            progress_rx,
+        );
+        let reporter_handle = tokio::spawn(async move { reporter.run().await });
+        let downloaded = self
+            .java_runtime_manager
+            .install_runtime(
+                &component,
+                Platform::current(),
+                |progress| {
+                    let tx = progress_tx.clone();
+                    if let Some(total) = progress.total {
+                        let _ = tx.try_send(ProgressMsg::Total(total));
+                    }
+                    let _ = tx.try_send(ProgressMsg::Bytes {
+                        downloaded: progress.downloaded,
+                    });
+                },
+                &cancel,
+            )
+            .await;
+        drop(progress_tx);
+        if let Err(err) = reporter_handle.await {
+            warn!(job_id = %job_id, "java download progress reporter failed: {err}");
+        }
+        match downloaded {
+            Ok(runtime) => {
+                info!(
+                    job_id = %job_id,
+                    component = %runtime.component,
+                    version = %runtime.version,
+                    path = %runtime.path.display(),
+                    "java runtime downloaded for launch"
+                );
+                // The fresh runtime is managed now: resolve again
+                // (and surface a clear error if it still does not
+                // satisfy the requirement instead of launching
+                // with the wrong Java).
+                self.resolve_java(instance, required_major)
+            }
+            Err(err) => Err(LauncherError::Operation(format!(
+                "não foi possível baixar o Java {required_major} ({component}): {err}. \
+                 Verifique a conexão com a internet e tente novamente."
+            ))),
+        }
+    }
+}
+
+/// Which Mojang runtime component to download for a launch: the
+/// one the installed version JSON names (`javaVersion.component`
+/// — what Mojang publishes for that version), or, when the
+/// version names none, the component for the required major
+/// version. `None` when neither names a component Mojang
+/// publishes (e.g. a future major with no mapping yet).
+fn runtime_component_for_version(version: &VersionJson, required_major: u32) -> Option<String> {
+    version
+        .java_version
+        .as_ref()
+        .map(|j| j.component.clone())
+        .or_else(|| component_for_major(required_major).map(str::to_string))
 }
 
 /// Which Java a launch uses, in priority order: the instance's
@@ -639,6 +848,235 @@ fn probe_configured_java(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::instance_manager::CreateInstanceInput;
+
+    /// A manager over a fresh temporary data root (no network, no
+    /// real Java). Mirrors the integration-test setup in
+    /// `tests/install_java_runtime.rs`.
+    fn test_manager(name: &str) -> (PathBuf, InstanceManager) {
+        let root = std::env::temp_dir().join(format!("aether-launch-java-test-{name}"));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let config = launcher_config::AppConfig {
+            data_root: Some(root.clone()),
+            ..launcher_config::AppConfig::default()
+        };
+        let jobs = crate::job_manager::JobManager::with_noop_sink(config.database_path()).unwrap();
+        let manager = InstanceManager::new(config, jobs, Arc::new(crate::job_manager::NoopSink));
+        (root, manager)
+    }
+
+    /// A fake `java` executable: a shell script that answers
+    /// `-version` and `-XshowSettings:properties -version` the way
+    /// a real JVM does (version on stderr). Unix only: a shell
+    /// script cannot be executed as a Java on Windows.
+    #[cfg(unix)]
+    fn fake_java(dir: &Path, version: &str, vendor_line: &str, arch: &str) -> PathBuf {
+        use std::io::Write;
+        let exe = dir.join("java");
+        let script = format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = \"-XshowSettings:properties\" ]; then\n\
+             echo \"os.arch = {arch}\" >&2\n\
+             fi\n\
+             echo \"openjdk version \\\"{version}\\\"\" >&2\n\
+             echo \"{vendor_line}\" >&2\n\
+             exit 0\n"
+        );
+        let mut file = std::fs::File::create(&exe).unwrap();
+        file.write_all(script.as_bytes()).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        exe
+    }
+
+    /// A fake managed runtime under `<root>/java/<component>/
+    /// <version>/` (marker + probeable `bin/java`). Returns the
+    /// executable path. Unix only (see `fake_java`).
+    #[cfg(unix)]
+    fn managed_runtime(root: &Path, component: &str, version: &str, java_version: &str) -> PathBuf {
+        let bin = root.join("java").join(component).join(version).join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let exe = fake_java(
+            &bin,
+            java_version,
+            "OpenJDK Runtime Environment Temurin",
+            "amd64",
+        );
+        std::fs::write(
+            bin.join("..").join(".aether-runtime.json"),
+            format!(
+                r#"{{"component":"{component}","version":"{version}","released":"2024-01-01T00:00:00+00:00","manifest_sha1":"a9993e364706816aba3e25717850c26c9cd0d89d"}}"#
+            ),
+        )
+        .unwrap();
+        exe
+    }
+
+    #[test]
+    fn runtime_component_for_version_prefers_version_component() {
+        let version: VersionJson = serde_json::from_value(serde_json::json!({
+            "id": "1.21.1",
+            "type": "release",
+            "mainClass": "net.minecraft.client.main.Main",
+            "javaVersion": {"component": "java-runtime-gamma", "majorVersion": 17},
+        }))
+        .unwrap();
+        assert_eq!(
+            runtime_component_for_version(&version, 17),
+            Some("java-runtime-gamma".to_string())
+        );
+        // No javaVersion: fall back to the component for the major.
+        let legacy: VersionJson = serde_json::from_value(serde_json::json!({
+            "id": "1.8",
+            "type": "release",
+            "mainClass": "net.minecraft.client.main.Main",
+        }))
+        .unwrap();
+        assert_eq!(
+            runtime_component_for_version(&legacy, 8),
+            Some("jre-legacy".to_string())
+        );
+        // A major Mojang publishes no runtime for: no component.
+        assert_eq!(runtime_component_for_version(&legacy, 22), None);
+    }
+
+    #[test]
+    fn resolve_java_missing_is_download_trigger() {
+        let (root, manager) = test_manager("resolve-missing");
+        let instance = Instance::new(
+            "Test".to_string(),
+            "1.21.1".to_string(),
+            None,
+            root.join("instances")
+                .join("test")
+                .to_string_lossy()
+                .to_string(),
+        );
+        let err = manager.resolve_java(&instance, 21).unwrap_err();
+        assert!(matches!(
+            err,
+            LauncherError::JavaRuntimeMissing { major: 21 }
+        ));
+        // A configured Java outside the managed directory is
+        // ignored the same way — it never becomes a resolution,
+        // even when the path looks like a Java installation.
+        let mut instance = instance;
+        instance.java_executable = Some("/opt/java-21/bin/java".to_string());
+        let err = manager.resolve_java(&instance, 21).unwrap_err();
+        assert!(matches!(
+            err,
+            LauncherError::JavaRuntimeMissing { major: 21 }
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn resolve_java_ignores_system_java() {
+        let (root, manager) = test_manager("resolve-ignores-system");
+        // A working "system" Java: probeable, but outside
+        // `<data-root>/java/`.
+        let system_bin = root.join("system-jdk").join("bin");
+        std::fs::create_dir_all(&system_bin).unwrap();
+        let system_java = fake_java(
+            &system_bin,
+            "21.0.2",
+            "OpenJDK Runtime Environment Temurin-21.0.2+13",
+            "amd64",
+        );
+        // A managed Java 17 for the same requirement.
+        let managed_java = managed_runtime(&root, "java-runtime-gamma", "17.0.2", "17.0.2");
+        let mut instance = Instance::new(
+            "Test".to_string(),
+            "1.21.1".to_string(),
+            None,
+            root.join("instances")
+                .join("test")
+                .to_string_lossy()
+                .to_string(),
+        );
+        // The instance pins the system Java: the launch must
+        // ignore it and use the managed one.
+        instance.java_executable = Some(system_java.to_string_lossy().to_string());
+        let resolved = manager.resolve_java(&instance, 17).unwrap();
+        assert_eq!(resolved.executable, managed_java);
+        assert_eq!(resolved.source, java_manager::JavaSource::Managed);
+        // Without any managed runtime, the system Java is still
+        // ignored: the error is "missing" (the download trigger),
+        // not a successful resolution of the system Java.
+        let (root2, manager2) = test_manager("resolve-ignores-system-nomanaged");
+        let mut instance2 = Instance::new(
+            "Test".to_string(),
+            "1.21.1".to_string(),
+            None,
+            root2
+                .join("instances")
+                .join("test")
+                .to_string_lossy()
+                .to_string(),
+        );
+        instance2.java_executable = Some(system_java.to_string_lossy().to_string());
+        let err = manager2.resolve_java(&instance2, 17).unwrap_err();
+        assert!(matches!(
+            err,
+            LauncherError::JavaRuntimeMissing { major: 17 }
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&root2);
+    }
+
+    #[tokio::test]
+    async fn set_instance_java_rejects_system_java() {
+        let (root, manager) = test_manager("set-java-rejects-system");
+        let instance = manager
+            .create_instance(CreateInstanceInput {
+                name: "Java Test".to_string(),
+                game_version: "1.21.1".to_string(),
+                loader: None,
+                memory_min_mb: None,
+                memory_max_mb: None,
+                resolution: None,
+                java_executable: None,
+            })
+            .await
+            .unwrap();
+        // A path outside `<data-root>/java/` is rejected before
+        // any probing: no system Java can be picked for an
+        // instance.
+        let err = manager
+            .set_instance_java(
+                instance.id,
+                Some("/usr/lib/jvm/java-21/bin/java".to_string()),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LauncherError::Validation(_)));
+        // Clearing still works.
+        let cleared = manager.set_instance_java(instance.id, None).await.unwrap();
+        assert!(cleared.java_executable.is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn remove_java_runtime_removes_component() {
+        let (root, manager) = test_manager("remove-runtime");
+        let runtime_dir = root.join("java").join("java-runtime-gamma").join("17.0.2");
+        std::fs::create_dir_all(runtime_dir.join("bin")).unwrap();
+        std::fs::write(runtime_dir.join("bin").join("java"), b"fake").unwrap();
+        std::fs::write(
+            runtime_dir.join(".aether-runtime.json"),
+            r#"{"component":"java-runtime-gamma","version":"17.0.2","released":"","manifest_sha1":"a9993e364706816aba3e25717850c26c9cd0d89d"}"#,
+        )
+        .unwrap();
+        assert_eq!(manager.list_java_runtimes().len(), 1);
+        assert!(manager.remove_java_runtime("java-runtime-gamma").unwrap());
+        assert!(manager.list_java_runtimes().is_empty());
+        assert!(!root.join("java").join("java-runtime-gamma").exists());
+        // Removing again is a no-op, not an error.
+        assert!(!manager.remove_java_runtime("java-runtime-gamma").unwrap());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn effective_java_priority_instance_then_default_then_none() {

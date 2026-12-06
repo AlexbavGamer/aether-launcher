@@ -379,9 +379,20 @@ Quem consome a config viva hoje (espelhe o padrão):
 - **Java padrão:** `resolve_java` em `crates/instance-manager/src/launch.rs`
   lê `self.live_config().minecraft.default_java_executable`. A ordem é:
   Java da instância → Java padrão das Settings (validado com probe por
-  `probe_configured_java`, com erro claro se for inválido) → detecção
-  automática. Os helpers são `effective_java_executable` e
-  `probe_configured_java` no mesmo arquivo.
+  `probe_configured_java`, com erro claro se for inválido) → melhor
+  runtime gerenciado (`select_best_java`: major exato, depois o menor
+  major acima). **Só runtimes gerenciados entram**: um valor
+  configurado (instância ou Settings) fora de `<data-root>/java/` é
+  ignorado com aviso no log (`is_managed_java_path`, em
+  `java-manager`), e `set_instance_java` / `create_instance`
+  rejeitam caminhos fora do diretório gerenciado. Quando nenhum
+  runtime gerenciado satisfaz o major exigido, `resolve_java`
+  devolve `LauncherError::JavaRuntimeMissing` e o lançamento baixa
+  o runtime da Mojang dentro do job `Launch`
+  (`ensure_java_for_launch`, com `ProgressReporter` para o progresso
+  e cancelamento via job) em vez de falhar. Os helpers são
+  `effective_java_executable`, `probe_configured_java` e
+  `runtime_component_for_version` no mesmo arquivo.
 - **Limites de download:** `DownloadLimits`
   (`crates/download-manager/src/lib.rs`) é um semáforo compartilhado por
   **todos** os `DownloadManager`s do processo (`global_limits()`, um

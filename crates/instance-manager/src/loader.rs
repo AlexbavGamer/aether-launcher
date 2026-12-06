@@ -78,7 +78,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use download_manager::{DownloadManager, DownloadRequest, verify_file};
-use java_manager::{detect_java_installations_including_managed, select_best_java};
+use java_manager::{managed_java_installations, select_best_java};
+use java_runtime::component_for_major;
 use launcher_config::AppConfig;
 use launcher_core::{
     EventPayload, InstallStatus, Instance, InstanceChange, JobError, JobState, JobType,
@@ -616,24 +617,29 @@ impl InstanceManager {
     }
 }
 
-/// Is there a usable Java for `required_major` on this machine?
-/// The error points at the launcher's own runtime download
-/// (Mojang publishes a public runtime index — the `java-runtime`
-/// crate downloads from it) as well as a manual install, like
-/// the launch path does.
+/// Is there a usable Java for `required_major` for this install?
+/// The launcher only uses its own managed runtimes, and the launch
+/// downloads the Mojang runtime for the major automatically when it
+/// is missing — so the install only fails when Mojang publishes no
+/// runtime for the major at all (then no launch could ever work
+/// either). A managed runtime that satisfies the major, or a
+/// downloadable component for it, both pass this check.
 fn check_java_available(data_root: &Path, required_major: u32) -> launcher_core::Result<()> {
     let platform = Platform::current();
-    let installations = detect_java_installations_including_managed(data_root);
-    if select_best_java(&installations, required_major, platform).is_none() {
-        return Err(LauncherError::validation(format!(
-            "no Java {required_major} or newer ({}) was found on this machine; \
-             download a Java runtime with the launcher's Java runtime install \
-             (Mojang publishes a public runtime index) or install one manually \
-             (for example Eclipse Temurin {required_major}) and try again",
-            platform.arch.mojang_name()
-        )));
+    let installations = managed_java_installations(data_root);
+    if select_best_java(&installations, required_major, platform).is_some() {
+        return Ok(());
     }
-    Ok(())
+    if component_for_major(required_major).is_some() {
+        return Ok(());
+    }
+    Err(LauncherError::validation(format!(
+        "no Java {required_major} or newer ({}) is available: the launcher \
+         only uses its own managed Java runtimes and Mojang publishes no \
+         runtime for Java {required_major}; pick a loader that supports a \
+         Java major the launcher can download (8, 16, 17, 21 or 25)",
+        platform.arch.mojang_name()
+    )))
 }
 
 /// Owns one loader install. Cloneable so the instance manager can

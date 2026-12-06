@@ -119,22 +119,6 @@ export interface CreateInstanceRequest {
   java_executable?: string | null;
 }
 
-export interface JavaInstallationDto {
-  api_version: number;
-  /** Absolute path of the `java` executable. */
-  executable: string;
-  /** Major version, e.g. `21`. */
-  version_major: number;
-  /** Full version string as reported, e.g. `21.0.2`. */
-  version: string;
-  /** Human-readable vendor label, e.g. `Eclipse Temurin`. */
-  vendor: string;
-  /** `x64` / `arm64` / `x86` (Mojang naming). */
-  arch: string;
-  /** `path` / `java_home` / `common_directory` / `manual`. */
-  source: string;
-}
-
 export interface LaunchStatusDto {
   api_version: number;
   instance_id: string;

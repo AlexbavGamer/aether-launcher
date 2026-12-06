@@ -180,7 +180,6 @@ pub fn run() {
             commands::install_loader,
             commands::verify_loader_install,
             commands::remove_loader,
-            commands::get_java_installations,
             commands::set_instance_java,
             commands::suggest_instance_memory,
             commands::set_instance_memory,
@@ -250,6 +249,7 @@ pub fn run() {
             commands::list_java_runtimes,
             commands::install_java_runtime,
             commands::install_java_runtime_for_instance,
+            commands::remove_java_runtime,
         ])
         .build(tauri::generate_context!())
         .unwrap_or_else(|err| {

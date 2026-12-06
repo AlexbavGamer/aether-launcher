@@ -448,10 +448,9 @@ impl super::InstanceManager {
         // point `java_executable` at an arbitrary binary. Sanitize
         // the launch arguments (dropping the dangerous ones) and
         // keep the configured Java only when it is one of the
-        // installations detected on this machine right now.
-        // Legitimate settings survive; the restored instance is
-        // marked untrusted so launch sanitizes again as defence
-        // in depth.
+        // launcher's managed runtimes. Legitimate settings survive;
+        // the restored instance is marked untrusted so launch
+        // sanitizes again as defence in depth.
         let mut restored = inspected.instance.clone();
         let dropped = restored.sanitize_untrusted_launch_settings();
         if !dropped.is_empty() {
@@ -465,16 +464,15 @@ impl super::InstanceManager {
         instance.game_arguments = restored.game_arguments;
         instance.custom_args_trusted = false;
         if let Some(configured) = restored.java_executable.as_deref() {
-            let detected = java_manager::detect_java_installations();
-            if detected
-                .iter()
-                .any(|j| same_executable(&j.executable, configured))
-            {
+            if java_manager::is_managed_java_path(
+                &self.config.effective_data_root(),
+                Path::new(configured),
+            ) {
                 instance.java_executable = Some(configured.to_string());
             } else {
                 tracing::warn!(
                     java = %configured,
-                    "dropping java_executable from restored backup: not a detected Java installation"
+                    "dropping java_executable from restored backup: not a launcher-managed Java runtime"
                 );
             }
         }
@@ -602,20 +600,4 @@ impl super::InstanceManager {
         tracing::info!(path = %path.display(), "diagnostics exported");
         Ok(path)
     }
-}
-
-/// Whether `candidate` (a path string from untrusted data) names
-/// the same executable as a detected Java installation. Compares
-/// the literal strings first, then canonicalized paths, so
-/// symlinked installs (`/usr/bin/java` vs the real path) still
-/// match while an unrelated binary never does.
-fn same_executable(detected: &Path, candidate: &str) -> bool {
-    if detected.to_string_lossy() == candidate {
-        return true;
-    }
-    let canonical_detected =
-        std::fs::canonicalize(detected).unwrap_or_else(|_| detected.to_path_buf());
-    let canonical_candidate =
-        std::fs::canonicalize(candidate).unwrap_or_else(|_| PathBuf::from(candidate));
-    canonical_detected == canonical_candidate
 }

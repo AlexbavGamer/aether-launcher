@@ -30,6 +30,13 @@ pub enum LauncherError {
 
     #[error("operation failed: {0}")]
     Operation(String),
+
+    /// No runtime managed by the launcher satisfies the required
+    /// Java major version. The launch flow treats this as "needs
+    /// download" (it fetches the Mojang runtime for the version);
+    /// anything else is a hard failure, not a download trigger.
+    #[error("no managed Java runtime for Java {major} is installed")]
+    JavaRuntimeMissing { major: u32 },
 }
 
 impl LauncherError {
@@ -49,6 +56,7 @@ impl LauncherError {
             Self::Config(_) => "config",
             Self::Io(_) => "io",
             Self::Operation(_) => "operation",
+            Self::JavaRuntimeMissing { .. } => "java_runtime_missing",
         }
     }
 }

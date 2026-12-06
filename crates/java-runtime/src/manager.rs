@@ -406,6 +406,24 @@ impl JavaRuntimeManager {
         self.find_runtime(component)
     }
 
+    /// Remove every installed version of `component`
+    /// (`<data-root>/java/<component>/`). Returns `true` when a
+    /// directory was actually removed, `false` when nothing of
+    /// that component was installed. The caller (the launch
+    /// manager) refuses the removal while a running game uses a
+    /// runtime of this component, so this never deletes files
+    /// under a live game.
+    pub fn remove_runtime(&self, component: &str) -> Result<bool> {
+        validate_name(component, "component")?;
+        let dir = self.runtimes_dir().join(component);
+        if !dir.exists() {
+            return Ok(false);
+        }
+        std::fs::remove_dir_all(&dir).map_err(|e| JavaRuntimeError::Io(e.to_string()))?;
+        info!(component, path = %dir.display(), "java runtime removed");
+        Ok(true)
+    }
+
     /// Install the newest release of `component` for `platform`
     /// (or return the installed one when it is already valid).
     /// `on_progress` reports aggregate download progress;
@@ -851,6 +869,39 @@ mod tests {
             manager.find_runtime("java-runtime-gamma").unwrap().version,
             "17.0.2"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remove_runtime_deletes_component_dir() {
+        let dir = std::env::temp_dir().join("aether-java-runtime-test-remove");
+        let _ = std::fs::remove_dir_all(&dir);
+        let runtime = dir.join("java").join("java-runtime-gamma").join("17.0.2");
+        std::fs::create_dir_all(runtime.join("bin")).unwrap();
+        std::fs::write(runtime.join("bin").join("java"), b"fake").unwrap();
+        std::fs::write(
+            runtime.join(MARKER_FILE),
+            serde_json::to_string(&RuntimeMarker {
+                component: "java-runtime-gamma".to_string(),
+                version: "17.0.2".to_string(),
+                released: String::new(),
+                manifest_sha1: "a9993e364706816aba3e25717850c26c9cd0d89d".to_string(),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let manager = JavaRuntimeManager::new(dir.clone());
+        assert_eq!(manager.list_runtimes().len(), 1);
+        assert!(manager.remove_runtime("java-runtime-gamma").unwrap());
+        assert!(manager.list_runtimes().is_empty());
+        assert!(!dir.join("java").join("java-runtime-gamma").exists());
+        // Removing again (or a never-installed component) is a
+        // no-op, not an error.
+        assert!(!manager.remove_runtime("java-runtime-gamma").unwrap());
+        assert!(!manager.remove_runtime("java-runtime-delta").unwrap());
+        // A component name that could escape the runtimes dir is
+        // rejected, not removed.
+        assert!(manager.remove_runtime("../cache").is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

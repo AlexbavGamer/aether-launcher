@@ -50,9 +50,9 @@ pub mod dto;
 
 use dto::{
     AccountDto, AppConfigDto, CreateInstanceRequest, DeviceCodeStartDto, GameLogDto,
-    GameVersionDto, InstanceDto, JavaInstallationDto, JavaRuntimeDto, JobDto, LaunchStatusDto,
-    LoaderVersionDto, LoginStartDto, MemoryMeasurementDto, MemorySuggestionDto,
-    RenameInstanceRequest, ServerDto, ServerStatusDto, UpdateAppConfigRequest,
+    GameVersionDto, InstanceDto, JavaRuntimeDto, JobDto, LaunchStatusDto, LoaderVersionDto,
+    LoginStartDto, MemoryMeasurementDto, MemorySuggestionDto, RenameInstanceRequest, ServerDto,
+    ServerStatusDto, UpdateAppConfigRequest,
 };
 use instance_manager::{CreateInstanceInput, RenameInstanceInput};
 use launcher_config::AppConfig;
@@ -340,23 +340,11 @@ pub async fn remove_loader(state: State<'_, AppState>, id: String) -> CmdResult<
     Ok(InstanceDto::from_instance(&instance))
 }
 
-/// Java installations detected on this machine (PATH, JAVA_HOME,
-/// common directories), probed and sorted newest first. An empty
-/// list is honest: no Java installed yet.
-#[tauri::command]
-pub async fn get_java_installations() -> CmdResult<Vec<JavaInstallationDto>> {
-    // Probing runs subprocesses; keep it off the async runtime.
-    let installations = tokio::task::spawn_blocking(java_manager::detect_java_installations)
-        .await
-        .map_err(|e| CommandError::new("operation", format!("Java detection failed: {e}")))?;
-    Ok(installations
-        .iter()
-        .map(JavaInstallationDto::from_installation)
-        .collect())
-}
-
 /// Set (or clear, with `null`) the Java executable for an
-/// instance. A given path is probed before it is stored.
+/// instance. Only a runtime the launcher itself manages
+/// (`<data-root>/java/...`) can be picked; a Java installed on
+/// the computer is rejected. A given path is probed before it is
+/// stored.
 #[tauri::command]
 pub async fn set_instance_java(
     state: State<'_, AppState>,
@@ -458,8 +446,10 @@ pub async fn install_java_runtime(
 /// Download the runtime the installed version of an instance
 /// asks for (`javaVersion.component` in its version JSON;
 /// Java 8's `jre-legacy` when the version has none). The
-/// instance itself is untouched: picking this runtime for the
-/// instance is still `set_instance_java`'s job.
+/// instance itself is untouched: the launch picks the downloaded
+/// runtime automatically when it is the best managed one for the
+/// version (and downloads it on Jogar when it is missing), so
+/// this is only needed to download ahead of time.
 #[tauri::command]
 pub async fn install_java_runtime_for_instance(
     state: State<'_, AppState>,
@@ -472,6 +462,19 @@ pub async fn install_java_runtime_for_instance(
         .await
         .map_err(map_err)?;
     Ok(JavaRuntimeDto::from_runtime(&runtime))
+}
+
+/// Remove every installed version of a Mojang Java runtime
+/// component (e.g. `"java-runtime-gamma"`). Refused while a
+/// running game uses a runtime of that component. Returns
+/// `true` when a directory was actually removed.
+#[tauri::command]
+pub async fn remove_java_runtime(state: State<'_, AppState>, component: String) -> CmdResult<bool> {
+    let removed = state
+        .instances
+        .remove_java_runtime(&component)
+        .map_err(map_err)?;
+    Ok(removed)
 }
 /// Start the game for an installed Vanilla instance. Returns the
 /// `Launch` job immediately; game output arrives through the

@@ -10,15 +10,20 @@
 //! - Detect installed Javas: `PATH`, `JAVA_HOME`, the usual
 //!   per-OS install directories, **and** runtimes managed by
 //!   Aether itself (see [`managed_java_installations`], source
-//!   [`JavaSource::Managed`]).
+//!   [`JavaSource::Managed`]). The system-wide detectors stay
+//!   available as a library API (and for tests), but launches
+//!   never use them: a launch only runs runtimes from
+//!   [`managed_java_installations`], and a configured Java
+//!   outside `<data-root>/java/` is ignored (see
+//!   [`is_managed_java_path`]).
 //! - Probe each candidate by running `<java> -version` (a
 //!   controlled command, never a shell string) and parsing the
 //!   version, vendor and architecture from its output.
 //! - Validate a runtime against what a Minecraft version needs
 //!   (`javaVersion.majorVersion` in the version JSON) and let the
-//!   user pick one per instance; the choice is persisted on the
-//!   instance (`instance.json` / SQLite) and is never replaced
-//!   silently.
+//!   user pick one per instance from the managed runtimes; the
+//!   choice is persisted on the instance (`instance.json` /
+//!   SQLite) and is never replaced silently.
 //!
 //! The directory managed runtimes live in
 //! (`<data-root>/java/<component>/<version>`) is exposed by
@@ -235,6 +240,25 @@ pub fn default_common_dirs() -> Vec<PathBuf> {
 /// the layout).
 pub fn runtimes_dir(data_root: &Path) -> PathBuf {
     java_runtime::runtimes_dir(data_root)
+}
+
+/// Is `path` a Java executable inside the runtimes the launcher
+/// itself manages (`<data-root>/java/...`)? Launches only ever
+/// use managed runtimes: a configured Java (per instance or the
+/// Settings default) that points anywhere else — the user's own
+/// JDK, `PATH`, `JAVA_HOME` — is ignored at launch time instead
+/// of executed. The comparison is component-wise on canonical
+/// paths, so `<data-root>/java-evil/...` and `..` escapes do not
+/// count as managed, and a path that does not exist (or a
+/// missing `java/` directory) is never managed.
+pub fn is_managed_java_path(data_root: &Path, path: &Path) -> bool {
+    let Ok(managed_dir) = runtimes_dir(data_root).canonicalize() else {
+        return false;
+    };
+    let Ok(candidate) = path.canonicalize() else {
+        return false;
+    };
+    candidate.starts_with(managed_dir)
 }
 
 fn exe_name() -> &'static str {
@@ -799,6 +823,84 @@ mod tests {
             common_dirs: vec![],
         };
         assert!(detect_with_search(&search).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn is_managed_java_path_only_inside_runtimes_dir() {
+        let dir = std::env::temp_dir().join("aether-java-test-managed-path");
+        let _ = std::fs::remove_dir_all(&dir);
+        let managed_java = dir
+            .join("java")
+            .join("java-runtime-gamma")
+            .join("17.0.2")
+            .join("bin")
+            .join("java");
+        std::fs::create_dir_all(managed_java.parent().unwrap()).unwrap();
+        std::fs::write(&managed_java, b"fake").unwrap();
+        // A sibling that only shares a string prefix with `java/`
+        // is NOT managed.
+        let evil_java = dir.join("java-evil").join("bin").join("java");
+        std::fs::create_dir_all(evil_java.parent().unwrap()).unwrap();
+        std::fs::write(&evil_java, b"fake").unwrap();
+        // A `..` escape out of the runtimes directory is NOT
+        // managed, even when the target exists.
+        let outside_java = dir.join("bin").join("java");
+        std::fs::create_dir_all(outside_java.parent().unwrap()).unwrap();
+        std::fs::write(&outside_java, b"fake").unwrap();
+        let escape = dir
+            .join("java")
+            .join("java-runtime-gamma")
+            .join("..")
+            .join("..")
+            .join("bin")
+            .join("java");
+        assert!(is_managed_java_path(&dir, &managed_java));
+        assert!(!is_managed_java_path(&dir, &evil_java));
+        assert!(!is_managed_java_path(&dir, &escape));
+        // A path that does not exist is never managed.
+        assert!(!is_managed_java_path(
+            &dir,
+            &dir.join("java").join("missing").join("bin").join("java")
+        ));
+        // No `java/` directory at all: nothing is managed.
+        assert!(!is_managed_java_path(
+            &dir.join("empty-root"),
+            &managed_java
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A Java found through a system search (JAVA_HOME here) is
+    /// invisible to the managed-only detection the launcher uses
+    /// for launches: the managed list only ever looks under
+    /// `<data-root>/java/`.
+    #[test]
+    #[cfg(unix)]
+    fn managed_detection_ignores_system_java() {
+        let dir = std::env::temp_dir().join("aether-java-test-managed-only");
+        let _ = std::fs::remove_dir_all(&dir);
+        let system_home = dir.join("system-jdk");
+        let system_bin = system_home.join("bin");
+        std::fs::create_dir_all(&system_bin).unwrap();
+        fake_java(
+            &system_bin,
+            "21.0.2",
+            "OpenJDK Runtime Environment Temurin-21.0.2+13",
+            "amd64",
+        );
+        // The system search finds it...
+        let search = SearchConfig {
+            path_dirs: vec![],
+            java_home: Some(system_home.clone()),
+            common_dirs: vec![],
+        };
+        let system = detect_with_search(&search);
+        assert_eq!(system.len(), 1);
+        assert_eq!(system[0].version_major, 21);
+        // ...but the managed-only detection does not: no runtime
+        // has been downloaded into `<data-root>/java/` yet.
+        assert!(managed_java_installations(&dir).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
