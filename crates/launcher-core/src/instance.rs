@@ -345,11 +345,67 @@ pub fn sanitize_launch_arguments(args: &[String]) -> (Vec<String>, Vec<String>) 
     (kept, dropped)
 }
 
-/// Validate a Minecraft version string such as `1.21.1` or `1.20`.
+/// Validate a Minecraft version string.
 ///
-/// This is a shape check only; whether the version exists on Mojang's
-/// manifest is a Phase 2 concern.
+/// Mojang has used several id shapes over the years (checked
+/// against the real version manifest, 929 versions):
+///
+/// - release: `1.21.1`, `1.20`, `26.3`, `26.1.2`
+/// - pre-release / release candidate, new style (2026+):
+///   `26.4-pre-3`, `26.4-rc-1`
+/// - pre-release / release candidate, old style:
+///   `1.21.11-pre5`, `1.21.11-rc3`
+/// - snapshot, new style (2026+): `26.4-snapshot-10`
+/// - snapshot, week style: `24w12a`, `26w14a`
+///
+/// Joke and pre-1.0 ids (`24w14potato`, `b1.8.1`,
+/// `1.14.2 Pre-Release 4`, …) are deliberately NOT accepted:
+/// this is a shape check for versions a user or a modpack
+/// would legitimately use. Whether the version exists on
+/// Mojang's manifest is a Phase 2 concern.
 pub fn is_valid_game_version(version: &str) -> bool {
+    if is_release_version(version) {
+        return true;
+    }
+    if let Some((base, suffix)) = version.split_once('-') {
+        if !is_release_version(base) {
+            return false;
+        }
+        // `pre-3` / `rc-1` (new style), `pre5` / `rc3` (old
+        // style), `snapshot-10` (new style). The remainder
+        // after the prefix must be digits only, so a second
+        // `-` anywhere else fails the check.
+        for prefix in ["pre-", "rc-", "snapshot-"] {
+            if let Some(rest) = suffix.strip_prefix(prefix)
+                && !rest.is_empty()
+                && rest.bytes().all(|b| b.is_ascii_digit())
+            {
+                return true;
+            }
+        }
+        for prefix in ["pre", "rc"] {
+            if let Some(rest) = suffix.strip_prefix(prefix)
+                && !rest.is_empty()
+                && rest.bytes().all(|b| b.is_ascii_digit())
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+    // Week snapshot: `YYwWWx`, e.g. `24w12a`.
+    let bytes = version.as_bytes();
+    bytes.len() == 6
+        && bytes[0].is_ascii_digit()
+        && bytes[1].is_ascii_digit()
+        && bytes[2] == b'w'
+        && bytes[3].is_ascii_digit()
+        && bytes[4].is_ascii_digit()
+        && bytes[5].is_ascii_lowercase()
+}
+
+/// `N.N` or `N.N.N`, all digits (release part of a version).
+fn is_release_version(version: &str) -> bool {
     let parts: Vec<&str> = version.split('.').collect();
     if parts.len() < 2 || parts.len() > 3 {
         return false;
@@ -365,6 +421,57 @@ mod tests {
 
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn game_version_validation_accepts_real_manifest_shapes() {
+        // Releases, old and new scheme.
+        for valid in [
+            "1.21.1",
+            "1.20",
+            "26.3",
+            "26.1.2",
+            // New-style pre/rc (2026+).
+            "26.4-rc-1",
+            "26.3-rc-3",
+            "26.4-pre-3",
+            // Old-style pre/rc.
+            "1.21.11-rc3",
+            "1.21.11-pre5",
+            // New-style snapshot.
+            "26.4-snapshot-10",
+            // Week snapshots.
+            "24w12a",
+            "26w14a",
+        ] {
+            assert!(is_valid_game_version(valid), "{valid} should be valid");
+        }
+        for invalid in [
+            "",
+            "abc",
+            "1",
+            "1.21.1.1",
+            "26.4-rc",
+            "26.4-rc-",
+            "26.4-pre",
+            "26.4-snapshot",
+            "26.4-snapshot-",
+            "24w12",
+            "24W12a",
+            "1.21-rc1x",
+            "26.4--rc-1",
+            " 1.21.1",
+            "1.21.1 ",
+            // Joke / pre-1.0 ids are deliberately rejected.
+            "24w14potato",
+            "b1.8.1",
+            "1.14.2 Pre-Release 4",
+        ] {
+            assert!(
+                !is_valid_game_version(invalid),
+                "{invalid} should be invalid"
+            );
+        }
     }
 
     #[test]

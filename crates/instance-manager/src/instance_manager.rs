@@ -361,7 +361,7 @@ impl InstanceManager {
         validate_instance_name(&input.name)?;
         if !is_valid_game_version(&input.game_version) {
             return Err(LauncherError::validation(format!(
-                "game_version '{}' is not a valid Minecraft version like 1.21.1",
+                "game_version '{}' is not a valid Minecraft version (e.g. 1.21.1, 26.3, 26.4-rc-1)",
                 input.game_version
             )));
         }
