@@ -722,6 +722,58 @@ fn open_in_file_manager(path: &std::path::Path) -> CmdResult<()> {
     Ok(())
 }
 
+/// Hosts the launcher may open in the system browser via
+/// `open_url`. Plain `<a target="_blank">` links do nothing in
+/// the Tauri webview, so every link that must leave the app goes
+/// through this command (and `open_url_in_browser`, which avoids
+/// a shell so `&` in URLs survives — the same helper the
+/// loopback login uses).
+const OPEN_URL_HOSTS: &[&str] = &[
+    "microsoft.com",
+    "www.microsoft.com",
+    "login.microsoftonline.com",
+    "aka.ms",
+];
+
+/// Validate a URL for `open_url`: `https` only, host on the
+/// allowlist, no embedded credentials. The URL comes from the
+/// frontend, so it is untrusted input.
+fn validate_open_url(raw: &str) -> CmdResult<()> {
+    let Some(rest) = raw.strip_prefix("https://") else {
+        return Err(CommandError::new(
+            "validation",
+            "only https URLs can be opened",
+        ));
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.contains('@') {
+        return Err(CommandError::new(
+            "validation",
+            "URLs with credentials cannot be opened",
+        ));
+    }
+    let host = authority
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !OPEN_URL_HOSTS.contains(&host.as_str()) {
+        return Err(CommandError::new(
+            "validation",
+            "this link cannot be opened from the launcher",
+        ));
+    }
+    Ok(())
+}
+
+/// Open a URL in the system browser.
+#[tauri::command]
+pub async fn open_url(url: String) -> CmdResult<()> {
+    validate_open_url(&url)?;
+    auth_manager::open_url_in_browser(&url).map_err(map_auth_err)?;
+    Ok(())
+}
+
 // ----------------------------------------------------------------
 // Fase 4 — Contas Microsoft (auth-manager).
 //
@@ -1552,4 +1604,36 @@ pub async fn export_diagnostics(state: State<'_, AppState>) -> CmdResult<dto::Fi
         api_version: dto::API_VERSION,
         path: path.to_string_lossy().to_string(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_url_accepts_microsoft_auth_links() {
+        for url in [
+            "https://www.microsoft.com/link?otc=ABCD1234",
+            "https://microsoft.com/link",
+            "https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=x&response_type=code",
+            "https://aka.ms/mce-reviewappid",
+        ] {
+            assert!(validate_open_url(url).is_ok(), "{url} should be accepted");
+        }
+    }
+
+    #[test]
+    fn open_url_rejects_anything_else() {
+        for url in [
+            "http://www.microsoft.com/link",
+            "https://example.com/",
+            "https://evil-microsoft.com/link",
+            "https://www.microsoft.com.evil.com/",
+            "javascript:alert(1)",
+            "https://user:pass@www.microsoft.com/link",
+            "",
+        ] {
+            assert!(validate_open_url(url).is_err(), "{url} should be rejected");
+        }
+    }
 }

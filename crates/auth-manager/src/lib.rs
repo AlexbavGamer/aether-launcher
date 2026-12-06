@@ -69,7 +69,7 @@ pub mod models;
 pub mod pkce;
 pub mod store;
 
-pub use accounts::{AccountManager, LoginStart};
+pub use accounts::{AccountManager, LoginStart, open_url_in_browser};
 pub use config::{AuthConfig, DEFAULT_MICROSOFT_CLIENT_ID, LOOPBACK_REDIRECT_BASE, REDIRECT_URI};
 pub use device_code::DeviceCodeStart;
 pub use error::AuthError;

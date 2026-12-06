@@ -168,6 +168,7 @@ pub fn run() {
             commands::read_instance_log,
             commands::export_instance_log,
             commands::open_instance_logs_folder,
+            commands::open_url,
             commands::begin_account_login,
             commands::finish_account_login,
             commands::cancel_account_login,

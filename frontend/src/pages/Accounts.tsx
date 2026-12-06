@@ -156,6 +156,18 @@ export function Accounts() {
     }
   }
 
+  // Links must go through the backend opener: a plain
+  // `<a target="_blank">` does nothing inside the Tauri webview.
+  async function handleOpenUrl(url: string) {
+    try {
+      await api.openUrl(url);
+    } catch (err) {
+      setError(
+        `Não foi possível abrir o navegador (${invokeErrorMessage(err)}). Copie o link e abra manualmente.`,
+      );
+    }
+  }
+
   async function handleSetDefault(id: string) {
     setBusy(`default-${id}`);
     try {
@@ -209,7 +221,13 @@ export function Accounts() {
             aprovado pela Microsoft/Mojang para a API do Minecraft.
             Isso não é um erro do launcher. A aprovação é solicitada
             em{" "}
-            <a href="https://aka.ms/mce-reviewappid" target="_blank" rel="noreferrer">
+            <a
+              href="#"
+              onClick={(e) => {
+                e.preventDefault();
+                void handleOpenUrl("https://aka.ms/mce-reviewappid");
+              }}
+            >
               aka.ms/mce-reviewappid
             </a>{" "}
             e, quando for concedida, o mesmo login passa a funcionar
@@ -325,9 +343,11 @@ export function Accounts() {
             <p>
               Em outro aparelho (ou em outra aba do navegador), abra{" "}
               <a
-                href={deviceCode.verification_uri_complete}
-                target="_blank"
-                rel="noreferrer"
+                href="#"
+                onClick={(e) => {
+                  e.preventDefault();
+                  void handleOpenUrl(deviceCode.verification_uri_complete);
+                }}
               >
                 microsoft.com/link
               </a>{" "}
@@ -361,14 +381,14 @@ export function Accounts() {
                 flexWrap: "wrap",
               }}
             >
-              <a
+              <button
                 className="btn btn-primary"
-                href={deviceCode.verification_uri_complete}
-                target="_blank"
-                rel="noreferrer"
+                onClick={() =>
+                  void handleOpenUrl(deviceCode.verification_uri_complete)
+                }
               >
                 Abrir microsoft.com/link
-              </a>
+              </button>
               <button className="btn" onClick={() => void handleCopyCode()}>
                 <Copy size={14} /> {codeCopied ? "Copiado!" : "Copiar código"}
               </button>
@@ -400,7 +420,13 @@ export function Accounts() {
             </p>
             <p style={{ wordBreak: "break-all", fontSize: 13 }}>
               Se o navegador não abriu,{" "}
-              <a href={login.auth_url} target="_blank" rel="noreferrer">
+              <a
+                href="#"
+                onClick={(e) => {
+                  e.preventDefault();
+                  void handleOpenUrl(login.auth_url);
+                }}
+              >
                 clique aqui para abrir o login
               </a>
               .

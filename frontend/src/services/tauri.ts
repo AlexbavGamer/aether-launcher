@@ -143,6 +143,7 @@ export const api = {
     }),
   openInstanceLogsFolder: (id: string) =>
     invoke<void>("open_instance_logs_folder", { id }),
+  openUrl: (url: string) => invoke<void>("open_url", { url }),
   beginAccountLogin: () => invoke<LoginStartDto>("begin_account_login"),
   completeAccountLogin: (codeOrUrl: string) =>
     invoke<AccountDto>("complete_account_login", { codeOrUrl }),
