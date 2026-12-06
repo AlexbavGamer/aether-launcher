@@ -13,6 +13,7 @@ library-resolver = { workspace = true }
 md5 = { workspace = true }
 metadata-parser = { workspace = true }
 serde = { workspace = true }
+sysinfo = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }

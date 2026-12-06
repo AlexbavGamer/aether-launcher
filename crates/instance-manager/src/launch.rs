@@ -289,7 +289,11 @@ impl InstanceManager {
             .set_stage(job_id, "Iniciando o jogo".to_string())
             .await;
 
-        let on_event = self.launch_event_handler(id, job_id);
+        // Shared with the exit handler (filled in once the game
+        // process exists): the PID identifies which running-game
+        // record belongs to this launch.
+        let launch_pid = Arc::new(std::sync::Mutex::new(None));
+        let on_event = self.launch_event_handler(id, job_id, false, Arc::clone(&launch_pid));
         match launch(&command, on_event).await {
             Ok(handle) => {
                 info!(
@@ -298,7 +302,17 @@ impl InstanceManager {
                     java = %java.executable.display(),
                     "game launched"
                 );
+                // The exit handler needs the PID to delete only
+                // this launch's running-game record (a relaunch
+                // writes a new record for a new PID).
+                if let Ok(mut slot) = launch_pid.lock() {
+                    *slot = handle.pid;
+                }
+                let pid = handle.pid;
                 self.launches.write().await.insert(id, handle);
+                if let Some(pid) = pid {
+                    self.record_running_game(&instance, pid, &java.executable);
+                }
                 Ok(job)
             }
             Err(err) => {
@@ -373,13 +387,24 @@ impl InstanceManager {
 
     /// Callback for `launch-engine` events: forwards log lines and
     /// the exit to the frontend, and settles the `Launch` job.
-    fn launch_event_handler(
+    ///
+    /// `attached` is true for a game re-attached after a restart:
+    /// its exit code is unknown (`code: None` because the pipes
+    /// died with the previous launcher), and that is a normal
+    /// exit, not a failure — the job completes. `pid` carries the
+    /// game PID (filled in after the spawn for a normal launch,
+    /// known up front for a re-attach) so the exit task deletes
+    /// only this launch's running-game record.
+    pub(crate) fn launch_event_handler(
         &self,
         instance_id: Uuid,
         job_id: Uuid,
+        attached: bool,
+        pid: Arc<std::sync::Mutex<Option<u32>>>,
     ) -> Arc<dyn Fn(GameEvent) + Send + Sync> {
         let sink = Arc::clone(&self.sink);
         let jobs = self.jobs.clone();
+        let record_path = self.running_game_record_path(instance_id);
         Arc::new(move |event| match event {
             GameEvent::Log(line) => {
                 let (event, payload) = EventPayload::game_log(
@@ -402,6 +427,8 @@ impl InstanceManager {
                 // game exits, so its exit code and log buffer remain
                 // readable; the next launch replaces it.
                 let jobs = jobs.clone();
+                let pid = Arc::clone(&pid);
+                let record_path = record_path.clone();
                 tokio::spawn(async move {
                     if stopped_by_user {
                         // The game already exited: settle the job
@@ -425,6 +452,14 @@ impl InstanceManager {
                                     )
                                     .await;
                             }
+                            None if attached => {
+                                // An attached game has no exit code
+                                // to report (the launcher restarted
+                                // while it ran): exiting is the
+                                // normal end of the session, not a
+                                // crash.
+                                let _ = jobs.complete(job_id).await;
+                            }
                             None => {
                                 let _ = jobs
                                     .fail(
@@ -437,6 +472,26 @@ impl InstanceManager {
                                     )
                                     .await;
                             }
+                        }
+                    }
+                    // The game is gone: its running-game record
+                    // must go too, or the next start would try to
+                    // re-attach to a dead process. Delete only
+                    // when the record belongs to this launch
+                    // (same PID) — a relaunch in the meantime
+                    // writes a new record for a new PID.
+                    let pid = pid.lock().ok().and_then(|slot| *slot);
+                    if let Some(pid) = pid {
+                        let stale = std::fs::read_to_string(&record_path)
+                            .ok()
+                            .and_then(|text| {
+                                serde_json::from_str::<crate::reattach::RunningGameRecord>(&text)
+                                    .ok()
+                            })
+                            .map(|record| record.pid == pid)
+                            .unwrap_or(false);
+                        if stale {
+                            let _ = std::fs::remove_file(&record_path);
                         }
                     }
                 });

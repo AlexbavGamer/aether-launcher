@@ -100,6 +100,25 @@ pub fn run() {
                     tracing::error!("startup reconciliation failed: {err}");
                 }
             }
+            // Re-attach to games that were still running when the
+            // launcher closed: the game survives the launcher, so
+            // a restart must re-find it instead of reporting "not
+            // running" and letting the user start a second copy.
+            // Best-effort like the reconciliation above — a
+            // failure here must not stop the app from opening.
+            match tauri::async_runtime::block_on(instances.reattach_running_games()) {
+                Ok(reattached) => {
+                    if !reattached.is_empty() {
+                        tracing::info!(
+                            count = reattached.len(),
+                            "re-attached to games still running from the previous session"
+                        );
+                    }
+                }
+                Err(err) => {
+                    tracing::error!("could not re-attach to running games: {err}");
+                }
+            }
             // Fase 4: accounts. Refresh tokens go to the OS
             // keyring; on a machine without one (no Secret
             // Service / Keychain / Credential Manager) the login

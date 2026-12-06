@@ -51,6 +51,11 @@ use tokio::sync::{Mutex, mpsc};
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
+/// Re-attach to a game that outlived the launcher.
+pub mod attach;
+
+pub use attach::{AttachExpectation, attach_game, process_start_time};
+
 /// Errors from building a launch command or running the game.
 #[derive(Debug, Error)]
 pub enum LaunchError {

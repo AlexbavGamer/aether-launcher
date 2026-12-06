@@ -18,6 +18,7 @@ pub mod mod_updates;
 pub mod modpack;
 pub(crate) mod persist;
 pub mod profile_image;
+pub mod reattach;
 pub mod reconcile;
 pub mod servers;
 
