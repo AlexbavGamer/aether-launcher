@@ -66,7 +66,7 @@ if errorlevel 1 (
 echo.
 echo ============================================
 echo  Build concluido com sucesso!
-echo  Executavel: %~dp0apps\desktop\target\release\aether-launcher.exe
-echo  Instaladores: %~dp0apps\desktop\target\release\bundle\
+echo  Executavel: %~dp0target\release\aether-launcher.exe
+echo  Instaladores: %~dp0target\release\bundle\
 echo ============================================
 pause
