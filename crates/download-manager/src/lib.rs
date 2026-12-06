@@ -483,6 +483,26 @@ pub async fn sha1_file(path: &Path) -> std::io::Result<String> {
     Ok(hex_encode(&digest))
 }
 
+/// Stream a file's MD5 hex digest, like `sha1_file` but for
+/// providers that publish MD5 only (ATLauncher, Technic).
+/// The read buffer is boxed, for the same reason as
+/// `sha1_file` (see `sha1_file_future_does_not_embed_read_buffer`).
+pub async fn md5_file(path: &Path) -> std::io::Result<String> {
+    let mut file = tokio::fs::File::open(path).await?;
+    let mut hasher = md5::Context::new();
+    let mut buf = vec![0u8; 64 * 1024].into_boxed_slice();
+    loop {
+        use tokio::io::AsyncReadExt;
+        let n = file.read(&mut buf).await?;
+        if n == 0 {
+            break;
+        }
+        hasher.consume(&buf[..n]);
+    }
+    let digest = hasher.finalize();
+    Ok(hex_encode(&digest.0))
+}
+
 fn hex_encode(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
@@ -809,6 +829,19 @@ mod tests {
     #[test]
     fn sha1_hex_matches_known_value() {
         assert_eq!(sha1_hex(b"abc"), "a9993e364706816aba3e25717850c26c9cd0d89d");
+    }
+
+    #[tokio::test]
+    async fn md5_file_matches_known_value() {
+        let dir = tmp_dir("md5");
+        let path = dir.join("abc.bin");
+        std::fs::write(&path, b"abc").unwrap();
+        // MD5("abc") — well-known test vector.
+        assert_eq!(
+            md5_file(&path).await.unwrap(),
+            "900150983cd24fb0d6963f7d28e17f72"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

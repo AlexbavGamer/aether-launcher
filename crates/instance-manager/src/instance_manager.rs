@@ -96,15 +96,19 @@ impl InstanceManager {
             download_manager::DownloadManager::new(),
             Arc::clone(&loader_manager),
         ));
-        // Fase 6: modpacks. Modrinth needs no key; CurseForge
-        // reads its key from CURSEFORGE_API_KEY (or from the app
-        // config via `with_modpack_manager` in the desktop app).
-        // Without a key the CurseForge provider reports
-        // "not configured" and ZIP import keeps working.
+        // Fase 6: modpacks. Modrinth, ATLauncher, FTB and
+        // Technic need no key; CurseForge reads its key from
+        // CURSEFORGE_API_KEY (or from the app config via
+        // `with_modpack_manager` in the desktop app). Without a
+        // key the CurseForge provider reports "not configured"
+        // and ZIP import keeps working.
         let modpack_manager = Arc::new(
             modpack_manager::ModpackManager::new()
                 .with_provider(Arc::new(provider_modrinth::ModrinthClient::new()))
-                .with_provider(Arc::new(provider_curseforge::CurseForgeClient::from_env())),
+                .with_provider(Arc::new(provider_curseforge::CurseForgeClient::from_env()))
+                .with_provider(Arc::new(provider_atlauncher::ATLauncherClient::new()))
+                .with_provider(Arc::new(provider_ftb::FTBClient::new()))
+                .with_provider(Arc::new(provider_technic::TechnicClient::new())),
         );
         let modpack_installer = Arc::new(crate::modpack::ModpackInstaller::new(
             config.clone(),

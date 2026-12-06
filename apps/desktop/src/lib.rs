@@ -146,7 +146,10 @@ pub fn run() {
                             .with_provider(Arc::new(provider_modrinth::ModrinthClient::new()))
                             .with_provider(Arc::new(provider_curseforge::CurseForgeClient::new(
                                 Some(key.clone()),
-                            )));
+                            )))
+                            .with_provider(Arc::new(provider_atlauncher::ATLauncherClient::new()))
+                            .with_provider(Arc::new(provider_ftb::FTBClient::new()))
+                            .with_provider(Arc::new(provider_technic::TechnicClient::new()));
                         instances.with_modpack_manager(Arc::new(registry))
                     }
                     _ => instances,

@@ -43,7 +43,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use download_manager::{DownloadManager, DownloadRequest, sha1_file};
+use download_manager::{DownloadManager, DownloadRequest, md5_file, sha1_file};
 use launcher_core::{
     EventPayload, InstallStatus, Instance, InstanceChange, JobError, JobState, JobType,
     LauncherError, Loader, LoaderType, ModpackInfo,
@@ -53,9 +53,9 @@ use launcher_storage::instances as instance_store;
 use modpack_manager::{
     ImportedModpack, ModpackError, ModpackFileRef, ModpackFormat, ModpackManager, ModpackProvider,
     ModpackSummary, ModpackVersion, ParsedModpack, ProviderKind, ProviderStatus, SearchFilters,
-    ShareCodeOutcome, decode_share_code, encode_share_code_for_record, extract_overrides_file,
-    extract_profile_image_file, inspect_archive_file, parsed_modpack_from_share_code,
-    resolve_files,
+    ShareCodeOutcome, decode_share_code, encode_share_code_for_record, extract_archive_file,
+    extract_overrides_file, extract_profile_image_file, inspect_archive_file,
+    parsed_modpack_from_share_code, resolve_files,
 };
 use thiserror::Error;
 use tokio::sync::mpsc;
@@ -453,16 +453,18 @@ impl InstanceManager {
                             "modpack version {version_id} was not found for project {project_id}"
                         ))
                     })?;
-                let file = version
-                    .files
-                    .iter()
-                    .find(|f| f.url.is_some())
-                    .ok_or_else(|| {
-                        LauncherError::validation(format!(
-                            "modpack version {} has no downloadable file",
-                            version.version_number
-                        ))
-                    })?;
+                let file = version.files.iter().find(|f| f.url.is_some());
+                let Some(file) = file else {
+                    // Providers whose versions have no single
+                    // archive (ATLauncher, FTB, Technic) publish
+                    // a file list instead: fetch the install
+                    // manifest (game version, loader, files with
+                    // direct URLs) plus, optionally, one archive
+                    // to extract over the game directory.
+                    return self
+                        .prepare_manifest_import(*provider, project_id, version_id, &project)
+                        .await;
+                };
                 let url = file.url.clone().unwrap_or_default();
                 let archive_path = self
                     .modpack_installer
@@ -505,6 +507,61 @@ impl InstanceManager {
         }
     }
 
+    /// Prepare a provider import whose version has no single
+    /// downloadable archive (ATLauncher, FTB, Technic): the
+    /// install manifest *is* the manifest, fetched from the
+    /// provider. When the plan carries an overrides archive
+    /// (ATLauncher's `Configs.zip`, a Technic single-zip pack)
+    /// it is downloaded (hash-validated when the provider
+    /// supplies a hash) and becomes the import's archive, to
+    /// be extracted over the game directory at step 5.
+    async fn prepare_manifest_import(
+        &self,
+        provider: ProviderKind,
+        project_id: &str,
+        version_id: &str,
+        project: &ModpackSummary,
+    ) -> launcher_core::Result<PreparedImport> {
+        let plan = self
+            .modpack_manager
+            .install_manifest(provider, project_id, version_id)
+            .await
+            .map_err(modpack_err)?;
+        let archive_path = match &plan.overrides_archive {
+            Some(archive) => Some(
+                self.modpack_installer
+                    .download_archive(&archive.url, archive.sha1.clone(), archive.size)
+                    .await
+                    .map_err(|e| LauncherError::Operation(e.to_string()))?,
+            ),
+            None => None,
+        };
+        let record = ImportedModpack {
+            provider: Some(provider),
+            format: plan.manifest.format,
+            project_id: Some(project_id.to_string()),
+            version_id: Some(version_id.to_string()),
+            name: project.name.clone(),
+            version: Some(
+                plan.manifest
+                    .version
+                    .clone()
+                    .unwrap_or_else(|| version_id.to_string()),
+            ),
+            game_version: plan.manifest.game_version.clone(),
+            loader: plan.manifest.loader.clone(),
+            files: plan.manifest.files.clone(),
+            unavailable: Vec::new(),
+            source: None,
+        };
+        Ok(PreparedImport {
+            archive_path,
+            archive_is_temp: true,
+            manifest: plan.manifest,
+            record,
+        })
+    }
+
     /// Export an instance as a modpack archive in the target
     /// provider's format. The archive references the pack's
     /// files (download URLs / project ids from the import
@@ -544,6 +601,17 @@ impl InstanceManager {
             ProviderKind::CurseForge => {
                 modpack_manager::build_curseforge_export(&game_dir, &record, &name, &version)
                     .map_err(modpack_err)?
+            }
+            // ATLauncher, FTB and Technic publish no export
+            // format Aether can write (their packs are defined
+            // by a server-side manifest, not by a ZIP the
+            // launcher assembles). Say so honestly instead of
+            // writing a file another launcher cannot read.
+            ProviderKind::ATLauncher | ProviderKind::FTB | ProviderKind::Technic => {
+                return Err(LauncherError::validation(format!(
+                    "export to {} is not supported",
+                    provider.display_name()
+                )));
             }
         };
         let path = match output_path {
@@ -921,14 +989,28 @@ impl ModpackInstaller {
         //    directory (mods/, …).
         self.set_stage(job_id, "Baixando arquivos do modpack")
             .await?;
-        let downloaded_refs = self
+        let mut downloaded_refs = self
             .download_files(job_id, &resolution.resolved, &game_dir)
             .await?;
+        // 4b. Technic (Solder) files are per-mod ZIPs: extract
+        // each one into the game directory and replace it in
+        // the record with the entries it contained (the ZIP
+        // itself is deleted). A ZIP that fails to extract fails
+        // the import — a half-extracted mod is worse than none.
+        if manifest.format == ModpackFormat::Technic {
+            downloaded_refs = self
+                .extract_technic_zips(job_id, downloaded_refs, &game_dir)
+                .await?;
+        }
 
         // 5. Extract the pack's overrides (never executing
         // anything from the archive). A share-code import has
         // no archive, so there is nothing to extract — the code
-        // never carries overrides.
+        // never carries overrides. ATLauncher and Technic
+        // manifest imports have no overrides directory: their
+        // archive *is* the game content (ATLauncher's
+        // `Configs.zip`, a Technic single-zip pack), so the
+        // whole archive is extracted instead.
         if let Some(archive_path) = archive_path {
             self.set_stage(job_id, "Aplicando arquivos do modpack")
                 .await?;
@@ -939,8 +1021,16 @@ impl ModpackInstaller {
             let archive_path = archive_path.to_path_buf();
             let overrides_dir = manifest.overrides_dir.clone();
             let overrides_archive = archive_path.clone();
+            let extract_all = matches!(
+                manifest.format,
+                ModpackFormat::ATLauncher | ModpackFormat::Technic
+            );
             let extracted = tokio::task::spawn_blocking(move || {
-                extract_overrides_file(&overrides_archive, &overrides_dir, &game_dir)
+                if extract_all {
+                    extract_archive_file(&overrides_archive, &game_dir)
+                } else {
+                    extract_overrides_file(&overrides_archive, &overrides_dir, &game_dir)
+                }
             })
             .await
             .map_err(|e| ModpackInstallError::Io(e.to_string()))??;
@@ -986,6 +1076,7 @@ impl ModpackInstaller {
             .map(|r| ModpackFileRef {
                 path: r.path.clone(),
                 sha1: r.sha1.clone(),
+                md5: r.reference.md5.clone(),
                 size: r.size,
                 url: Some(r.url.clone()),
                 project_id: r.reference.project_id,
@@ -1129,6 +1220,53 @@ impl ModpackInstaller {
         }
     }
 
+    /// Extract every downloaded Technic ZIP into the game
+    /// directory and replace it in the record with the entries
+    /// it contained. The ZIP itself is deleted afterwards. An
+    /// extracted entry inherits the ZIP's verification: the ZIP
+    /// was hash-verified at download time, so the entries it
+    /// contains are not flagged `unverified`.
+    async fn extract_technic_zips(
+        &self,
+        job_id: Uuid,
+        downloaded: Vec<DownloadedRef>,
+        game_dir: &Path,
+    ) -> Result<Vec<DownloadedRef>> {
+        let mut expanded = Vec::with_capacity(downloaded.len());
+        for downloaded_ref in downloaded {
+            let is_zip = downloaded_ref.path.to_ascii_lowercase().ends_with(".zip");
+            if !is_zip {
+                expanded.push(downloaded_ref);
+                continue;
+            }
+            self.check_cancelled(job_id).await?;
+            let zip_path = game_dir.join(&downloaded_ref.path);
+            let dest = game_dir.to_path_buf();
+            let zip_for_extract = zip_path.clone();
+            let extracted =
+                tokio::task::spawn_blocking(move || extract_archive_file(&zip_for_extract, &dest))
+                    .await
+                    .map_err(|e| ModpackInstallError::Io(e.to_string()))??;
+            let _ = tokio::fs::remove_file(&zip_path).await;
+            for relative in extracted {
+                let path = game_dir.join(&relative);
+                let sha1 = sha1_file(&path).await?;
+                let size = tokio::fs::metadata(&path).await?.len();
+                let mut reference = downloaded_ref.reference.clone();
+                reference.path = relative.to_string_lossy().replace('\\', "/");
+                expanded.push(DownloadedRef {
+                    reference,
+                    path: relative.to_string_lossy().replace('\\', "/"),
+                    url: downloaded_ref.url.clone(),
+                    sha1: Some(sha1),
+                    size: Some(size),
+                    unverified: downloaded_ref.unverified,
+                });
+            }
+        }
+        Ok(expanded)
+    }
+
     /// Download the resolved modpack files into the instance's
     /// `.minecraft` directory, with real byte progress on the
     /// parent job. Returns the resolved references with their
@@ -1213,13 +1351,25 @@ impl ModpackInstaller {
             // could not be verified against anything. The hash
             // computed here is recorded, but the record flags the
             // file `unverified` so it is never mistaken for a
-            // verified upstream hash.
-            let unverified = file.reference.sha1.is_none();
+            // verified upstream hash. ATLauncher and Technic
+            // publish MD5 instead of SHA-1: verify the MD5 the
+            // same way when no SHA-1 was supplied.
+            let unverified = file.reference.sha1.is_none() && file.reference.md5.is_none();
             if let Some(expected) = &file.reference.sha1 {
                 if sha1 != *expected {
                     return Err(ModpackInstallError::Launcher(LauncherError::Operation(
                         format!(
                             "hash mismatch for modpack file {}: expected sha1 {expected}, got {sha1}",
+                            file.path
+                        ),
+                    )));
+                }
+            } else if let Some(expected) = &file.reference.md5 {
+                let md5 = md5_file(&destination).await?;
+                if md5 != *expected {
+                    return Err(ModpackInstallError::Launcher(LauncherError::Operation(
+                        format!(
+                            "hash mismatch for modpack file {}: expected md5 {expected}, got {md5}",
                             file.path
                         ),
                     )));

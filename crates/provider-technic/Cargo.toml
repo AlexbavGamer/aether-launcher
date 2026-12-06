@@ -1,0 +1,21 @@
+[package]
+name = "provider-technic"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Technic Platform + Solder API client (public API, no key): modpack search, packs, builds and install manifests"
+
+[dependencies]
+async-trait = { workspace = true }
+launcher-core = { workspace = true }
+modpack-manager = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }

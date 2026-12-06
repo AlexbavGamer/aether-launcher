@@ -18,8 +18,11 @@ members = [
     "crates/loader-manager",
     "crates/mod-manager",
     "crates/modpack-manager",
+    "crates/provider-atlauncher",
     "crates/provider-curseforge",
+    "crates/provider-ftb",
     "crates/provider-modrinth",
+    "crates/provider-technic",
 ]
 
 [workspace.package]
@@ -45,8 +48,11 @@ md5 = "0.8"
 metadata-parser = { path = "crates/metadata-parser" }
 mod-manager = { path = "crates/mod-manager" }
 modpack-manager = { path = "crates/modpack-manager" }
+provider-atlauncher = { path = "crates/provider-atlauncher" }
 provider-curseforge = { path = "crates/provider-curseforge" }
+provider-ftb = { path = "crates/provider-ftb" }
 provider-modrinth = { path = "crates/provider-modrinth" }
+provider-technic = { path = "crates/provider-technic" }
 instance-manager = { path = "crates/instance-manager" }
 java-manager = { path = "crates/java-manager" }
 java-runtime = { path = "crates/java-runtime" }

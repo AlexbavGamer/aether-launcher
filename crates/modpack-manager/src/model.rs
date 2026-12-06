@@ -32,6 +32,9 @@ use crate::error::Result;
 pub enum ProviderKind {
     Modrinth,
     CurseForge,
+    ATLauncher,
+    FTB,
+    Technic,
 }
 
 impl ProviderKind {
@@ -39,6 +42,9 @@ impl ProviderKind {
         match self {
             Self::Modrinth => "modrinth",
             Self::CurseForge => "curseforge",
+            Self::ATLauncher => "atlauncher",
+            Self::FTB => "ftb",
+            Self::Technic => "technic",
         }
     }
 
@@ -46,6 +52,9 @@ impl ProviderKind {
         match self {
             Self::Modrinth => "Modrinth",
             Self::CurseForge => "CurseForge",
+            Self::ATLauncher => "ATLauncher",
+            Self::FTB => "FTB",
+            Self::Technic => "Technic",
         }
     }
 
@@ -53,9 +62,40 @@ impl ProviderKind {
         match value.to_ascii_lowercase().as_str() {
             "modrinth" => Some(Self::Modrinth),
             "curseforge" | "curse-forge" | "cf" => Some(Self::CurseForge),
+            "atlauncher" | "atl" => Some(Self::ATLauncher),
+            "ftb" | "feed-the-beast" | "feedthebeast" => Some(Self::FTB),
+            "technic" | "technicpack" => Some(Self::Technic),
             _ => None,
         }
     }
+}
+
+/// What a provider needs to install one of its versions when
+/// the version has no single downloadable archive (ATLauncher,
+/// FTB and Technic publish a file list instead of a pack ZIP):
+/// the parsed manifest (game version, loader, files with direct
+/// URLs) plus, optionally, one archive to extract over the game
+/// directory (ATLauncher's `Configs.zip`; a Technic single-zip
+/// pack). Modrinth and CurseForge do not use this: their
+/// versions carry the archive itself in `ModpackVersion.files`.
+#[derive(Debug, Clone)]
+pub struct InstallPlan {
+    pub manifest: crate::manifest::ParsedModpack,
+    /// Archive to extract into the game directory (`None` when
+    /// the pack is only its file list).
+    pub overrides_archive: Option<InstallArchive>,
+}
+
+/// One archive to extract over the game directory at install
+/// time (ATLauncher's `Configs.zip`, a Technic single-zip
+/// pack). Downloaded and hash-validated like a provider
+/// archive; extracted with the same traversal/size limits as
+/// an overrides directory.
+#[derive(Debug, Clone)]
+pub struct InstallArchive {
+    pub url: String,
+    pub sha1: Option<String>,
+    pub size: Option<u64>,
 }
 
 /// What kind of project a provider search is for. Modpacks
@@ -242,6 +282,21 @@ pub trait ModpackProvider: Send + Sync {
     /// manifests carry their own URLs, so the Modrinth provider
     /// returns `Unsupported` here.
     async fn get_file(&self, project_id: &str, file_id: &str) -> Result<ModpackFile>;
+
+    /// Install plan for one version of a project: the parsed
+    /// manifest plus, optionally, an archive to extract over the
+    /// game directory. Only providers whose versions have no
+    /// single downloadable archive implement this (ATLauncher,
+    /// FTB, Technic); the default is `Unsupported`, and the
+    /// installer falls back to the archive in
+    /// `ModpackVersion.files` for Modrinth/CurseForge.
+    async fn install_manifest(&self, project_id: &str, version_id: &str) -> Result<InstallPlan> {
+        let _ = (project_id, version_id);
+        Err(crate::error::ModpackError::Unsupported(format!(
+            "{} versions are installed from their archive file, not from an install manifest",
+            self.kind().display_name()
+        )))
+    }
 
     /// Identify installed files by their SHA-1 hashes: returns
     /// the provider version each hash belongs to, keyed by the

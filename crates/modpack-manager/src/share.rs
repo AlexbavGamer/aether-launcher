@@ -341,15 +341,20 @@ fn validate_share_file(file: &ShareFile) -> Result<()> {
         }
     }
     match file.provider {
-        ProviderKind::Modrinth => {
+        ProviderKind::Modrinth
+        | ProviderKind::ATLauncher
+        | ProviderKind::FTB
+        | ProviderKind::Technic => {
             let url = file.url.as_deref().unwrap_or("");
             // D-13-S2: only `https://` download URLs are accepted
             // — an `http://` URL passes decoding here and would
             // only fail later, at download time. Reject it at
-            // decode time instead.
+            // decode time instead. ATLauncher, FTB and Technic
+            // files share as direct-URL files, like Modrinth's.
             if !is_https_url(url) {
                 return Err(share_err(format!(
-                    "share code Modrinth file '{}' has no HTTPS download URL",
+                    "share code {} file '{}' has no HTTPS download URL",
+                    file.provider.display_name(),
                     file.path
                 )));
             }
@@ -524,6 +529,10 @@ pub fn parsed_modpack_from_share_code(
         .map(|f| ModpackFileRef {
             path: f.path.clone(),
             sha1: f.sha1.clone(),
+            // Share codes carry SHA-1 only; an MD5-only file
+            // shared this way is verified by its SHA-1 (or not
+            // at all, as recorded by `unverified`).
+            md5: None,
             size: f.size,
             url: f.url.clone(),
             project_id: f.project_id,
@@ -836,6 +845,7 @@ mod tests {
                 ModpackFileRef {
                     path: "mods/jei.jar".to_string(),
                     sha1: Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string()),
+                    md5: None,
                     size: Some(10),
                     url: Some("https://cdn.modrinth.com/data/jei.jar".to_string()),
                     project_id: None,
@@ -846,6 +856,7 @@ mod tests {
                 ModpackFileRef {
                     path: "mods/orphan.jar".to_string(),
                     sha1: None,
+                    md5: None,
                     size: None,
                     url: None,
                     project_id: None,
@@ -882,6 +893,7 @@ mod tests {
                 ModpackFileRef {
                     path: "mods/jei.jar".to_string(),
                     sha1: Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string()),
+                    md5: None,
                     size: Some(10),
                     url: Some("https://cdn.modrinth.com/data/jei.jar".to_string()),
                     project_id: None,
@@ -892,6 +904,7 @@ mod tests {
                 ModpackFileRef {
                     path: "mods/no-hash.jar".to_string(),
                     sha1: None,
+                    md5: None,
                     size: Some(20),
                     url: Some("https://cdn.modrinth.com/data/no-hash.jar".to_string()),
                     project_id: None,
