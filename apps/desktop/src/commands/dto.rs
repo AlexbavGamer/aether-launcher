@@ -5,7 +5,7 @@
 //! shape keeps being served alongside it instead of silently
 //! changing under the frontend.
 
-use instance_manager::CreateInstanceInput;
+use instance_manager::{CreateInstanceInput, MemoryMeasurement, MemorySuggestion};
 use launcher_core::{Instance, Job, LauncherError, Loader, LoaderType, Resolution, Result};
 use modpack_manager::{
     ImportedModpack, ModpackSummary, ModpackVersion, ProviderKind, ProviderStatus, SearchFilters,
@@ -1288,6 +1288,78 @@ impl ServerStatusDto {
             version: status.version.clone(),
             motd: status.motd.clone(),
             latency_ms: status.latency_ms,
+        }
+    }
+}
+
+/// Memory estimate for an instance (see
+/// `instance_manager::memory`): a documented heuristic from
+/// the mods actually on disk, capped at 75% of the machine's
+/// total RAM. A suggestion only — the UI applies it only when
+/// the user clicks "Aplicar sugestão".
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MemorySuggestionDto {
+    pub api_version: u32,
+    pub min_mb: u32,
+    pub max_mb: u32,
+    /// Human-readable derivation of the numbers (e.g. "Base
+    /// NeoForge 2048 MB + 47 mods × 20 MB + 86 MB de mods ÷ 2
+    /// = 3074 MB"), so the suggestion is checkable.
+    pub reason: String,
+    pub mod_count: usize,
+    /// Total size of the mod JARs, in MiB.
+    pub mods_total_mb: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_ram_mb: Option<u64>,
+    pub capped_by_ram: bool,
+}
+
+impl MemorySuggestionDto {
+    pub fn from_suggestion(suggestion: &MemorySuggestion) -> Self {
+        Self {
+            api_version: API_VERSION,
+            min_mb: suggestion.min_mb,
+            max_mb: suggestion.max_mb,
+            reason: suggestion.reason.clone(),
+            mod_count: suggestion.mod_count,
+            mods_total_mb: suggestion.mods_total_mb,
+            total_ram_mb: suggestion.total_ram_mb,
+            capped_by_ram: suggestion.capped_by_ram,
+        }
+    }
+}
+
+/// The last measured session of an instance, with the verdict
+/// derived from the peak RSS against the `-Xmx` in effect.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MemoryMeasurementDto {
+    pub api_version: u32,
+    pub peak_mb: u64,
+    pub xmx_mb: u32,
+    pub measured_at: String,
+    /// `true` when sampling only covered the session tail (the
+    /// game was re-attached after a restart).
+    pub partial: bool,
+    /// `"increase"` / `"decrease"` / `"adequate"`.
+    pub verdict: String,
+    pub suggested_min_mb: u32,
+    pub suggested_max_mb: u32,
+    /// Human-readable derivation, with the real numbers.
+    pub reason: String,
+}
+
+impl MemoryMeasurementDto {
+    pub fn from_measurement(measurement: &MemoryMeasurement) -> Self {
+        Self {
+            api_version: API_VERSION,
+            peak_mb: measurement.peak_mb,
+            xmx_mb: measurement.xmx_mb,
+            measured_at: measurement.measured_at.to_rfc3339(),
+            partial: measurement.partial,
+            verdict: measurement.verdict.as_str().to_string(),
+            suggested_min_mb: measurement.suggested_min_mb,
+            suggested_max_mb: measurement.suggested_max_mb,
+            reason: measurement.reason.clone(),
         }
     }
 }

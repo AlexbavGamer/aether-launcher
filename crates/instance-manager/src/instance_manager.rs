@@ -609,7 +609,7 @@ impl InstanceManager {
     }
 }
 
-fn validate_memory(min_mb: u32, max_mb: u32) -> Result<()> {
+pub(crate) fn validate_memory(min_mb: u32, max_mb: u32) -> Result<()> {
     if !(256..=65_536).contains(&min_mb) {
         return Err(LauncherError::validation(
             "memory_min_mb must be between 256 and 65536",

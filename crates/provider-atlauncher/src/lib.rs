@@ -295,8 +295,39 @@ struct AtlPackVersion {
     version: String,
     #[serde(default)]
     minecraft: Option<String>,
-    #[serde(default)]
+    /// `published` in the real v1 API is a Unix timestamp
+    /// (integer seconds), not the ISO string the first fixtures
+    /// assumed — the very first pack (`MoonQuest` 0.17.0,
+    /// `published: 1394492435`) broke search with `invalid
+    /// type: integer ..., expected a string`. Integers become
+    /// RFC 3339 UTC strings (the shape the other providers
+    /// return in `date_published`); strings pass through.
+    #[serde(default, deserialize_with = "de_published")]
     published: Option<String>,
+}
+
+/// Deserialize `published` as either a Unix timestamp
+/// (integer, the real v1 shape) or an ISO string.
+fn de_published<'de, D>(deserializer: D) -> std::result::Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Raw {
+        Int(i64),
+        Str(String),
+    }
+    let raw = Option::<Raw>::deserialize(deserializer)?;
+    Ok(match raw {
+        None => None,
+        Some(Raw::Int(epoch)) => Some(
+            chrono::DateTime::from_timestamp(epoch, 0)
+                .map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+                .unwrap_or_else(|| epoch.to_string()),
+        ),
+        Some(Raw::Str(text)) => Some(text),
+    })
 }
 
 fn pack_to_summary(pack: &AtlPack) -> ModpackSummary {
@@ -530,18 +561,18 @@ mod tests {
     const PACKS_JSON: &str = r#"{"error":false,"code":200,"message":null,"data":[
         {"id":1,"name":"Resonant Rise","safeName":"ResonantRise","type":"public",
          "description":"A kitchen sink pack","versions":[
-            {"version":"5.0.0-pre.3","minecraft":"1.12.2","published":"2024-01-02T00:00:00Z"},
-            {"version":"4.0.0","minecraft":"1.12.2","published":"2023-01-02T00:00:00Z"}]},
+            {"version":"5.0.0-pre.3","minecraft":"1.12.2","published":1394492435},
+            {"version":"4.0.0","minecraft":"1.12.2","published":1393246055}]},
         {"id":2,"name":"Crazy Craft","safeName":"CrazyCraft","type":"public",
          "description":"Chaos","versions":[
-            {"version":"4.0.0","minecraft":"1.12.2","published":"2023-06-01T00:00:00Z"}]}
+            {"version":"4.0.0","minecraft":"1.12.2","published":1388534400}]}
     ]}"#;
 
     const PACK_JSON: &str = r#"{"error":false,"code":200,"message":null,"data":
         {"id":1,"name":"Resonant Rise","safeName":"ResonantRise","type":"public",
          "description":"A kitchen sink pack","versions":[
-            {"version":"5.0.0-pre.3","minecraft":"1.12.2","published":"2024-01-02T00:00:00Z"},
-            {"version":"4.0.0","minecraft":"1.12.2","published":"2023-01-02T00:00:00Z"}]}
+            {"version":"5.0.0-pre.3","minecraft":"1.12.2","published":1394492435},
+            {"version":"4.0.0","minecraft":"1.12.2","published":1393246055}]}
     }"#;
 
     const CONFIGS_JSON: &str = r#"{
@@ -622,6 +653,64 @@ mod tests {
             .await
             .unwrap();
         assert!(filtered.is_empty());
+    }
+
+    /// Regression: the real v1 API sends `published` as a Unix
+    /// timestamp (integer), not the ISO string the first
+    /// fixtures assumed — the first pack in the real list
+    /// (`MoonQuest` 0.17.0, `published: 1394492435`) failed
+    /// search with `invalid type: integer ..., expected a
+    /// string`. Integers become RFC 3339 UTC strings.
+    #[tokio::test]
+    async fn published_integer_timestamp_becomes_rfc3339() {
+        let mut routes = HashMap::new();
+        routes.insert(
+            "/v1/pack/MoonQuest".to_string(),
+            r#"{"error":false,"code":200,"message":null,"data":
+                {"id":1,"name":"MoonQuest","safeName":"MoonQuest","type":"public",
+                 "description":"Questing","versions":[
+                    {"version":"0.17.0","minecraft":"1.6.4","published":1394492435},
+                    {"version":"0.16.0","minecraft":"1.6.4","published":1393246055}]}
+            }"#
+            .to_string(),
+        );
+        let server = FixtureServer::start(routes).await;
+        let versions = client(&server)
+            .get_versions("MoonQuest", None, None)
+            .await
+            .unwrap();
+        assert_eq!(versions.len(), 2);
+        assert_eq!(
+            versions[0].date_published.as_deref(),
+            Some("2014-03-10T23:00:35Z")
+        );
+        assert_eq!(
+            versions[1].date_published.as_deref(),
+            Some("2014-02-24T12:47:35Z")
+        );
+    }
+
+    #[tokio::test]
+    async fn published_string_passes_through() {
+        let mut routes = HashMap::new();
+        routes.insert(
+            "/v1/pack/ResonantRise".to_string(),
+            r#"{"error":false,"code":200,"message":null,"data":
+                {"id":1,"name":"Resonant Rise","safeName":"ResonantRise","type":"public",
+                 "description":"A kitchen sink pack","versions":[
+                    {"version":"5.0.0-pre.3","minecraft":"1.12.2","published":"2024-01-02T00:00:00Z"}]}
+            }"#
+            .to_string(),
+        );
+        let server = FixtureServer::start(routes).await;
+        let versions = client(&server)
+            .get_versions("ResonantRise", None, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            versions[0].date_published.as_deref(),
+            Some("2024-01-02T00:00:00Z")
+        );
     }
 
     #[tokio::test]

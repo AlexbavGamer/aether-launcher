@@ -115,6 +115,27 @@ pub struct Instance {
     pub java_executable: Option<String>,
     pub memory_min_mb: u32,
     pub memory_max_mb: u32,
+    /// Peak RSS (MiB) the game process reached in the last
+    /// session the launcher observed, if any. `None` means no
+    /// session has been measured yet — the UI must say so, never
+    /// invent a number. `#[serde(default)]` keeps older
+    /// `instance.json` files loading.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_session_peak_memory_mb: Option<u64>,
+    /// The `-Xmx` (MiB) in effect for that session (the
+    /// instance's `memory_max_mb` at launch time).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_session_xmx_mb: Option<u32>,
+    /// When that session ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_session_at: Option<DateTime<Utc>>,
+    /// `true` when the peak was only observed for part of the
+    /// session: the game was re-attached after the launcher
+    /// restarted, so sampling started mid-session and the peak
+    /// may under-report. The UI says so instead of presenting
+    /// the number as a full-session peak.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub last_session_partial: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolution: Option<Resolution>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -183,6 +204,10 @@ impl Instance {
             java_executable: None,
             memory_min_mb: 512,
             memory_max_mb: 4096,
+            last_session_peak_memory_mb: None,
+            last_session_xmx_mb: None,
+            last_session_at: None,
+            last_session_partial: false,
             resolution: None,
             jvm_arguments: Vec::new(),
             game_arguments: Vec::new(),

@@ -51,8 +51,8 @@ pub mod dto;
 use dto::{
     AccountDto, AppConfigDto, CreateInstanceRequest, DeviceCodeStartDto, GameLogDto,
     GameVersionDto, InstanceDto, JavaInstallationDto, JavaRuntimeDto, JobDto, LaunchStatusDto,
-    LoaderVersionDto, LoginStartDto, RenameInstanceRequest, ServerDto, ServerStatusDto,
-    UpdateAppConfigRequest,
+    LoaderVersionDto, LoginStartDto, MemoryMeasurementDto, MemorySuggestionDto,
+    RenameInstanceRequest, ServerDto, ServerStatusDto, UpdateAppConfigRequest,
 };
 use instance_manager::{CreateInstanceInput, RenameInstanceInput};
 use launcher_config::AppConfig;
@@ -372,6 +372,55 @@ pub async fn set_instance_java(
     Ok(InstanceDto::from_instance(&instance))
 }
 
+/// Memory estimate for an instance, from the mods actually on
+/// disk (see `instance_manager::memory`). A suggestion only —
+/// nothing changes until the user applies it.
+#[tauri::command]
+pub async fn suggest_instance_memory(
+    state: State<'_, AppState>,
+    id: String,
+) -> CmdResult<MemorySuggestionDto> {
+    let id = parse_id(&id)?;
+    let suggestion = state
+        .instances
+        .suggest_instance_memory(id)
+        .map_err(map_err)?;
+    Ok(MemorySuggestionDto::from_suggestion(&suggestion))
+}
+
+/// Set the memory limits of an instance (256–65536 MiB, min ≤
+/// max), persisting to `instance.json` and SQLite. This is
+/// what the "Aplicar sugestão" button calls.
+#[tauri::command]
+pub async fn set_instance_memory(
+    state: State<'_, AppState>,
+    id: String,
+    memory_min_mb: u32,
+    memory_max_mb: u32,
+) -> CmdResult<InstanceDto> {
+    let id = parse_id(&id)?;
+    let instance = state
+        .instances
+        .set_instance_memory(id, memory_min_mb, memory_max_mb)
+        .await
+        .map_err(map_err)?;
+    Ok(InstanceDto::from_instance(&instance))
+}
+
+/// The last measured session of an instance, with the verdict
+/// derived from the peak RSS against the `-Xmx` in effect.
+/// `null` when no session has been measured yet — the UI says
+/// so instead of inventing one.
+#[tauri::command]
+pub async fn get_memory_measurement(
+    state: State<'_, AppState>,
+    id: String,
+) -> CmdResult<Option<MemoryMeasurementDto>> {
+    let id = parse_id(&id)?;
+    let measurement = state.instances.memory_measurement(id).map_err(map_err)?;
+    Ok(measurement.map(|m| MemoryMeasurementDto::from_measurement(&m)))
+}
+
 /// Mojang Java runtimes Aether downloaded itself into
 /// `<data-root>/java/` (D-8). An empty list is honest: no
 /// runtime downloaded yet.
@@ -429,8 +478,8 @@ pub async fn install_java_runtime_for_instance(
 /// `game-log` / `game-exited` events. The session is offline until
 /// Phase 4 (no Microsoft account yet). When `server` is given
 /// (`host` or `host:port`), the game direct-connects to it
-/// (`--server <host> --port <port>`); otherwise it launches
-/// normally.
+/// (quick play on 1.20+, `--server`/`--port` on older versions);
+/// otherwise it launches normally.
 #[tauri::command]
 pub async fn launch_instance(
     state: State<'_, AppState>,

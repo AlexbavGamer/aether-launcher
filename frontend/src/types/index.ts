@@ -39,6 +39,33 @@ export interface InstanceDto {
   schema_version: number;
 }
 
+/** Memory estimate for an instance (see `suggest_instance_memory`). */
+export interface MemorySuggestionDto {
+  api_version: number;
+  min_mb: number;
+  max_mb: number;
+  /** Human-readable derivation of the numbers. */
+  reason: string;
+  mod_count: number;
+  mods_total_mb: number;
+  total_ram_mb?: number | null;
+  capped_by_ram: boolean;
+}
+
+/** Last measured session of an instance, with the derived verdict. */
+export interface MemoryMeasurementDto {
+  api_version: number;
+  peak_mb: number;
+  xmx_mb: number;
+  measured_at: string;
+  partial: boolean;
+  /** "increase" | "decrease" | "adequate" */
+  verdict: string;
+  suggested_min_mb: number;
+  suggested_max_mb: number;
+  reason: string;
+}
+
 /** One entry of the Mojang version manifest (see get_game_versions). */
 export interface GameVersionDto {
   api_version: number;

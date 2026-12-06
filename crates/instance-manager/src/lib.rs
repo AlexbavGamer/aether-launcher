@@ -14,6 +14,7 @@ pub mod job_manager;
 pub mod launch;
 pub mod layout;
 pub mod loader;
+pub mod memory;
 pub mod mod_updates;
 pub mod modpack;
 pub(crate) mod persist;
@@ -29,6 +30,7 @@ pub use job_manager::{EventSink, JobManager};
 pub use launch::LaunchStatus;
 pub use layout::SharedLayout;
 pub use loader::LoaderInstallError;
+pub use memory::{MemoryMeasurement, MemorySuggestion, MemoryVerdict};
 pub use mod_manager::{BackupSelection, ModInfo, ResourcePackInfo, ShaderInfo, WorldInfo};
 pub use mod_updates::{ModUpdateInfo, ModUpdateStatus};
 pub use modpack::{

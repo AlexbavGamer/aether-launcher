@@ -77,6 +77,7 @@ pub async fn attach_game(
     let exit_code = Arc::new(Mutex::new(None));
     let stopped_by_user = Arc::new(AtomicBool::new(false));
     let logs = Arc::new(Mutex::new(VecDeque::new()));
+    let peak_memory_mb = Arc::new(Mutex::new(0u64));
     let handle = Arc::new(GameHandle {
         pid: Some(expectation.pid),
         stop_tx,
@@ -84,6 +85,7 @@ pub async fn attach_game(
         exit_code: Arc::clone(&exit_code),
         stopped_by_user: Arc::clone(&stopped_by_user),
         logs: Arc::clone(&logs),
+        peak_memory_mb: Arc::clone(&peak_memory_mb),
     });
     info!(
         pid = expectation.pid,
@@ -96,6 +98,7 @@ pub async fn attach_game(
         finished,
         exit_code,
         stopped_by_user,
+        peak_memory_mb,
         on_event,
     ));
     Ok(handle)
@@ -151,6 +154,8 @@ struct ProcessSnapshot {
     cmd: Vec<std::ffi::OsString>,
     cwd: Option<std::path::PathBuf>,
     status: sysinfo::ProcessStatus,
+    /// RSS in MiB at snapshot time.
+    memory_mb: u64,
 }
 
 /// Read one process, retrying briefly when it is not visible
@@ -171,6 +176,7 @@ fn snapshot_process(pid: u32, attempts: u32) -> Option<ProcessSnapshot> {
                 cmd: process.cmd().to_vec(),
                 cwd: process.cwd().map(|cwd| cwd.to_path_buf()),
                 status: process.status(),
+                memory_mb: process.memory() / 1024 / 1024,
             });
         }
         if attempt + 1 < attempts {
@@ -193,7 +199,8 @@ fn refresh_process(pid: u32) -> System {
         ProcessRefreshKind::nothing()
             .with_cmd(UpdateKind::Always)
             .with_exe(UpdateKind::Always)
-            .with_cwd(UpdateKind::Always),
+            .with_cwd(UpdateKind::Always)
+            .with_memory(),
     );
     system
 }
@@ -207,18 +214,23 @@ fn normalize_path(path: &str) -> String {
 /// Poll the attached process once a second; when it disappears,
 /// mark the handle finished and report the exit (code unknown).
 /// `stop()` sends SIGTERM on Unix (SIGKILL after 5 s) and kills
-/// the process on other platforms.
+/// the process on other platforms. Memory is sampled every 5 s
+/// (same interval as a normal launch) into `peak_memory_mb`; a
+/// re-attached peak only covers the session tail, which the
+/// instance record marks as partial.
 async fn run_attach_monitor(
     pid: u32,
     mut stop_rx: mpsc::Receiver<()>,
     finished: Arc<AtomicBool>,
     exit_code: Arc<Mutex<Option<i32>>>,
     stopped_by_user: Arc<AtomicBool>,
+    peak_memory_mb: Arc<Mutex<u64>>,
     on_event: Arc<dyn Fn(GameEvent) + Send + Sync>,
 ) {
     let mut stop_closed = false;
     let mut kill_deadline: Option<Instant> = None;
     let mut force_killed = false;
+    let mut ticks: u64 = 0;
     loop {
         tokio::select! {
             msg = stop_rx.recv(), if !stop_closed => {
@@ -234,8 +246,25 @@ async fn run_attach_monitor(
                 }
             }
             _ = tokio::time::sleep(Duration::from_secs(1)) => {
-                if !process_alive(pid) {
+                ticks += 1;
+                // One snapshot serves both the liveness check and
+                // the memory sample, so the process is refreshed
+                // once per second, not twice.
+                let snapshot = snapshot_process(pid, 3);
+                let alive = snapshot
+                    .as_ref()
+                    .map(|s| s.status != sysinfo::ProcessStatus::Zombie)
+                    .unwrap_or(false);
+                if !alive {
                     break;
+                }
+                if ticks % crate::MEMORY_SAMPLE_INTERVAL_SECS == 0 {
+                    if let Some(snapshot) = snapshot {
+                        let mut peak = peak_memory_mb.lock().await;
+                        if snapshot.memory_mb > *peak {
+                            *peak = snapshot.memory_mb;
+                        }
+                    }
                 }
                 if let Some(deadline) = kill_deadline {
                     if Instant::now() >= deadline && !force_killed {
@@ -254,12 +283,6 @@ async fn run_attach_monitor(
         code: None,
         stopped_by_user: stopped_by_user.load(Ordering::SeqCst),
     });
-}
-
-fn process_alive(pid: u32) -> bool {
-    snapshot_process(pid, 3)
-        .map(|snapshot| snapshot.status != sysinfo::ProcessStatus::Zombie)
-        .unwrap_or(false)
 }
 
 /// Ask the process to exit. `force` is SIGKILL on Unix
@@ -296,7 +319,8 @@ mod tests {
     ///
     /// The child is a direct child of the test process, so after
     /// the kill it briefly becomes a zombie until reaped — the
-    /// monitor treats zombies as gone (see `process_alive`), the
+    /// monitor treats zombies as gone (it checks the process
+    /// status in its snapshot), the
     /// same way a game reparented to init disappears from
     /// `/proc` once init reaps it.
     ///

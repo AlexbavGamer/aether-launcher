@@ -1443,6 +1443,28 @@
   word-break: break-all;
 }
 
+/* Memória automática no painel de detalhes: estimativa a
+   partir dos mods + medição real da última sessão, com o
+   botão Aplicar sugestão (nada muda sozinho). */
+.details-memory-auto {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 4px 0 10px;
+  padding-left: 30px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.details-memory-auto p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.details-memory-auto .btn {
+  align-self: flex-start;
+}
+
 /* ---- Logs page (instance logs + launcher logs) ----
    Two columns: the file list on the left, the viewer on the
    right. The viewer reuses .game-log for the monospace look. */

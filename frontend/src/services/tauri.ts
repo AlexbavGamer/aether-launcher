@@ -21,6 +21,8 @@ import type {
   LauncherLogDto,
   LoaderVersionDto,
   LoginStartDto,
+  MemoryMeasurementDto,
+  MemorySuggestionDto,
   ModDto,
   ModpackRecordDto,
   ModpackSummaryDto,
@@ -84,6 +86,23 @@ export const api = {
       id,
       javaExecutable,
     }),
+  // Memória automática: estimativa a partir dos mods instalados
+  // e medição real da última sessão. `setInstanceMemory` é o
+  // que o botão "Aplicar sugestão" chama — nada muda sozinho.
+  suggestInstanceMemory: (id: string) =>
+    invoke<MemorySuggestionDto>("suggest_instance_memory", { id }),
+  setInstanceMemory: (
+    id: string,
+    memoryMinMb: number,
+    memoryMaxMb: number,
+  ) =>
+    invoke<InstanceDto>("set_instance_memory", {
+      id,
+      memoryMinMb,
+      memoryMaxMb,
+    }),
+  getMemoryMeasurement: (id: string) =>
+    invoke<MemoryMeasurementDto | null>("get_memory_measurement", { id }),
   launchInstance: (id: string, server?: string | null) =>
     invoke<JobDto>("launch_instance", { id, server: server ?? null }),
   stopInstance: (id: string) => invoke<void>("stop_instance", { id }),

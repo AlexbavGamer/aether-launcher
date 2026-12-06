@@ -514,6 +514,17 @@ impl AccountManager {
     /// endpoint for this public-client flow — the Microsoft
     /// sign-in itself can be revoked by the user at
     /// account.microsoft.com; the UI says so.
+    ///
+    /// The record is removed and persisted FIRST, and only then
+    /// is the token deleted. The old order deleted the token
+    /// first (AU-6b): a failed file write then left the account
+    /// listed but tokenless — the sign-in could not be renewed
+    /// (`RefreshTokenMissing`) and the only repair was signing
+    /// in again. A failure now leaves everything untouched and
+    /// retryable; a failure deleting the token afterwards only
+    /// orphans it (it cannot be used without its record, and a
+    /// later sign-in for the same player stores a fresh token
+    /// under the new record's id), so it is logged, not fatal.
     pub async fn remove_account(&self, id: Uuid) -> Result<()> {
         {
             let guard = self.state.lock().await;
@@ -521,12 +532,6 @@ impl AccountManager {
                 return Err(AuthError::AccountNotFound(id));
             }
         }
-        // Delete the refresh token BEFORE touching the record
-        // (AU-6b): if the keyring fails, nothing has changed and
-        // the removal can be retried. The old order mutated memory
-        // first, so a keyring failure left the account in the file
-        // and it reappeared on restart.
-        self.store.delete_refresh_token(&id)?;
         let mut guard = self.state.lock().await;
         let old_accounts = guard.accounts.clone();
         let old_default = guard.default_account_id;
@@ -544,6 +549,12 @@ impl AccountManager {
             return Err(err);
         }
         drop(guard);
+        if let Err(err) = self.store.delete_refresh_token(&id) {
+            warn!(
+                account_id = %id,
+                "account removed but its refresh token could not be deleted from secure storage ({err}); the orphaned token is unusable without the account record"
+            );
+        }
         info!(account_id = %id, "account removed");
         Ok(())
     }
@@ -890,6 +901,71 @@ mod tests {
             Arc::new(MemoryTokenStore::new()) as Arc<dyn TokenStore>,
         );
         assert!(backup_exists(&dir), "no .corrupt backup was written");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// One saved account, as the file on disk carries it.
+    fn one_account_file(id: Uuid) -> String {
+        format!(
+            r#"{{
+                "schema_version": 1,
+                "default_account_id": "{id}",
+                "accounts": [{{
+                    "id": "{id}",
+                    "minecraft_uuid": "500cd198-a45b-4ae3-be18-7ced5112d6d0",
+                    "minecraft_name": "AlexbavGamer",
+                    "account_type": "microsoft",
+                    "status": "active",
+                    "created_at": "2026-12-06T15:46:17.990085100Z",
+                    "updated_at": "2026-12-06T15:46:17.990085100Z"
+                }}]
+            }}"#
+        )
+    }
+
+    #[tokio::test]
+    async fn remove_account_deletes_token_and_record() {
+        let dir = std::env::temp_dir().join(format!("aether-accounts-test-{}", Uuid::new_v4()));
+        let id = Uuid::parse_str("11111111-1111-4111-8111-111111111111").unwrap();
+        write_accounts_file(&dir, &one_account_file(id));
+        let store = Arc::new(MemoryTokenStore::new());
+        store.set_refresh_token(&id, "refresh-token").unwrap();
+        let manager = AccountManager::new(&dir, store.clone() as Arc<dyn TokenStore>);
+        manager.remove_account(id).await.unwrap();
+        assert!(manager.list_accounts().await.is_empty());
+        assert!(manager.default_account().await.is_none());
+        assert_eq!(store.get_refresh_token(&id).unwrap(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Regression: the old `remove_account` deleted the keyring
+    /// token BEFORE writing the file, so a failed write left the
+    /// account listed but tokenless — renew then failed with
+    /// `RefreshTokenMissing` and only a fresh sign-in repaired
+    /// it. The record must now be persisted first: a failed
+    /// write leaves the token (and the account) untouched.
+    #[tokio::test]
+    async fn remove_account_keeps_token_when_file_write_fails() {
+        let dir = std::env::temp_dir().join(format!("aether-accounts-test-{}", Uuid::new_v4()));
+        let id = Uuid::parse_str("22222222-2222-4222-8222-222222222222").unwrap();
+        write_accounts_file(&dir, &one_account_file(id));
+        let store = Arc::new(MemoryTokenStore::new());
+        store.set_refresh_token(&id, "refresh-token").unwrap();
+        let manager = AccountManager::new(&dir, store.clone() as Arc<dyn TokenStore>);
+        // Block the temp-file write: `write_accounts_file`
+        // writes `accounts.json.tmp` then renames it, so a
+        // directory at that path fails the write on every
+        // platform (even as root, where read-only dirs do not).
+        std::fs::create_dir(dir.join("accounts").join("accounts.json.tmp")).unwrap();
+        let result = manager.remove_account(id).await;
+        assert!(result.is_err(), "removal should fail: {result:?}");
+        assert_eq!(
+            store.get_refresh_token(&id).unwrap().as_deref(),
+            Some("refresh-token"),
+            "the token must survive a failed removal"
+        );
+        assert_eq!(manager.list_accounts().await.len(), 1);
+        assert_eq!(manager.default_account().await.map(|a| a.id), Some(id));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

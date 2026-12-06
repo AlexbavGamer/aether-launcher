@@ -44,6 +44,7 @@ use launcher_core::{Instance, LoaderType, Platform, ServerAddress};
 use library_resolver::resolve_libraries;
 use metadata_parser::{VersionJson, expand_arguments};
 use serde::{Deserialize, Serialize};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, RefreshKind, System};
 use thiserror::Error;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
@@ -79,6 +80,13 @@ pub type Result<T> = std::result::Result<T, LaunchError>;
 
 /// Maximum game log lines kept in a handle's in-memory buffer.
 pub const MAX_LOG_LINES: usize = 1000;
+
+/// How often the game monitor samples the process RSS while the
+/// game runs (5 s). The peak feeds the per-instance memory
+/// measurement; sampling is cheap (one sysinfo refresh of a
+/// single PID) and the interval is coarse on purpose — the peak
+/// only needs to be approximately right.
+pub const MEMORY_SAMPLE_INTERVAL_SECS: u64 = 5;
 
 /// Player name used for offline sessions (Phase 3). The UI shows
 /// this session as offline; it is not a Microsoft account.
@@ -204,7 +212,10 @@ pub struct LaunchRequest<'a> {
     /// Direct-connect target for a quick join (the server the
     /// user picked in the UI). Appended AFTER the instance's own
     /// game arguments, so it wins if the instance also carries a
-    /// `--server` argument. `None` launches normally.
+    /// `--server` argument. `None` launches normally. 1.20+
+    /// versions receive `--quickPlayMultiplayer <host:port>`;
+    /// older versions receive `--server <host> --port <port>`
+    /// (see `version_supports_quick_play_multiplayer`).
     pub quick_join: Option<&'a ServerAddress>,
 }
 
@@ -264,6 +275,32 @@ fn launches_through_forge(instance: &Instance) -> bool {
         instance.loader.as_ref().map(|loader| loader.kind),
         Some(LoaderType::Forge | LoaderType::NeoForge)
     )
+}
+
+/// Does this version's metadata declare quick-play multiplayer
+/// (`--quickPlayMultiplayer`, 1.20+)? Mojang replaced the old
+/// `--server`/`--port` arguments with quick play in 1.20: the
+/// version JSON carries a game-argument rule guarded by the
+/// `is_quick_play_multiplayer` feature, and the client no longer
+/// honours `--server`/`--port`. The rule itself is never emitted
+/// by `expand_arguments` (feature-guarded rules never apply in
+/// Aether), so this only answers "does the version know quick
+/// play" for the quick-join branch above.
+fn version_supports_quick_play_multiplayer(version: &VersionJson) -> bool {
+    let Some(arguments) = &version.arguments else {
+        return false;
+    };
+    arguments.game.iter().any(|arg| match arg {
+        metadata_parser::ArgumentValue::Ruled { rules, .. } => rules.iter().any(|rule| {
+            rule.features.as_ref().is_some_and(|features| {
+                features
+                    .get("is_quick_play_multiplayer")
+                    .copied()
+                    .unwrap_or(false)
+            })
+        }),
+        metadata_parser::ArgumentValue::Plain(_) => false,
+    })
 }
 
 /// Build the full Java command for a launch. Pure and testable:
@@ -440,12 +477,24 @@ pub fn build_launch_command(request: &LaunchRequest<'_>) -> Result<LaunchCommand
     }
     // Quick join: direct-connect to the chosen server. Appended
     // last so it wins over any `--server` in the instance's own
-    // game arguments.
+    // game arguments. How the target is passed depends on the
+    // version: 1.20+ dropped `--server`/`--port` in favour of
+    // quick play, so those versions get `--quickPlayMultiplayer
+    // <host:port>`; older versions keep `--server <host> --port
+    // <port>`. This mirrors PrismLauncher
+    // (`MinecraftInstance::processMinecraftArgs`): quick play
+    // when the profile has `feature:is_quick_play_multiplayer`,
+    // the legacy pair otherwise.
     if let Some(server) = request.quick_join {
-        game_args.push("--server".to_string());
-        game_args.push(server.host.clone());
-        game_args.push("--port".to_string());
-        game_args.push(server.port.to_string());
+        if version_supports_quick_play_multiplayer(version) {
+            game_args.push("--quickPlayMultiplayer".to_string());
+            game_args.push(server.to_address_string());
+        } else {
+            game_args.push("--server".to_string());
+            game_args.push(server.host.clone());
+            game_args.push("--port".to_string());
+            game_args.push(server.port.to_string());
+        }
     }
     args.extend(game_args);
 
@@ -513,6 +562,11 @@ pub struct GameHandle {
     exit_code: Arc<Mutex<Option<i32>>>,
     stopped_by_user: Arc<AtomicBool>,
     logs: Arc<Mutex<VecDeque<GameLogLine>>>,
+    /// Peak RSS (MiB) observed by the monitor while the game
+    /// ran. Read after exit; 0 means nothing was sampled (the
+    /// game exited before the first 5 s tick, or sampling
+    /// failed) — never presented as a measurement.
+    peak_memory_mb: Arc<Mutex<u64>>,
 }
 
 impl GameHandle {
@@ -552,6 +606,12 @@ impl GameHandle {
     /// [`MAX_LOG_LINES`]).
     pub async fn logs(&self) -> Vec<GameLogLine> {
         self.logs.lock().await.iter().cloned().collect()
+    }
+
+    /// Peak RSS (MiB) the monitor sampled while the game ran.
+    /// `0` means nothing was sampled yet.
+    pub async fn peak_memory_mb(&self) -> u64 {
+        *self.peak_memory_mb.lock().await
     }
 }
 
@@ -595,6 +655,7 @@ pub async fn launch(
     let exit_code = Arc::new(Mutex::new(None));
     let stopped_by_user = Arc::new(AtomicBool::new(false));
     let logs = Arc::new(Mutex::new(VecDeque::new()));
+    let peak_memory_mb = Arc::new(Mutex::new(0u64));
 
     if let Some(stdout) = stdout {
         spawn_reader_any(stdout, LogStream::Stdout, log_tx.clone());
@@ -610,6 +671,7 @@ pub async fn launch(
         exit_code: Arc::clone(&exit_code),
         stopped_by_user: Arc::clone(&stopped_by_user),
         logs: Arc::clone(&logs),
+        peak_memory_mb: Arc::clone(&peak_memory_mb),
     });
     let monitor_events = Arc::clone(&on_event);
     tokio::spawn(async move {
@@ -622,6 +684,7 @@ pub async fn launch(
             exit_code,
             stopped_by_user,
             logs,
+            peak_memory_mb,
             monitor_events,
         )
         .await;
@@ -669,6 +732,7 @@ async fn run_monitor(
     exit_code: Arc<Mutex<Option<i32>>>,
     stopped_by_user: Arc<AtomicBool>,
     logs: Arc<Mutex<VecDeque<GameLogLine>>>,
+    peak_memory_mb: Arc<Mutex<u64>>,
     on_event: Arc<dyn Fn(GameEvent) + Send + Sync>,
 ) {
     let child = Arc::new(Mutex::new(child));
@@ -676,6 +740,11 @@ async fn run_monitor(
     let mut logs_done = false;
     let mut stop_requested = false;
     let mut kill_deadline: Option<tokio::time::Instant> = None;
+    // Memory sampling: one sysinfo refresh of a single PID every
+    // `MEMORY_SAMPLE_INTERVAL_SECS`. The peak is approximate by
+    // design — it only has to catch sustained heap growth, not
+    // every spike.
+    let mut sample_tick = tokio::time::interval(Duration::from_secs(MEMORY_SAMPLE_INTERVAL_SECS));
     // After the process exits, readers get a short grace period to
     // flush buffered lines. The drain must be bounded: a child
     // process that inherited the pipes (e.g. a grandchild that
@@ -713,6 +782,19 @@ async fn run_monitor(
                 stopped_by_user.store(true, Ordering::SeqCst);
                 terminate_gracefully(&child, pid).await;
                 kill_deadline = Some(tokio::time::Instant::now() + Duration::from_secs(5));
+            }
+            _ = sample_tick.tick(), if exit_status.is_none() => {
+                // A failed sample is not an error: the process
+                // may have just exited, and the peak so far is
+                // still a valid (if partial) observation.
+                if let Some(pid) = pid {
+                    if let Some(mb) = process_memory_mb(pid) {
+                        let mut peak = peak_memory_mb.lock().await;
+                        if mb > *peak {
+                            *peak = mb;
+                        }
+                    }
+                }
             }
             _ = tokio::time::sleep(Duration::from_millis(100)) => {
                 let mut guard = child.lock().await;
@@ -753,6 +835,23 @@ async fn run_monitor(
         code,
         stopped_by_user: stop_requested,
     });
+}
+
+/// RSS of one process in MiB, or `None` when the process is not
+/// visible. Used by the game monitor to track the session peak
+/// (`GameHandle::peak_memory_mb`).
+fn process_memory_mb(pid: u32) -> Option<u64> {
+    let mut system = System::new_with_specifics(
+        RefreshKind::nothing().with_processes(ProcessRefreshKind::nothing()),
+    );
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[Pid::from_u32(pid)]),
+        true,
+        ProcessRefreshKind::nothing().with_memory(),
+    );
+    system
+        .process(Pid::from_u32(pid))
+        .map(|process| process.memory() / 1024 / 1024)
 }
 
 /// Ask the process to exit: SIGTERM on Unix (graceful — the JVM
@@ -1011,6 +1110,91 @@ mod tests {
         // Nothing but the quick-join args follows the last
         // `--server`.
         assert_eq!(args.len(), pos + 4);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // The trimmed 1.21.1 fixture carries no quick-play rule, so
+    // the test above exercises the legacy `--server`/`--port`
+    // path (1.19 and older).
+
+    /// A fixture version that declares quick-play multiplayer,
+    /// like the real 1.20.1/1.21.1 metadata (a game-argument
+    /// rule guarded by `is_quick_play_multiplayer`).
+    fn version_with_quick_play() -> VersionJson {
+        let mut version = fixture_version();
+        let mut features = std::collections::HashMap::new();
+        features.insert("is_quick_play_multiplayer".to_string(), true);
+        version
+            .arguments
+            .as_mut()
+            .expect("fixture has arguments")
+            .game
+            .push(metadata_parser::ArgumentValue::Ruled {
+                rules: vec![metadata_parser::Rule {
+                    action: metadata_parser::RuleAction::Allow,
+                    os: None,
+                    features: Some(features),
+                }],
+                value: metadata_parser::ArgumentStrings::Many(vec![
+                    "--quickPlayMultiplayer".to_string(),
+                    "${quickPlayMultiplayer}".to_string(),
+                ]),
+            });
+        version
+    }
+
+    #[test]
+    fn build_command_quick_joins_with_quick_play_on_modern_versions() {
+        // 1.20+ dropped `--server`/`--port`: the game ignores
+        // them and opens at the title screen instead of joining.
+        // PrismLauncher passes `--quickPlayMultiplayer <host:port>`
+        // for these versions; Aether must do the same.
+        let dir = std::env::temp_dir().join("aether-launch-test-java7");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let java = dir.join("java");
+        std::fs::write(&java, b"").unwrap();
+        let version = version_with_quick_play();
+        let instance = test_instance();
+        let auth = AuthInfo::offline("Player");
+        let server = ServerAddress::parse("mc.example.com:25570").unwrap();
+        let mut req = request(&version, &instance, &auth);
+        req.java_executable = &java;
+        req.quick_join = Some(&server);
+        let command = build_launch_command(&req).unwrap();
+        let args = &command.args;
+        assert!(!args.iter().any(|a| a == "--server"));
+        assert!(!args.iter().any(|a| a == "--port"));
+        let pos = args
+            .iter()
+            .rposition(|a| a == "--quickPlayMultiplayer")
+            .unwrap();
+        assert_eq!(args[pos + 1], "mc.example.com:25570");
+        assert_eq!(args.len(), pos + 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_command_quick_joins_ipv6_with_brackets() {
+        let dir = std::env::temp_dir().join("aether-launch-test-java8");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let java = dir.join("java");
+        std::fs::write(&java, b"").unwrap();
+        let version = version_with_quick_play();
+        let instance = test_instance();
+        let auth = AuthInfo::offline("Player");
+        let server = ServerAddress::parse("[::1]:25565").unwrap();
+        let mut req = request(&version, &instance, &auth);
+        req.java_executable = &java;
+        req.quick_join = Some(&server);
+        let command = build_launch_command(&req).unwrap();
+        let args = &command.args;
+        let pos = args
+            .iter()
+            .rposition(|a| a == "--quickPlayMultiplayer")
+            .unwrap();
+        assert_eq!(args[pos + 1], "[::1]:25565");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

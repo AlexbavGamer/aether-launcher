@@ -8,6 +8,7 @@ description = "ATLauncher API client (public API v1, no key): modpack search, pa
 
 [dependencies]
 async-trait = { workspace = true }
+chrono = { workspace = true }
 launcher-core = { workspace = true }
 modpack-manager = { workspace = true }
 reqwest = { workspace = true }

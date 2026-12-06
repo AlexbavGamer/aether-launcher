@@ -21,7 +21,7 @@
 //! No Microsoft token is invented.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
@@ -193,9 +193,10 @@ impl InstanceManager {
     }
 
     /// Launch the game for an instance, optionally direct-
-    /// connecting to a server (`--server <host> --port <port>`,
-    /// appended after the instance's own game arguments). `None`
-    /// launches normally, as before.
+    /// connecting to a server (quick play `--quickPlayMultiplayer
+    /// <host:port>` on 1.20+, `--server <host> --port <port>` on
+    /// older versions — appended after the instance's own game
+    /// arguments). `None` launches normally, as before.
     pub async fn launch_instance_on_server(
         &self,
         id: Uuid,
@@ -293,7 +294,14 @@ impl InstanceManager {
         // process exists): the PID identifies which running-game
         // record belongs to this launch.
         let launch_pid = Arc::new(std::sync::Mutex::new(None));
-        let on_event = self.launch_event_handler(id, job_id, false, Arc::clone(&launch_pid));
+        let on_event = self.launch_event_handler(
+            id,
+            job_id,
+            false,
+            Arc::clone(&launch_pid),
+            instance.memory_max_mb,
+            PathBuf::from(&instance.game_directory),
+        );
         match launch(&command, on_event).await {
             Ok(handle) => {
                 info!(
@@ -394,17 +402,25 @@ impl InstanceManager {
     /// exit, not a failure — the job completes. `pid` carries the
     /// game PID (filled in after the spawn for a normal launch,
     /// known up front for a re-attach) so the exit task deletes
-    /// only this launch's running-game record.
+    /// only this launch's running-game record. `xmx_mb` is the
+    /// `-Xmx` in effect for the session and `game_dir` the
+    /// instance directory: on exit the task records the peak RSS
+    /// the monitor sampled on the instance (see
+    /// `crate::memory::record_session_memory`).
     pub(crate) fn launch_event_handler(
         &self,
         instance_id: Uuid,
         job_id: Uuid,
         attached: bool,
         pid: Arc<std::sync::Mutex<Option<u32>>>,
+        xmx_mb: u32,
+        game_dir: PathBuf,
     ) -> Arc<dyn Fn(GameEvent) + Send + Sync> {
         let sink = Arc::clone(&self.sink);
         let jobs = self.jobs.clone();
         let record_path = self.running_game_record_path(instance_id);
+        let launches = Arc::clone(&self.launches);
+        let db_path = self.db_path.clone();
         Arc::new(move |event| match event {
             GameEvent::Log(line) => {
                 let (event, payload) = EventPayload::game_log(
@@ -429,6 +445,9 @@ impl InstanceManager {
                 let jobs = jobs.clone();
                 let pid = Arc::clone(&pid);
                 let record_path = record_path.clone();
+                let launches = Arc::clone(&launches);
+                let db_path = db_path.clone();
+                let game_dir = game_dir.clone();
                 tokio::spawn(async move {
                     if stopped_by_user {
                         // The game already exited: settle the job
@@ -492,6 +511,34 @@ impl InstanceManager {
                             .unwrap_or(false);
                         if stale {
                             let _ = std::fs::remove_file(&record_path);
+                        }
+                    }
+                    // Record the session's peak memory on the
+                    // instance, when the monitor sampled one.
+                    // Best-effort: a missing handle, an
+                    // unreadable instance.json or a persist
+                    // failure only logs — the exit path must
+                    // never fail because a measurement was lost.
+                    // The handle is only trusted when its PID is
+                    // this launch's PID (a relaunch in the
+                    // meantime replaces it).
+                    if let Some(pid) = pid {
+                        let peak = {
+                            let launches = launches.read().await;
+                            match launches.get(&instance_id) {
+                                Some(handle) if handle.pid == Some(pid) => {
+                                    handle.peak_memory_mb().await
+                                }
+                                _ => 0,
+                            }
+                        };
+                        if let Err(err) = crate::memory::record_session_memory(
+                            &db_path, &game_dir, peak, xmx_mb, attached,
+                        ) {
+                            warn!(
+                                instance_id = %instance_id,
+                                "could not record the session memory peak: {err}"
+                            );
                         }
                     }
                 });

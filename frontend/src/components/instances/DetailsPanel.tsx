@@ -29,6 +29,8 @@ import type {
   JavaInstallationDto,
   JavaRuntimeDto,
   JobDto,
+  MemoryMeasurementDto,
+  MemorySuggestionDto,
   ModpackRecordDto,
   ServerDto,
   ServerStatusDto,
@@ -105,6 +107,61 @@ export function DetailsPanel({
   const [serverStatus, setServerStatus] = useState<
     Record<string, ServerStatusDto>
   >({});
+  // Memória automática: estimativa a partir dos mods instalados
+  // + medição real da última sessão. Carregadas quando o painel
+  // abre/troca de instância; nada é aplicado sozinho.
+  const [memorySuggestion, setMemorySuggestion] =
+    useState<MemorySuggestionDto | null>(null);
+  const [memorySuggestionError, setMemorySuggestionError] =
+    useState<string | null>(null);
+  const [memoryMeasurement, setMemoryMeasurement] =
+    useState<MemoryMeasurementDto | null>(null);
+  const [memoryApplying, setMemoryApplying] = useState(false);
+  const [memoryMessage, setMemoryMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setMemorySuggestion(null);
+    setMemorySuggestionError(null);
+    setMemoryMeasurement(null);
+    setMemoryMessage(null);
+    void api
+      .suggestInstanceMemory(instance.id)
+      .then((suggestion) => {
+        if (!cancelled) setMemorySuggestion(suggestion);
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setMemorySuggestionError(invokeErrorMessage(err));
+      });
+    void api
+      .getMemoryMeasurement(instance.id)
+      .then((measurement) => {
+        if (!cancelled) setMemoryMeasurement(measurement);
+      })
+      .catch(() => {
+        // A medição é um extra: se falhar, o painel segue sem
+        // ela em vez de mostrar erro.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [instance.id]);
+
+  async function applyMemory(minMb: number, maxMb: number) {
+    setMemoryApplying(true);
+    setMemoryMessage(null);
+    try {
+      await api.setInstanceMemory(instance.id, minMb, maxMb);
+      setMemoryMessage(
+        `Memória atualizada para ${formatMemoryMb(minMb)} – ${formatMemoryMb(maxMb)}.`,
+      );
+      onChanged();
+    } catch (err: unknown) {
+      setMemoryMessage(`Falha ao aplicar: ${invokeErrorMessage(err)}`);
+    } finally {
+      setMemoryApplying(false);
+    }
+  }
   const { lines, running, exitCode, requiredJavaMajor } = useLaunch(
     instance.id,
   );
@@ -416,8 +473,10 @@ export function DetailsPanel({
   }
 
   /// Quick join: launch the game direct-connecting to a saved
-  /// server (`--server <host> --port <port>`). IPv6 literals go
-  /// in brackets so the backend parses host and port apart.
+  /// server (quick play `--quickPlayMultiplayer <host:port>` on
+  /// 1.20+, `--server <host> --port <port>` on older versions —
+  /// the backend picks by the version's metadata). IPv6 literals
+  /// go in brackets so the backend parses host and port apart.
   async function handlePlayOnServer(server: ServerDto) {
     setServerMenuOpen(false);
     setBusy(true);
@@ -1015,8 +1074,83 @@ export function DetailsPanel({
           <span>
             {formatMemoryMb(instance.memory_min_mb)} –{" "}
             {formatMemoryMb(instance.memory_max_mb)}
-            {instance.memory_max_mb >= 4096 ? " (Recomendado)" : ""}
           </span>
+        </div>
+        <div className="details-memory-auto">
+          {memorySuggestion ? (
+            <>
+              <p>
+                <strong>Sugerido:</strong>{" "}
+                {formatMemoryMb(memorySuggestion.min_mb)} –{" "}
+                {formatMemoryMb(memorySuggestion.max_mb)}
+              </p>
+              <p title={memorySuggestion.reason}>
+                {memorySuggestion.reason}
+              </p>
+              {memorySuggestion.min_mb !== instance.memory_min_mb ||
+              memorySuggestion.max_mb !== instance.memory_max_mb ? (
+                <Button
+                  size="small"
+                  onClick={() =>
+                    void applyMemory(
+                      memorySuggestion.min_mb,
+                      memorySuggestion.max_mb,
+                    )
+                  }
+                  disabled={memoryApplying}
+                >
+                  Aplicar sugestão
+                </Button>
+              ) : (
+                <p>Já usando a sugestão.</p>
+              )}
+            </>
+          ) : memorySuggestionError ? (
+            <p>
+              Não foi possível calcular a sugestão:{" "}
+              {memorySuggestionError}
+            </p>
+          ) : (
+            <p>Calculando sugestão…</p>
+          )}
+          {memoryMeasurement ? (
+            <>
+              <p>
+                <strong>Última sessão:</strong> pico de{" "}
+                {formatMemoryMb(memoryMeasurement.peak_mb)} de{" "}
+                {formatMemoryMb(memoryMeasurement.xmx_mb)}
+                {memoryMeasurement.partial ? " (parcial)" : ""} —{" "}
+                {new Date(memoryMeasurement.measured_at).toLocaleString(
+                  "pt-BR",
+                )}
+              </p>
+              <p>{memoryMeasurement.reason}</p>
+              {memoryMeasurement.verdict !== "adequate" &&
+              (memoryMeasurement.suggested_min_mb !==
+                instance.memory_min_mb ||
+                memoryMeasurement.suggested_max_mb !==
+                  instance.memory_max_mb) ? (
+                <Button
+                  size="small"
+                  onClick={() =>
+                    void applyMemory(
+                      memoryMeasurement.suggested_min_mb,
+                      memoryMeasurement.suggested_max_mb,
+                    )
+                  }
+                  disabled={memoryApplying}
+                >
+                  Aplicar sugestão da última sessão
+                </Button>
+              ) : null}
+            </>
+          ) : (
+            <p>
+              Ainda sem medição: jogue uma sessão para medir o uso
+              real de memória.
+            </p>
+          )}
+          {memoryMessage ? <p>{memoryMessage}</p> : null}
         </div>
         <div className="details-row">
           <span>
@@ -1067,10 +1201,10 @@ export function DetailsPanel({
           </div>
         )}
         <p style={{ fontSize: 12 }}>
-          Memória, resolução e argumentos JVM são só leitura aqui —
-          ainda não existe comando no backend para alterá-los por
-          instância (só o Java pode ser trocado, na seção Java
-          acima).
+          Resolução e argumentos JVM são só leitura aqui — ainda não
+          existe comando no backend para alterá-los por instância. A
+          memória pode ser alterada com o botão Aplicar sugestão
+          acima (nada muda sem clicar).
         </p>
       </div>
 

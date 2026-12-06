@@ -223,6 +223,8 @@ impl InstanceManager {
                     job.id,
                     true,
                     Arc::new(std::sync::Mutex::new(Some(record.pid))),
+                    instance.memory_max_mb,
+                    std::path::PathBuf::from(&instance.game_directory),
                 ),
             )
             .await
