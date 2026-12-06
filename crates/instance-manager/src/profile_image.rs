@@ -168,7 +168,23 @@ mod tests {
         let dir = test_dir("symlink");
         let target = write(&dir, "outside.png", b"outside");
         std::fs::create_dir_all(dir.join("profileImage")).unwrap();
+        // Symlink creation is platform-specific; on Windows it
+        // also needs the privilege (Developer Mode / admin), so
+        // a machine without it skips the test instead of failing
+        // it — the point under test is that *when* a link exists,
+        // it is ignored.
+        #[cfg(unix)]
         std::os::unix::fs::symlink(&target, dir.join("profileImage/link.png")).unwrap();
+        #[cfg(windows)]
+        {
+            if std::os::windows::fs::symlink_file(&target, dir.join("profileImage/link.png"))
+                .is_err()
+            {
+                eprintln!("skipping skips_symlinks: cannot create symlinks on this machine");
+                let _ = std::fs::remove_dir_all(&dir);
+                return;
+            }
+        }
         assert_eq!(find_profile_image(&dir), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
