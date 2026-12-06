@@ -83,6 +83,7 @@ export function DownloadBar({
       <span className="download-stats">{stats}</span>
       <button
         type="button"
+        className="download-cancel"
         aria-label="Cancelar download"
         onClick={() => void api.cancelJob(job.id).then(onChanged)}
       >

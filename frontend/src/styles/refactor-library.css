@@ -1,0 +1,296 @@
+/* Refatoração VISUAL da página Biblioteca (mockup 1672x941,
+   tema escuro, acento roxo).
+   Importado DEPOIS de components.css, então estas regras vencem.
+   Só visual: nenhuma prop, handler, comando Tauri ou
+   comportamento muda aqui. A paleta usa os valores amostrados
+   da referência; onde um valor já existe em variables.css, a
+   variável é usada para o tema claro continuar funcionando. */
+
+/* ---- Hero: ~215px de altura, título grande, botão roxo sólido ---- */
+.library-page .hero {
+  min-height: 215px;
+  padding: 36px 40px;
+  border-radius: 16px;
+  gap: 12px;
+}
+
+.library-page .hero h1 {
+  font-size: 40px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  line-height: 1.1;
+}
+
+.library-page .hero p {
+  font-size: 17px;
+}
+
+.library-page .hero .btn {
+  height: 44px;
+  padding: 0 20px;
+  font-size: 15px;
+  font-weight: 600;
+  background: #7c3aed;
+  border-color: #7c3aed;
+}
+
+/* O botão continua disabled (com a nota "Em breve"), mas com o
+   visual roxo sólido da referência em vez do desbotado padrão. */
+.library-page .hero .btn:disabled {
+  opacity: 1;
+  background: #7c3aed;
+  border-color: #7c3aed;
+  color: #fff;
+  cursor: not-allowed;
+}
+
+.library-page .hero-note {
+  font-size: 12px;
+}
+
+/* ---- Títulos de seção: 20px semibold, ícone roxo, link roxo ---- */
+.library-page .section-head h2 {
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.library-page .section-head h2 svg {
+  color: #8b5cf6;
+}
+
+.library-page .section-head .link-button {
+  color: #a78bfa;
+  font-weight: 600;
+}
+
+.library-page .section-head .link-button:hover {
+  color: #c4b5fd;
+}
+
+/* ---- Grade de instâncias: 4 cards por linha ---- */
+.library-page .grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+}
+
+@media (max-width: 1400px) {
+  .library-page .grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 1080px) {
+  .library-page .grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 720px) {
+  .library-page .grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ---- Card de instância: #171821, raio 12px, ícone ~64px ---- */
+.library-page .instance-card {
+  background: #171821;
+  border: 1px solid #2b2b36;
+  border-radius: 12px;
+  padding: 20px 16px 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.library-page .instance-card:hover {
+  background: #1d1e2a;
+  border-color: #3a3a48;
+}
+
+/* Borda + glow roxo no card selecionado */
+.library-page .instance-card.selected {
+  border-color: #8b5cf6;
+  box-shadow:
+    0 0 0 1px #8b5cf6,
+    0 0 24px rgba(139, 92, 246, 0.28);
+}
+
+.library-page .instance-card .instance-icon {
+  width: 64px;
+  height: 64px;
+  margin: 4px auto 14px;
+  border-radius: 12px;
+}
+
+.library-page .instance-card h3 {
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.library-page .instance-card .instance-meta {
+  color: #a1a1aa;
+  font-size: 13px;
+  margin: 0 0 12px;
+}
+
+/* O selo de status não existe na referência, mas é a única
+   informação de estado da instalação no card — mantido, compacto. */
+.library-page .instance-card .badge {
+  font-size: 11px;
+  padding: 2px 9px;
+}
+
+.library-page .instance-card > p:has(.badge) {
+  margin: 0 0 14px;
+}
+
+/* ---- Botão Jogar dividido: parte principal + chevron ---- */
+.library-page .play-split {
+  margin-top: auto;
+  width: 100%;
+}
+
+.library-page .play-split .btn {
+  height: 38px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.library-page .play-split .btn-split {
+  flex: 0 0 38px;
+  padding: 0;
+  justify-content: center;
+}
+
+/* Card selecionado: Jogar (e chevron) roxo sólido */
+.library-page .instance-card.selected .play-split .btn-primary {
+  background: #7c3aed;
+  border-color: #7c3aed;
+  color: #fff;
+}
+
+.library-page .instance-card.selected .play-split .btn-primary:hover:not(:disabled) {
+  background: #8b5cf6;
+  border-color: #8b5cf6;
+}
+
+/* Demais cards: Jogar (e chevron) cinza escuro */
+.library-page .instance-card:not(.selected) .play-split .btn-primary {
+  background: #27272f;
+  border-color: #3a3a46;
+  color: #f4f4f5;
+}
+
+.library-page .instance-card:not(.selected) .play-split .btn-primary:hover:not(:disabled) {
+  background: #32323d;
+  border-color: #4a4a58;
+}
+
+/* ---- Modpacks em Destaque: 3 cards, capa 16/9 em cima,
+   título + metadados embaixo sobre a superfície do card ---- */
+.library-page .featured-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.library-page .featured-card {
+  aspect-ratio: auto;
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  background: #171821;
+  border: 1px solid #2b2b36;
+  border-radius: 12px;
+  color: #f4f4f5;
+}
+
+.library-page .featured-card:hover {
+  border-color: #3a3a48;
+}
+
+.library-page .featured-cover {
+  position: relative;
+  display: block;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border-radius: 11px 11px 0 0;
+  background: linear-gradient(145deg, #312e81, #7c3aed 55%, #a855f7);
+}
+
+.library-page .featured-art {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform 0.25s ease;
+}
+
+.library-page .featured-card:hover .featured-art {
+  transform: scale(1.04);
+}
+
+.library-page .featured-art-fallback {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-size: 56px;
+  font-weight: 800;
+  color: rgba(255, 255, 255, 0.9);
+  background: linear-gradient(145deg, #312e81, #7c3aed 55%, #a855f7);
+}
+
+.library-page .featured-body {
+  display: flex;
+  flex-direction: column;
+  padding: 12px 14px 14px;
+  text-align: left;
+}
+
+.library-page .featured-body h3 {
+  margin: 0 0 2px;
+  font-size: 15px;
+  font-weight: 700;
+  color: #f4f4f5;
+}
+
+.library-page .featured-body p {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: #a1a1aa;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+/* ---- Tema claro: superfícies claras, texto escuro ---- */
+[data-theme="light"] .library-page .instance-card,
+[data-theme="light"] .library-page .featured-card {
+  background: #ffffff;
+  border-color: #d4d4d8;
+}
+
+[data-theme="light"] .library-page .instance-card:hover,
+[data-theme="light"] .library-page .featured-card:hover {
+  border-color: #a1a1aa;
+}
+
+[data-theme="light"] .library-page .instance-card .instance-meta,
+[data-theme="light"] .library-page .featured-body p {
+  color: #52525b;
+}
+
+[data-theme="light"] .library-page .featured-body h3 {
+  color: #18181b;
+}
+
+[data-theme="light"] .library-page .instance-card:not(.selected) .play-split .btn-primary {
+  background: #e4e4e7;
+  border-color: #d4d4d8;
+  color: #18181b;
+}
+
+[data-theme="light"] .library-page .instance-card:not(.selected) .play-split .btn-primary:hover:not(:disabled) {
+  background: #d4d4d8;
+}

@@ -43,6 +43,10 @@ import { ContentManager, type ContentCounts } from "./ContentManager";
 /**
  * Right-hand details panel from the mockup.
  *
+ * Visual: `styles/refactor-details.css` (imported after
+ * components.css) restyles the header/cover, the split Jogar
+ * button and the footer actions to the reference layout — the
+ * panel itself keeps every prop, handler and section below.
  * - Cover: our own gradient + instance icon (no third-party art).
  * - Instalação: real install state (Phase 2). Vanilla instances
  *   can be installed here; the button starts a real `install_game`
@@ -540,6 +544,12 @@ export function DetailsPanel({
       : running
         ? "O jogo já está rodando"
         : undefined;
+  // Descrição derivada dos dados reais da instância (o DTO não
+  // tem campo de descrição): modpack importado usa o nome do
+  // pacote; o resto usa o loader + a versão do jogo.
+  const description = instance.modpack_name
+    ? `Modpack “${instance.modpack_name}” — Minecraft ${instance.game_version} (${instance.loader_label}).`
+    : `Instância ${isVanilla ? "Vanilla" : instance.loader_label} do Minecraft Java Edition ${instance.game_version}.`;
   return (
     <aside className="details-panel-wrap" aria-label="Detalhes da instância">
       <div
@@ -551,7 +561,7 @@ export function DetailsPanel({
         }
       >
         {!instance.profile_image_url && (
-          <InstanceIcon instance={instance} size={52} />
+          <InstanceIcon instance={instance} size={60} />
         )}
         <button
           type="button"
@@ -565,15 +575,14 @@ export function DetailsPanel({
       </div>
 
       <h2>{instance.name}</h2>
-      <p>
-        <span className={`badge ${isVanilla ? "vanilla" : ""}`}>
+      <p className="details-badge-row">
+        <span
+          className={`badge details-type-badge ${isVanilla ? "vanilla" : ""}`}
+        >
           {instance.loader_label}
         </span>
       </p>
-      <p className="details-desc">
-        Instância {isVanilla ? "Vanilla" : instance.loader_label} do Minecraft
-        Java Edition.
-      </p>
+      <p className="details-desc">{description}</p>
 
       {running ? (
         <Button
@@ -1202,25 +1211,29 @@ export function DetailsPanel({
       {backupMessage && <p>{backupMessage}</p>}
 
       <div className="details-actions">
-        <Button size="small" onClick={() => setRenaming((v) => !v)}>
-          <Pencil size={14} /> Editar
-        </Button>
-        <Button size="small" onClick={handleDuplicate} disabled={busy || running}>
-          <Copy size={14} /> Duplicar
-        </Button>
-        <Button size="small" onClick={handleBackup} disabled={busy}>
-          <Archive size={14} /> Backup
-        </Button>
-        <Button size="small" onClick={handleRestorePick} disabled={busy}>
-          <Download size={14} /> Restaurar
-        </Button>
-        <Button
-          size="small"
-          variant="danger"
-          onClick={() => setConfirmDelete((v) => !v)}
-        >
-          <Trash2 size={14} /> Excluir
-        </Button>
+        <div className="details-actions-primary">
+          <Button size="small" onClick={() => setRenaming((v) => !v)}>
+            <Pencil size={14} /> Editar
+          </Button>
+          <Button size="small" onClick={handleDuplicate} disabled={busy || running}>
+            <Copy size={14} /> Duplicar
+          </Button>
+          <Button
+            size="small"
+            variant="danger"
+            onClick={() => setConfirmDelete((v) => !v)}
+          >
+            <Trash2 size={14} /> Excluir
+          </Button>
+        </div>
+        <div className="details-actions-secondary">
+          <Button size="small" onClick={handleBackup} disabled={busy}>
+            <Archive size={14} /> Backup
+          </Button>
+          <Button size="small" onClick={handleRestorePick} disabled={busy}>
+            <Download size={14} /> Restaurar
+          </Button>
+        </div>
       </div>
 
       {showRestoreInput && (

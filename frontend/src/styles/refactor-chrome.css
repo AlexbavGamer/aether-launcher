@@ -1,0 +1,180 @@
+/* ---- Chrome refactor: sidebar / header / layout / download bar ----
+   Reference: mockup (dark theme, purple accent). Visual-only: no
+   props, handlers, navigation or behaviour change here.
+
+   Load order: global.css imports this file BEFORE components.css
+   (see main.tsx), so every rule below uses a two-level selector
+   (e.g. `.layout .sidebar`) to outrank the single-class rules in
+   components.css without `!important` — except the header avatar,
+   whose radius comes from an inline style in AccountAvatar. */
+
+/* ============ App shell ============ */
+.layout .sidebar {
+  width: var(--sidebar-width);
+  padding: 20px 14px 16px;
+}
+
+.layout .main {
+  background:
+    radial-gradient(900px 320px at 85% -10%, rgba(124, 58, 237, 0.16), transparent 60%),
+    var(--bg);
+}
+
+.layout .content {
+  padding: 24px var(--content-padding) var(--content-padding);
+}
+
+/* ============ Sidebar: logo ============ */
+.sidebar .logo {
+  gap: 12px;
+  padding: 0 8px 20px;
+}
+
+.sidebar .logo-mark {
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+}
+
+.sidebar .logo-text strong {
+  font-size: 18px;
+  line-height: 1.12;
+}
+
+.sidebar .logo-text span {
+  font-size: 11px;
+}
+
+/* ============ Sidebar: navigation ============ */
+.sidebar .nav {
+  gap: 4px;
+}
+
+.sidebar .nav-item {
+  height: 44px;
+  padding: 0 12px;
+}
+
+.sidebar .nav-item svg {
+  flex-shrink: 0;
+}
+
+.sidebar .nav-item.selected {
+  background: var(--nav-selected);
+  color: var(--nav-selected-text);
+}
+
+.sidebar .nav-badge {
+  min-width: 20px;
+  height: 20px;
+  font-size: 11px;
+  background: var(--primary);
+  color: #fff;
+}
+
+.sidebar .nav-item.selected .nav-badge {
+  background: var(--primary);
+  color: #fff;
+}
+
+/* ============ Sidebar: current instance card ============ */
+.sidebar .current-instance {
+  gap: 12px;
+  padding: 12px;
+}
+
+/* InstanceIcon's own CSS sizes it at 84px for cards; here it is a
+   40px tile inside the sidebar card. */
+.sidebar .current-instance .instance-icon {
+  width: 40px;
+  height: 40px;
+  margin: 0;
+  border-radius: 10px;
+  flex-shrink: 0;
+  box-shadow: none;
+}
+
+.sidebar .current-instance strong {
+  font-size: 13px;
+}
+
+/* ============ Sidebar: theme toggle ============ */
+.sidebar .theme-switch button {
+  padding: 5px 8px;
+}
+
+/* ============ Header ============ */
+.main .header {
+  padding: 0 var(--content-padding);
+}
+
+.main .header-search {
+  max-width: 840px;
+}
+
+.main .header-search input {
+  height: 44px;
+  padding-right: 64px;
+  background: var(--search-bg);
+  border-radius: 10px;
+}
+
+.main .header-search svg {
+  top: 14px;
+}
+
+.main .header-user {
+  gap: 10px;
+}
+
+/* AccountAvatar sets border-radius: 8 inline; the mockup avatar is
+   round, so this one scoped override needs !important. */
+.main .header-user img,
+.main .header-user .avatar {
+  border-radius: 50% !important;
+}
+
+.main .header-user .header-chevron {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+/* ============ Bottom download bar ============ */
+.main .download-bar {
+  height: 48px;
+  padding: 0 20px;
+  gap: 16px;
+  background: var(--bg-soft);
+}
+
+.main .download-bar > svg {
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.main .download-bar .download-label {
+  max-width: 360px;
+  color: var(--text-primary);
+}
+
+.main .download-bar .progress > div {
+  background: linear-gradient(90deg, var(--primary-strong), var(--primary-hover));
+  border-radius: 4px;
+}
+
+.main .download-bar .download-stats {
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.main .download-bar .download-cancel {
+  display: grid;
+  place-items: center;
+  padding: 6px;
+  border-radius: 8px;
+}
+
+.main .download-bar .download-cancel:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}

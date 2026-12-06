@@ -1,5 +1,4 @@
 import {
-  Box,
   Download,
   Gem,
   Info,
@@ -13,6 +12,7 @@ import {
 } from "lucide-react";
 import type { InstanceDto, Page } from "../../types";
 import { APP_VERSION } from "../../version";
+import { InstanceIcon } from "../instances/InstanceIcon";
 
 const NAV: { id: Page; label: string; icon: typeof Library }[] = [
   { id: "library", label: "Biblioteca", icon: Library },
@@ -46,10 +46,14 @@ export function Sidebar({
     <aside className="sidebar" aria-label="Navegação principal">
       <div className="logo">
         <span className="logo-mark" aria-hidden="true">
-          <Box size={22} />
+          <Gem size={22} />
         </span>
         <div className="logo-text">
-          <strong>Aether Launcher</strong>
+          <strong>
+            Aether
+            <br />
+            Launcher
+          </strong>
           <span>v{APP_VERSION}</span>
         </div>
       </div>
@@ -62,7 +66,7 @@ export function Sidebar({
             aria-current={page === id ? "page" : undefined}
             onClick={() => onNavigate(id)}
           >
-            <Icon size={18} />
+            <Icon size={20} />
             {label}
             {id === "downloads" && activeJobCount > 0 && (
               <span className="nav-badge">{activeJobCount}</span>
@@ -74,9 +78,7 @@ export function Sidebar({
         <div className="current-instance">
           {currentInstance ? (
             <>
-              <span className="current-instance-icon">
-                <Box size={20} />
-              </span>
+              <InstanceIcon instance={currentInstance} size={20} />
               <div>
                 <strong>{currentInstance.name}</strong>
                 <span>

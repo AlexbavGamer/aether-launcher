@@ -1,0 +1,172 @@
+/* Refatoração VISUAL do painel direito de detalhes da instância
+   (referência: mockup 1672x941, tema escuro, acento roxo).
+   Importado pelo coordenador DEPOIS de components.css, então
+   estas regras vencem as de lá em empate de especificidade.
+   Só aparência: nenhuma prop, handler, comando Tauri, aba ou
+   comportamento é alterado aqui. Cores da referência:
+   painel #171821, superfície #1b1b23, borda #2b2b36,
+   roxo #7c3aed/#8b5cf6 (Jogar #643ddb, chevron #412c86),
+   texto #f4f4f5, secundário #a1a1aa, muted #71717a,
+   verde #22c55e, vermelho #ef4444. */
+
+/* ---- Painel: ~360px de largura, fundo #171821 ---- */
+.details-panel-wrap {
+  width: 360px;
+  background: #171821;
+  padding: 16px 16px 20px;
+}
+
+/* Tema claro: volta ao fundo suave do tema em vez do #171821 escuro. */
+[data-theme="light"] .details-panel-wrap {
+  background: var(--bg-soft);
+}
+
+/* ---- Capa: ~360x160, arte centralizada, lápis redondo ---- */
+.details-cover {
+  height: 160px;
+  border-radius: 12px;
+}
+
+.details-cover .instance-icon {
+  width: 104px;
+  height: 104px;
+}
+
+.details-edit {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.details-edit:hover {
+  background: rgba(0, 0, 0, 0.75);
+}
+
+/* ---- Título (~22px negrito) + badge + descrição ---- */
+.details-panel-wrap h2 {
+  margin: 16px 0 8px;
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.details-badge-row {
+  margin: 0 0 8px;
+}
+
+/* Badge do loader: ponto verde antes do texto (só no Vanilla,
+   que já usa .badge.vanilla — verde translúcido + #22c55e). */
+.details-panel-wrap .badge.details-type-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.details-panel-wrap .badge.details-type-badge.vanilla::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #22c55e;
+  flex-shrink: 0;
+}
+
+.details-desc {
+  margin: 0 0 16px;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+/* ---- Botão Jogar dividido: principal + chevron com divisória ---- */
+.details-play {
+  height: 52px;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.details-play-split {
+  gap: 0;
+}
+
+.details-play-split .details-play {
+  border-radius: 10px 0 0 10px;
+  background: #643ddb;
+  border-color: #643ddb;
+}
+
+.details-play-split .details-play:hover:not(:disabled) {
+  background: #7c3aed;
+  border-color: #7c3aed;
+}
+
+.details-play-chevron {
+  width: 52px;
+  height: 52px;
+  border-radius: 0 10px 10px 0;
+  background: #412c86;
+  border-color: #412c86;
+  border-left: 1px solid rgba(255, 255, 255, 0.22);
+}
+
+.details-play-chevron:hover:not(:disabled) {
+  background: #4e349f;
+  border-color: #4e349f;
+}
+
+.details-play-note {
+  color: var(--text-muted);
+}
+
+/* ---- Seções: título ~15px semibold, linhas ícone + valor ---- */
+.details-section h3 {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.details-row {
+  padding: 8px 0;
+}
+
+.details-row span:first-child svg {
+  color: var(--text-muted);
+}
+
+/* ---- Rodapé: Editar / Duplicar / Excluir na linha principal,
+   Backup / Restaurar numa segunda linha (mesmas ações). ---- */
+.details-actions {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  margin-top: 24px;
+}
+
+.details-actions-primary,
+.details-actions-secondary {
+  display: flex;
+  gap: 8px;
+}
+
+.details-actions-primary .btn,
+.details-actions-secondary .btn {
+  flex: 1;
+  min-width: 0;
+  height: 40px;
+}
+
+/* Excluir: vermelho translúcido + texto #ef4444. */
+.details-panel-wrap .details-actions .btn-danger {
+  background: rgba(239, 68, 68, 0.12);
+  border-color: rgba(239, 68, 68, 0.4);
+  color: #ef4444;
+}
+
+.details-panel-wrap .details-actions .btn-danger:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.22);
+}

@@ -45,10 +45,11 @@ export function Hero() {
 
         {/* sky */}
         <rect x="0" y="0" width="1200" height="152" fill="url(#hero-sky)" />
-        {/* sun + glow */}
-        <circle cx="880" cy="66" r="86" fill="url(#hero-glow)" />
-        <circle cx="880" cy="66" r="30" fill="#fef3c7" />
-        <circle cx="880" cy="66" r="22" fill="#fde68a" />
+        {/* sun + glow — right side, as in the mockup, partly
+            behind the right-hand trees */}
+        <circle cx="1090" cy="66" r="86" fill="url(#hero-glow)" />
+        <circle cx="1090" cy="66" r="30" fill="#fef3c7" />
+        <circle cx="1090" cy="66" r="22" fill="#fde68a" />
         {/* soft clouds */}
         <g fill="#fde68a" opacity="0.16">
           <ellipse cx="180" cy="42" rx="72" ry="10" />
@@ -81,10 +82,10 @@ export function Hero() {
         {/* lake with the sun's reflection */}
         <rect x="0" y="152" width="1200" height="68" fill="url(#hero-water)" />
         <g fill="#fbbf24" opacity="0.5">
-          <rect x="852" y="156" width="56" height="4" rx="2" />
-          <rect x="840" y="168" width="80" height="3" rx="2" opacity="0.7" />
-          <rect x="858" y="180" width="44" height="3" rx="2" opacity="0.55" />
-          <rect x="846" y="194" width="68" height="3" rx="2" opacity="0.4" />
+          <rect x="1062" y="156" width="56" height="4" rx="2" />
+          <rect x="1050" y="168" width="80" height="3" rx="2" opacity="0.7" />
+          <rect x="1068" y="180" width="44" height="3" rx="2" opacity="0.55" />
+          <rect x="1056" y="194" width="68" height="3" rx="2" opacity="0.4" />
         </g>
         <g fill="#fde68a" opacity="0.28">
           <rect x="120" y="164" width="90" height="2" rx="1" />

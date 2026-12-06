@@ -1,4 +1,4 @@
-import { Search, User } from "lucide-react";
+import { ChevronDown, Search, User } from "lucide-react";
 import type { AccountDto } from "../../types";
 import { AccountAvatar } from "../common/AccountAvatar";
 
@@ -48,6 +48,11 @@ export function Header({
           </span>
         )}
         <span>{account?.minecraft_name ?? "Convidado"}</span>
+        <ChevronDown
+          size={16}
+          className="header-chevron"
+          aria-hidden="true"
+        />
       </div>
     </header>
   );

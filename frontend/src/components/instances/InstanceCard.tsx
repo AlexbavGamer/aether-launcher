@@ -1,4 +1,4 @@
-import { MoreVertical, Play } from "lucide-react";
+import { ChevronDown, MoreVertical, Play } from "lucide-react";
 import type { InstanceDto } from "../../types";
 import { InstanceIcon } from "./InstanceIcon";
 import { installStatusLabel } from "./instanceStatus";
@@ -48,18 +48,18 @@ export function InstanceCard({
       >
         <MoreVertical size={16} />
       </button>
-      <InstanceIcon instance={instance} size={40} />
+      <InstanceIcon instance={instance} size={36} />
       <h3>{instance.name}</h3>
       <p className="instance-meta">
-        {instance.loader_type ? instance.loader_label : "Vanilla"} ·
-        Minecraft {instance.game_version}
+        {instance.modpack_name
+          ? "Modpack"
+          : instance.loader_type
+            ? instance.loader_label
+            : "Vanilla"}
       </p>
       <p>
         <span className={`badge ${status.badge}`}>{status.label}</span>
       </p>
-      {instance.modpack_name && (
-        <p className="instance-meta">Modpack: {instance.modpack_name}</p>
-      )}
       <div className="play-split">
         <button
           type="button"
@@ -87,8 +87,23 @@ export function InstanceCard({
         >
           <Play size={14} /> {running ? "Rodando…" : "Jogar"}
         </button>
-        {/* U-4: the split chevron (launch options) is hidden
-            until the feature exists — no dead control is shown. */}
+        {/* Split chevron: a visual button that opens the same
+            context menu as the ⋮ button — no new actions, it
+            just reuses the existing menu (Jogar, Abrir pasta,
+            Editar, Exportar, Duplicar, Excluir). */}
+        <button
+          type="button"
+          className="btn btn-primary btn-split"
+          aria-label={`Opções de ${instance.name}`}
+          title="Mais opções"
+          onClick={(e) => {
+            e.stopPropagation();
+            const bounds = e.currentTarget.getBoundingClientRect();
+            onOpenMenu(instance, bounds.right - 210, bounds.bottom);
+          }}
+        >
+          <ChevronDown size={16} />
+        </button>
       </div>
     </article>
   );

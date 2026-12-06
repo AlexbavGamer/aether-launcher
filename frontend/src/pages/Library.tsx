@@ -614,7 +614,7 @@ export function Library({
   }
 
   return (
-    <div>
+    <div className="library-page">
       <Hero />
 
       <section className="section" aria-label="Minhas Instâncias">
