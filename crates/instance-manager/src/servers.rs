@@ -1,11 +1,15 @@
 //! Saved Minecraft servers (`servers.dat`) and Server List Ping.
 //!
 //! The game keeps the multiplayer list in `<game-dir>/servers.dat`:
-//! gzip-compressed NBT whose root compound holds a `servers` list
-//! of compounds (`name`, `ip`, optional base64 `icon`). This module
-//! only READS that file — the game itself owns the list, so Aether
-//! never writes it. Addresses from the file are untrusted input
-//! and go through [`ServerAddress`] validation before use.
+//! NBT whose root compound holds a `servers` list of compounds
+//! (`name`, `ip`, optional base64 `icon`). The file comes in three
+//! shapes and the reader sniffs the header the same way the game
+//! itself does: gzip magic (`1F 8B`), zlib magic (`78 xx`), or raw
+//! uncompressed NBT — modern versions of the game write it plain
+//! (a real file starts with `0A 00 00`). This module only READS
+//! that file — the game itself owns the list, so Aether never
+//! writes it. Addresses from the file are untrusted input and go
+//! through [`ServerAddress`] validation before use.
 //!
 //! Player counts come from the Minecraft Server List Ping
 //! (handshake with next-state `status`, status request, then a
@@ -75,11 +79,50 @@ impl InstanceManager {
     }
 }
 
+/// Decode the bytes of `servers.dat`, sniffing the shape from
+/// the header the way the game itself does: gzip magic
+/// (`1F 8B`), zlib magic (`78 xx` with a valid header checksum),
+/// or raw uncompressed NBT (anything else — modern versions of
+/// the game write the file plain). The decompressed-size cap
+/// applies to every shape.
+fn decode_servers_dat(bytes: &[u8]) -> Result<Vec<u8>> {
+    const MAX_DECOMPRESSED_BYTES: u64 = 4 << 20;
+
+    let mut out = Vec::new();
+    if bytes.len() >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b {
+        GzDecoder::new(bytes)
+            .take(MAX_DECOMPRESSED_BYTES + 1)
+            .read_to_end(&mut out)
+            .map_err(|e| {
+                LauncherError::validation(format!("servers.dat is not valid gzip NBT: {e}"))
+            })?;
+    } else if bytes.len() >= 2
+        && bytes[0] == 0x78
+        && (u16::from(bytes[0]) * 256 + u16::from(bytes[1])) % 31 == 0
+    {
+        flate2::read::ZlibDecoder::new(bytes)
+            .take(MAX_DECOMPRESSED_BYTES + 1)
+            .read_to_end(&mut out)
+            .map_err(|e| {
+                LauncherError::validation(format!("servers.dat is not valid zlib NBT: {e}"))
+            })?;
+    } else {
+        // Raw uncompressed NBT. The 1 MiB file cap in
+        // `read_servers_dat` already bounds this.
+        out = bytes.to_vec();
+    }
+    if out.len() as u64 > MAX_DECOMPRESSED_BYTES {
+        return Err(LauncherError::validation(
+            "servers.dat is too large when decompressed (max 4 MiB)",
+        ));
+    }
+    Ok(out)
+}
+
 /// Read `servers.dat` from a game directory. Missing file means
 /// an empty list; anything else wrong is an error.
 pub fn read_servers_dat(game_dir: &Path) -> Result<Vec<SavedServer>> {
     const MAX_FILE_BYTES: u64 = 1 << 20;
-    const MAX_DECOMPRESSED_BYTES: u64 = 4 << 20;
 
     let path = game_dir.join("servers.dat");
     if !path.is_file() {
@@ -92,21 +135,9 @@ pub fn read_servers_dat(game_dir: &Path) -> Result<Vec<SavedServer>> {
             "servers.dat is too large (max 1 MiB)",
         ));
     }
-    let compressed = std::fs::read(&path)
+    let bytes = std::fs::read(&path)
         .map_err(|e| LauncherError::Operation(format!("could not read servers.dat: {e}")))?;
-    let decoder = GzDecoder::new(compressed.as_slice());
-    let mut decompressed = Vec::new();
-    decoder
-        .take(MAX_DECOMPRESSED_BYTES + 1)
-        .read_to_end(&mut decompressed)
-        .map_err(|e| {
-            LauncherError::validation(format!("servers.dat is not valid gzip NBT: {e}"))
-        })?;
-    if decompressed.len() as u64 > MAX_DECOMPRESSED_BYTES {
-        return Err(LauncherError::validation(
-            "servers.dat is too large when decompressed (max 4 MiB)",
-        ));
-    }
+    let decompressed = decode_servers_dat(&bytes)?;
     let root = NbtReader::new(&decompressed).read_root()?;
     let servers = root
         .as_compound()
@@ -678,9 +709,15 @@ mod tests {
         nbt_string(out, value);
     }
 
+    fn nbt_named_byte(out: &mut Vec<u8>, name: &str, value: u8) {
+        out.push(TAG_BYTE);
+        nbt_string(out, name);
+        out.push(value);
+    }
+
     /// Encode a root compound with a `servers` list of compounds
-    /// (`name`, `ip`, optional `icon`), gzip it.
-    fn fixture_servers_dat(entries: &[(&str, &str, Option<&str>)]) -> Vec<u8> {
+    /// (`name`, `ip`, optional `icon`) as raw uncompressed NBT.
+    fn fixture_servers_nbt(entries: &[(&str, &str, Option<&str>)]) -> Vec<u8> {
         let mut nbt = Vec::new();
         nbt.push(TAG_COMPOUND);
         nbt_string(&mut nbt, "");
@@ -697,9 +734,44 @@ mod tests {
             nbt.push(TAG_END);
         }
         nbt.push(TAG_END);
+        nbt
+    }
+
+    /// Same fixture, gzip-compressed (the shape older versions
+    /// of the game wrote).
+    fn fixture_servers_dat(entries: &[(&str, &str, Option<&str>)]) -> Vec<u8> {
+        let nbt = fixture_servers_nbt(entries);
         let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
         encoder.write_all(&nbt).unwrap();
         encoder.finish().unwrap()
+    }
+
+    /// Same fixture, zlib-compressed.
+    fn fixture_servers_dat_zlib(entries: &[(&str, &str, Option<&str>)]) -> Vec<u8> {
+        let nbt = fixture_servers_nbt(entries);
+        let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(&nbt).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    /// Raw NBT in the exact shape a real modern `servers.dat`
+    /// has: root compound, `servers` list, one entry with the
+    /// `hidden` byte first, then `ip` and `name`. Fake data —
+    /// the layout is what matters.
+    fn fixture_servers_dat_raw_like_game() -> Vec<u8> {
+        let mut nbt = Vec::new();
+        nbt.push(TAG_COMPOUND);
+        nbt_string(&mut nbt, "");
+        nbt.push(TAG_LIST);
+        nbt_string(&mut nbt, "servers");
+        nbt.push(TAG_COMPOUND);
+        nbt.extend_from_slice(&1i32.to_be_bytes());
+        nbt_named_byte(&mut nbt, "hidden", 0);
+        nbt_named_string(&mut nbt, "ip", "play.example.com:25746");
+        nbt_named_string(&mut nbt, "name", "Servidor de Minecraft");
+        nbt.push(TAG_END);
+        nbt.push(TAG_END);
+        nbt
     }
 
     fn write_fixture(dir: &Path, bytes: &[u8]) {
@@ -712,6 +784,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn reads_uncompressed_servers_dat() {
+        // Modern versions of the game write servers.dat as raw
+        // uncompressed NBT — this is the shape a real file has
+        // (it starts with `0A 00 00`, no gzip header at all).
+        // Regression test: the reader used to assume gzip only
+        // and failed with "not valid gzip NBT: invalid gzip header".
+        let dir = tmp_dir("read-raw");
+        write_fixture(&dir, &fixture_servers_dat_raw_like_game());
+        let servers = read_servers_dat(&dir).unwrap();
+        assert_eq!(servers.len(), 1);
+        assert_eq!(servers[0].name, "Servidor de Minecraft");
+        assert_eq!(servers[0].address.host, "play.example.com");
+        assert_eq!(servers[0].address.port, 25746);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reads_zlib_servers_dat() {
+        let dir = tmp_dir("read-zlib");
+        write_fixture(
+            &dir,
+            &fixture_servers_dat_zlib(&[("Z", "zlib.example.com", None)]),
+        );
+        let servers = read_servers_dat(&dir).unwrap();
+        assert_eq!(servers.len(), 1);
+        assert_eq!(servers[0].name, "Z");
+        assert_eq!(servers[0].address.host, "zlib.example.com");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -746,7 +849,7 @@ mod tests {
     #[test]
     fn corrupt_servers_dat_is_an_error() {
         let dir = tmp_dir("corrupt");
-        write_fixture(&dir, b"this is not gzip nbt");
+        write_fixture(&dir, b"this is not nbt at all");
         assert!(read_servers_dat(&dir).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
