@@ -108,6 +108,21 @@ async fn create_vanilla(manager: &InstanceManager) -> Instance {
         .unwrap()
 }
 
+async fn create_legacy(manager: &InstanceManager) -> Instance {
+    manager
+        .create_instance(CreateInstanceInput {
+            name: "Legacy Test".to_string(),
+            game_version: "1.8.9".to_string(),
+            loader: None,
+            memory_min_mb: None,
+            memory_max_mb: None,
+            resolution: None,
+            java_executable: None,
+        })
+        .await
+        .unwrap()
+}
+
 /// Write the installed tree for an instance (version JSON +
 /// client JAR) and mark it `Installed`, the way the installer
 /// would after a successful promotion: version JSON + client JAR
@@ -116,6 +131,32 @@ async fn create_vanilla(manager: &InstanceManager) -> Instance {
 /// directory. `mutate` can tweak the instance record (e.g. extra
 /// game arguments) before persisting.
 fn mark_installed(instance: &mut Instance, mutate: impl FnOnce(&mut Instance)) {
+    mark_installed_version(
+        instance,
+        mutate,
+        "1.21.1",
+        include_str!("../../../tests/fixtures/version-1.21.1.json"),
+    );
+}
+
+/// Legacy twin of [`mark_installed`] for a pre-1.13 version:
+/// the version JSON has no `arguments`, only
+/// `minecraftArguments` (see `tests/fixtures/version-1.8.9.json`).
+fn mark_installed_legacy(instance: &mut Instance, mutate: impl FnOnce(&mut Instance)) {
+    mark_installed_version(
+        instance,
+        mutate,
+        "1.8.9",
+        include_str!("../../../tests/fixtures/version-1.8.9.json"),
+    );
+}
+
+fn mark_installed_version(
+    instance: &mut Instance,
+    mutate: impl FnOnce(&mut Instance),
+    version_id: &str,
+    fixture: &str,
+) {
     mutate(instance);
     instance.install_status = InstallStatus::Installed;
     instance.installed_at = Some(chrono::Utc::now());
@@ -127,11 +168,14 @@ fn mark_installed(instance: &mut Instance, mutate: impl FnOnce(&mut Instance)) {
         .and_then(|p| p.parent())
         .unwrap()
         .to_path_buf();
-    let version_dir = data_root.join("meta").join("versions").join("1.21.1");
+    let version_dir = data_root.join("meta").join("versions").join(version_id);
     std::fs::create_dir_all(&version_dir).unwrap();
-    let fixture = include_str!("../../../tests/fixtures/version-1.21.1.json");
-    std::fs::write(version_dir.join("1.21.1.json"), fixture).unwrap();
-    std::fs::write(version_dir.join("1.21.1.jar"), b"fake-client-jar").unwrap();
+    std::fs::write(version_dir.join(format!("{version_id}.json")), fixture).unwrap();
+    std::fs::write(
+        version_dir.join(format!("{version_id}.jar")),
+        b"fake-client-jar",
+    )
+    .unwrap();
     std::fs::create_dir_all(data_root.join("libraries")).unwrap();
     std::fs::create_dir_all(data_root.join("assets")).unwrap();
     std::fs::create_dir_all(instance_dir.join("minecraft")).unwrap();
@@ -186,6 +230,57 @@ async fn launch_fake_game_completes_and_captures_logs() {
     assert!(logs[0].line.contains("net.minecraft.client.main.Main"));
     assert!(logs[0].line.contains("--username"));
     assert_eq!(logs[1].line, "fake-game stderr");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn launch_legacy_version_gets_library_path() {
+    // Regression: a pre-1.13 version (1.8.9) has no `arguments`
+    // in its version JSON, so nothing in its metadata sets
+    // `-Djava.library.path` — the game died at startup with
+    // `UnsatisfiedLinkError: no lwjgl in java.library.path`
+    // (exit code 1 about a second after launch). The launch
+    // command must carry the flag for the shared natives
+    // directory, exactly once. The fake java echoes every
+    // argument to stdout, so the captured log line is the
+    // evidence.
+    let (root, manager) = setup("legacy-natives");
+    let java = install_managed_fake_java(&root, 8);
+
+    let mut instance = create_legacy(&manager).await;
+    mark_installed_legacy(&mut instance, |_| {});
+    let conn = launcher_storage::open(&manager.config().database_path()).unwrap();
+    launcher_storage::instances::update(&conn, &instance).unwrap();
+    manager
+        .set_instance_java(instance.id, Some(java.to_string_lossy().to_string()))
+        .await
+        .unwrap();
+
+    let job = manager.launch_instance(instance.id).await.unwrap();
+    let job = wait_for_job(&manager, job.id).await;
+    assert_eq!(job.state, JobState::Completed, "job error: {:?}", job.error);
+
+    let status = manager.launch_status(instance.id).await.unwrap();
+    assert!(!status.running);
+    assert_eq!(status.exit_code, Some(0));
+    assert_eq!(status.required_java_major, Some(8));
+
+    let logs = manager.game_logs(instance.id).await;
+    assert_eq!(logs.len(), 2, "logs: {logs:?}");
+    let echoed = &logs[0].line;
+    assert!(
+        echoed.contains("net.minecraft.client.main.Main"),
+        "echoed args: {echoed}"
+    );
+    assert_eq!(
+        echoed.matches("-Djava.library.path=").count(),
+        1,
+        "exactly one library path in the launch command: {echoed}"
+    );
+    assert!(
+        echoed.contains("1.8.9-natives"),
+        "natives dir must be the 1.8.9 shared one: {echoed}"
+    );
     let _ = std::fs::remove_dir_all(&root);
 }
 

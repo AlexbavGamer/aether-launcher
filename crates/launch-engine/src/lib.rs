@@ -12,7 +12,11 @@
 //!   out (see [`build_launch_command`]);
 //! - JVM arguments: the version's rule-guarded JVM arguments with
 //!   `${placeholders}` substituted, plus `-Xms`/`-Xmx` from the
-//!   instance and the instance's custom JVM arguments;
+//!   instance and the instance's custom JVM arguments, plus
+//!   `-Djava.library.path=<natives>` when neither the metadata
+//!   nor the instance sets it (legacy versions carry no
+//!   `arguments`, so without this the game never finds its
+//!   natives);
 //! - game arguments: the version's game arguments with
 //!   authentication and directory placeholders substituted, plus
 //!   the instance's custom game arguments and `--width`/`--height`
@@ -303,6 +307,13 @@ fn version_supports_quick_play_multiplayer(version: &VersionJson) -> bool {
     })
 }
 
+/// `true` when `arg` sets the native library path
+/// (`-Djava.library.path=<dir>`; the bare form without `=`
+/// counts too, so a second flag is never appended next to it).
+fn is_library_path_arg(arg: &str) -> bool {
+    arg == "-Djava.library.path" || arg.starts_with("-Djava.library.path=")
+}
+
 /// Build the full Java command for a launch. Pure and testable:
 /// no process is started here.
 pub fn build_launch_command(request: &LaunchRequest<'_>) -> Result<LaunchCommand> {
@@ -402,6 +413,25 @@ pub fn build_launch_command(request: &LaunchRequest<'_>) -> Result<LaunchCommand
         instance.custom_args_trusted,
         "jvm",
     ));
+
+    // Legacy versions (pre-1.13) carry no `arguments` at all —
+    // only `minecraftArguments` — so nothing in their metadata
+    // sets `-Djava.library.path`, and the game cannot find its
+    // natives (`UnsatisfiedLinkError: no lwjgl in
+    // java.library.path`, exit code 1 right after launch). The
+    // natives ARE extracted at install time; they just never
+    // reach the command line. Modern versions declare the flag
+    // themselves in `arguments.jvm` (and loader profiles may
+    // too), so only add it when no JVM argument already provides
+    // it — never duplicated. The flag is blocklisted for
+    // instance arguments, so a trusted user value is the only
+    // other source, and it stands as-is.
+    if !args.iter().any(|a| is_library_path_arg(a)) {
+        args.push(format!(
+            "-Djava.library.path={}",
+            request.natives_dir.to_string_lossy()
+        ));
+    }
 
     // Main class.
     args.push(version.main_class.clone());
@@ -694,15 +724,36 @@ pub async fn launch(
 
 /// Reader for one output stream. Implemented generically over any
 /// async reader so stdout and stderr share the code.
+///
+/// Lines are read as raw bytes and converted with
+/// `String::from_utf8_lossy`: game output is not guaranteed
+/// UTF-8 (the JVM writes the platform default encoding to
+/// stderr on Windows), and `BufRead::lines()` is UTF-8-strict —
+/// the first invalid byte errored the reader and abandoned the
+/// rest of the stream, hiding the game's real error. Lossy
+/// conversion turns bad bytes into U+FFFD and keeps every line
+/// — and the reader — alive. Line endings match `lines()`:
+/// a trailing `\n` and an optional `\r` before it are stripped,
+/// and a final line without a newline is still emitted.
 fn spawn_reader_any<R>(reader: R, kind: LogStream, tx: mpsc::Sender<GameLogLine>)
 where
     R: tokio::io::AsyncRead + Send + Unpin + 'static,
 {
     tokio::spawn(async move {
-        let mut lines = BufReader::new(reader).lines();
+        let mut reader = BufReader::new(reader);
+        let mut buf: Vec<u8> = Vec::new();
         loop {
-            match lines.next_line().await {
-                Ok(Some(line)) => {
+            buf.clear();
+            match reader.read_until(b'\n', &mut buf).await {
+                Ok(0) => break, // EOF.
+                Ok(_) => {
+                    if buf.ends_with(b"\n") {
+                        buf.pop();
+                        if buf.ends_with(b"\r") {
+                            buf.pop();
+                        }
+                    }
+                    let line = String::from_utf8_lossy(&buf).into_owned();
                     let entry = GameLogLine {
                         stream: kind,
                         line,
@@ -712,7 +763,6 @@ where
                         break;
                     }
                 }
-                Ok(None) => break,
                 Err(err) => {
                     warn!(stream = kind.as_str(), "error reading game output: {err}");
                     break;
@@ -973,6 +1023,15 @@ mod tests {
         // Natives directory substituted into the JVM args.
         assert!(args.iter().any(|a| a
             == "-Djava.library.path=/game/.minecraft/versions/1.21.1/1.21.1-natives"));
+        // Exactly one library path: the version declares it, so
+        // no fallback flag may be appended next to it.
+        assert_eq!(
+            args.iter()
+                .filter(|a| a.starts_with("-Djava.library.path="))
+                .count(),
+            1,
+            "must not duplicate -Djava.library.path: {args:?}"
+        );
         // Linux-only LWJGL flags present; macOS-only flag absent.
         assert!(args.iter().any(|a| a.contains("jemalloc")));
         assert!(!args.iter().any(|a| a.contains("XstartOnFirstThread")));
@@ -986,6 +1045,140 @@ mod tests {
             "no placeholder may survive: {args:?}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A legacy version like the real 1.8.9: no `arguments`,
+    /// only `minecraftArguments` (verbatim from Mojang's 1.8.9
+    /// metadata). Its metadata never sets `-Djava.library.path`,
+    /// so the builder must add it — otherwise the game dies at
+    /// startup with `UnsatisfiedLinkError: no lwjgl in
+    /// java.library.path` (exit code 1 about a second after
+    /// launch, which is exactly what 1.8.9 did on Windows).
+    fn legacy_version() -> VersionJson {
+        let mut version = fixture_version();
+        version.id = "1.8.9".to_string();
+        version.arguments = None;
+        version.minecraft_arguments = Some(
+            "--username ${auth_player_name} --version ${version_name} --gameDir ${game_directory} --assetsDir ${assets_root} --assetIndex ${assets_index_name} --uuid ${auth_uuid} --accessToken ${auth_access_token} --userProperties ${user_properties} --userType ${user_type}"
+                .to_string(),
+        );
+        version
+    }
+
+    fn legacy_instance() -> Instance {
+        let mut instance = Instance::new(
+            "Legacy".to_string(),
+            "1.8.9".to_string(),
+            None,
+            "/tmp/aether-test-instance".to_string(),
+        );
+        instance.memory_min_mb = 512;
+        instance.memory_max_mb = 4096;
+        instance
+    }
+
+    #[test]
+    fn build_command_adds_library_path_for_legacy_versions() {
+        let dir = std::env::temp_dir().join("aether-launch-test-java-legacy");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let java = dir.join("java");
+        std::fs::write(&java, b"").unwrap();
+        let version = legacy_version();
+        let instance = legacy_instance();
+        let auth = AuthInfo::offline("Player");
+        let mut req = request(&version, &instance, &auth);
+        req.java_executable = &java;
+        req.natives_dir = Path::new("/game/.minecraft/versions/1.8.9/1.8.9-natives");
+        let command = build_launch_command(&req).unwrap();
+        let args = &command.args;
+        let lib_path: Vec<&String> = args
+            .iter()
+            .filter(|a| a.starts_with("-Djava.library.path="))
+            .collect();
+        assert_eq!(
+            lib_path.len(),
+            1,
+            "a legacy version needs exactly one -Djava.library.path: {args:?}"
+        );
+        assert_eq!(
+            lib_path[0].as_str(),
+            "-Djava.library.path=/game/.minecraft/versions/1.8.9/1.8.9-natives"
+        );
+        // The flag is a JVM argument: it must come before the
+        // main class, not among the game arguments.
+        let flag_idx = args
+            .iter()
+            .position(|a| a.starts_with("-Djava.library.path="))
+            .unwrap();
+        let main_idx = args
+            .iter()
+            .position(|a| a == "net.minecraft.client.main.Main")
+            .unwrap();
+        assert!(flag_idx < main_idx);
+        // Legacy game arguments still expand from the
+        // single-string form.
+        assert!(args.contains(&"--username".to_string()));
+        let user_idx = args.iter().position(|a| a == "--username").unwrap();
+        assert_eq!(args[user_idx + 1], "Player");
+        assert!(
+            !args.iter().any(|a| a.contains("${")),
+            "no placeholder may survive: {args:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_command_keeps_user_library_path() {
+        // A trusted (UI-typed) `-Djava.library.path` from the
+        // instance stands as-is: the fallback must not append a
+        // second one next to it.
+        let dir = std::env::temp_dir().join("aether-launch-test-java-legacy-user");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let java = dir.join("java");
+        std::fs::write(&java, b"").unwrap();
+        let version = legacy_version();
+        let mut instance = legacy_instance();
+        instance.custom_args_trusted = true;
+        instance.jvm_arguments = vec!["-Djava.library.path=/user/natives".to_string()];
+        let auth = AuthInfo::offline("Player");
+        let mut req = request(&version, &instance, &auth);
+        req.java_executable = &java;
+        req.natives_dir = Path::new("/game/.minecraft/versions/1.8.9/1.8.9-natives");
+        let command = build_launch_command(&req).unwrap();
+        let args = &command.args;
+        let lib_path: Vec<&String> = args
+            .iter()
+            .filter(|a| a.starts_with("-Djava.library.path="))
+            .collect();
+        assert_eq!(lib_path.len(), 1, "must not duplicate: {args:?}");
+        assert_eq!(lib_path[0].as_str(), "-Djava.library.path=/user/natives");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn log_reader_survives_invalid_utf8() {
+        // Game output is not guaranteed UTF-8 (the JVM writes
+        // the platform default encoding to stderr on Windows).
+        // The old strict `lines()` reader died on the first
+        // invalid byte and hid the rest of the stream — the
+        // game's real error never surfaced.
+        let (tx, mut rx) = mpsc::channel::<GameLogLine>(16);
+        let input = b"ok\r\nbad \xff\xfe line\nmore".to_vec();
+        spawn_reader_any(std::io::Cursor::new(input), LogStream::Stderr, tx);
+        let mut lines: Vec<(LogStream, String)> = Vec::new();
+        while let Some(entry) = rx.recv().await {
+            lines.push((entry.stream, entry.line));
+        }
+        assert_eq!(lines.len(), 3, "all three lines must arrive: {lines:?}");
+        assert_eq!(lines[0], (LogStream::Stderr, "ok".to_string()));
+        assert_eq!(
+            lines[1],
+            (LogStream::Stderr, "bad \u{FFFD}\u{FFFD} line".to_string()),
+            "invalid bytes become U+FFFD, the rest of the line survives"
+        );
+        assert_eq!(lines[2], (LogStream::Stderr, "more".to_string()));
     }
 
     #[test]
