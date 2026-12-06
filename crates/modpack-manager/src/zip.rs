@@ -230,6 +230,126 @@ pub fn extract_overrides_file(
     extract_overrides_inner(archive, overrides_dir, destination, &Limits::default())
 }
 
+/// Directory at the root of a CurseForge export ZIP that may
+/// hold the pack's profile artwork (a single image). Only
+/// CurseForge packs have it — `.mrpack` files do not.
+pub const PROFILE_IMAGE_DIR: &str = "profileImage";
+/// Largest profile image accepted (5 MiB).
+pub const MAX_PROFILE_IMAGE_BYTES: u64 = 5 << 20;
+/// Image extensions accepted for a profile image.
+pub const PROFILE_IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "gif"];
+
+/// Whether a file name has an accepted profile-image extension
+/// (case-insensitive).
+pub fn is_profile_image_extension(name: &str) -> bool {
+    Path::new(name)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| PROFILE_IMAGE_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
+}
+
+/// Extract the pack's profile image (see `PROFILE_IMAGE_DIR`)
+/// from an archive file on disk into
+/// `destination/profileImage/`. The first image file by name
+/// wins when there is more than one; anything else in the
+/// directory is ignored. An archive without a usable profile
+/// image returns `Ok(None)` — a missing or invalid image never
+/// fails an import, it just means the instance keeps the loader
+/// icon. The same entry rules as the overrides extraction
+/// apply (no symlinks, no path traversal, per-entry size cap).
+pub fn extract_profile_image_file(path: &Path, destination: &Path) -> Result<Option<PathBuf>> {
+    let file = std::fs::File::open(path)
+        .map_err(|e| ModpackError::InvalidZip(format!("could not open archive file: {e}")))?;
+    let archive = zip::ZipArchive::new(file)
+        .map_err(|e| ModpackError::InvalidZip(format!("could not open archive as ZIP: {e}")))?;
+    extract_profile_image_inner(archive, destination, MAX_PROFILE_IMAGE_BYTES)
+}
+
+fn extract_profile_image_inner<R: Read + Seek>(
+    mut archive: zip::ZipArchive<R>,
+    destination: &Path,
+    max_bytes: u64,
+) -> Result<Option<PathBuf>> {
+    let limits = Limits::default();
+    let prefix = format!("{PROFILE_IMAGE_DIR}/");
+    let count = archive.len();
+    if count > limits.max_entries {
+        return Err(ModpackError::InvalidZip(format!(
+            "archive has {count} entries, more than the limit of {}",
+            limits.max_entries
+        )));
+    }
+    // Collect the image candidates first: the first by file
+    // name wins, and the archive order is not significant.
+    let mut candidates: Vec<(String, u64)> = Vec::new();
+    for i in 0..count {
+        let entry = archive.by_index(i).map_err(|e| {
+            ModpackError::InvalidZip(format!("could not read archive entry {i}: {e}"))
+        })?;
+        let name = entry.name().to_string();
+        let Some(relative) = name.strip_prefix(&prefix) else {
+            continue;
+        };
+        // Only direct children of `profileImage/` — a nested
+        // path (`sub/img.png`) or a traversal (`../evil.png`)
+        // is not the pack's artwork.
+        if relative.is_empty()
+            || entry.is_dir()
+            || relative.contains('/')
+            || relative.contains('\\')
+        {
+            continue;
+        }
+        if is_symlink(&entry) {
+            tracing::warn!(entry = %name, "skipping symlink entry in modpack archive");
+            continue;
+        }
+        if !is_profile_image_extension(relative) {
+            continue;
+        }
+        let size = entry.size();
+        if size > max_bytes {
+            tracing::warn!(entry = %name, size, "skipping oversized profile image");
+            continue;
+        }
+        candidates.push((relative.to_string(), size));
+    }
+    candidates.sort();
+    let Some((name, size)) = candidates.into_iter().next() else {
+        return Ok(None);
+    };
+    let relative = validate_relative_path(&name).ok_or_else(|| {
+        ModpackError::InvalidZip(format!("archive entry has an unsafe path: '{name}'"))
+    })?;
+    let target = destination.join(PROFILE_IMAGE_DIR).join(&relative);
+    // Defence in depth: the validated relative path cannot
+    // escape, but check the joined path anyway.
+    if !target.starts_with(destination) {
+        return Err(ModpackError::InvalidZip(format!(
+            "archive entry escapes the destination: '{name}'"
+        )));
+    }
+    // Re-open the chosen entry by name (the scan above only
+    // collected candidates).
+    let mut entry = archive.by_name(&format!("{prefix}{name}")).map_err(|e| {
+        ModpackError::InvalidZip(format!("could not read archive entry '{name}': {e}"))
+    })?;
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut file = std::fs::File::create(&target)?;
+    // Copy through a limiter: a header that understates the
+    // real size must not let an entry fill the disk.
+    let mut limited = (&mut entry).take(size + 1);
+    let copied = std::io::copy(&mut limited, &mut file)?;
+    if copied > size {
+        return Err(ModpackError::InvalidZip(format!(
+            "archive entry '{name}' expands past its declared size"
+        )));
+    }
+    Ok(Some(PathBuf::from(PROFILE_IMAGE_DIR).join(relative)))
+}
+
 fn extract_overrides_inner<R: Read + Seek>(
     mut archive: zip::ZipArchive<R>,
     overrides_dir: &str,
@@ -458,6 +578,111 @@ mod tests {
             extract_overrides_inner(archive, "overrides", &dir, &limits),
             Err(ModpackError::InvalidZip(_))
         ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extracts_profile_image_from_file() {
+        let bytes = build_zip(&[
+            ("manifest.json", MANIFEST.as_bytes()),
+            ("profileImage/dragonminez.png", b"fake-png-bytes"),
+        ]);
+        let dir = std::env::temp_dir().join("aether-modpack-test-profile-image");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("pack.zip");
+        std::fs::write(&path, &bytes).unwrap();
+        let out = dir.join("instance");
+        let extracted = extract_profile_image_file(&path, &out).expect("extract profile image");
+        assert_eq!(
+            extracted,
+            Some(PathBuf::from("profileImage/dragonminez.png"))
+        );
+        assert_eq!(
+            std::fs::read(out.join("profileImage/dragonminez.png")).unwrap(),
+            b"fake-png-bytes"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn profile_image_absent_returns_none() {
+        let bytes = build_zip(&[
+            ("manifest.json", MANIFEST.as_bytes()),
+            ("overrides/config/test.cfg", b"key=value"),
+        ]);
+        let dir = std::env::temp_dir().join("aether-modpack-test-profile-absent");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("pack.zip");
+        std::fs::write(&path, &bytes).unwrap();
+        let out = dir.join("instance");
+        assert_eq!(extract_profile_image_file(&path, &out).unwrap(), None);
+        assert!(!out.join("profileImage").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn profile_image_ignores_non_image_files() {
+        let bytes = build_zip(&[
+            ("manifest.json", MANIFEST.as_bytes()),
+            ("profileImage/readme.txt", b"not an image"),
+        ]);
+        let dir = std::env::temp_dir().join("aether-modpack-test-profile-nonimage");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("pack.zip");
+        std::fs::write(&path, &bytes).unwrap();
+        let out = dir.join("instance");
+        assert_eq!(extract_profile_image_file(&path, &out).unwrap(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn profile_image_picks_first_by_name() {
+        let bytes = build_zip(&[
+            ("manifest.json", MANIFEST.as_bytes()),
+            ("profileImage/b.png", b"b"),
+            ("profileImage/a.jpg", b"a"),
+        ]);
+        let dir = std::env::temp_dir().join("aether-modpack-test-profile-first");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("pack.zip");
+        std::fs::write(&path, &bytes).unwrap();
+        let out = dir.join("instance");
+        assert_eq!(
+            extract_profile_image_file(&path, &out).unwrap(),
+            Some(PathBuf::from("profileImage/a.jpg"))
+        );
+        assert!(!out.join("profileImage/b.png").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn profile_image_skips_oversized_and_traversal() {
+        // Oversized: the inner function takes the cap, so the
+        // test does not need a real 5 MiB entry.
+        let bytes = build_zip(&[
+            ("manifest.json", MANIFEST.as_bytes()),
+            ("profileImage/big.png", b"0123456789"),
+        ]);
+        let archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let dir = std::env::temp_dir().join("aether-modpack-test-profile-big");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(extract_profile_image_inner(archive, &dir, 5).unwrap(), None);
+        // Traversal and nested paths are not the pack's artwork.
+        let bytes = build_zip(&[
+            ("manifest.json", MANIFEST.as_bytes()),
+            ("profileImage/../evil.png", b"evil"),
+            ("profileImage/sub/nested.png", b"nested"),
+        ]);
+        let archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        assert_eq!(
+            extract_profile_image_inner(archive, &dir, MAX_PROFILE_IMAGE_BYTES).unwrap(),
+            None
+        );
+        assert!(!dir.join("evil.png").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

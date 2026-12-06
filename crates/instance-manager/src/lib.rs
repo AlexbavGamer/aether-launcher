@@ -15,6 +15,7 @@ pub mod layout;
 pub mod loader;
 pub mod modpack;
 pub(crate) mod persist;
+pub mod profile_image;
 pub mod reconcile;
 
 pub use install::{InstallError, VanillaInstaller};
@@ -29,6 +30,7 @@ pub use modpack::{
     ExportModpackOutcome, ImportModpackRequest, ImportSource, ModpackInstallError, ModpackInstaller,
 };
 pub use modpack_manager::ShareCodeOutcome;
+pub use profile_image::{find_profile_image, profile_image_data_url};
 pub use reconcile::StartupReconciliation;
 
 /// Validate an instance display name. Shared by the service and the

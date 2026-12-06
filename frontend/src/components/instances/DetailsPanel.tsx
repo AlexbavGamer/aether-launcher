@@ -456,9 +456,15 @@ export function DetailsPanel({
     <aside className="details-panel-wrap" aria-label="Detalhes da instância">
       <div
         className="details-cover"
-        style={{ background: instanceCoverGradient(instance) }}
+        style={
+          instance.profile_image_url
+            ? { backgroundImage: `url(${instance.profile_image_url})` }
+            : { background: instanceCoverGradient(instance) }
+        }
       >
-        <InstanceIcon instance={instance} size={52} />
+        {!instance.profile_image_url && (
+          <InstanceIcon instance={instance} size={52} />
+        )}
         <button
           type="button"
           className="details-edit"

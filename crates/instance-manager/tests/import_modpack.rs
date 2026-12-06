@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use instance_manager::{
     ImportModpackRequest, ImportSource, InstanceManager, job_manager::NoopSink,
+    profile_image_data_url,
 };
 use launcher_config::AppConfig;
 use launcher_core::{InstallStatus, JobState};
@@ -281,6 +282,74 @@ fn build_cf_zip() -> Vec<u8> {
         zip.finish().unwrap();
     }
     buf.into_inner()
+}
+
+fn build_cf_zip_with_profile_image() -> (Vec<u8>, Vec<u8>) {
+    let manifest = r#"{
+        "minecraft": {"version": "1.21.1", "modLoaders": []},
+        "manifestType": "minecraftModpack",
+        "manifestVersion": 1,
+        "name": "CF Profile Pack",
+        "version": "2.0.0",
+        "author": "someone",
+        "files": [],
+        "overrides": "overrides"
+    }"#;
+    // A tiny stand-in for the pack's artwork (the bytes are
+    // not a real PNG; the importer only checks the extension
+    // and the size, and the data URL carries the bytes as-is).
+    let image = b"fake-profile-png-bytes".to_vec();
+    let mut buf = std::io::Cursor::new(Vec::new());
+    {
+        let mut zip = zip::ZipWriter::new(&mut buf);
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("manifest.json", options).unwrap();
+        zip.write_all(manifest.as_bytes()).unwrap();
+        zip.start_file("overrides/config/cf.cfg", options).unwrap();
+        zip.write_all(b"cf=true").unwrap();
+        zip.start_file("profileImage/dragonminez.png", options)
+            .unwrap();
+        zip.write_all(&image).unwrap();
+        zip.finish().unwrap();
+    }
+    (buf.into_inner(), image)
+}
+
+#[tokio::test]
+async fn import_curseforge_zip_preserves_profile_image() {
+    let server = FixtureServer::start().await;
+    build_vanilla_fixtures(&server);
+    let (root, manager) = setup("cf-profile", &server).await;
+
+    let (bytes, image) = build_cf_zip_with_profile_image();
+    let zip_path = root.join("cf-profile.zip");
+    std::fs::write(&zip_path, bytes).unwrap();
+    let job = manager
+        .import_modpack(ImportModpackRequest {
+            source: ImportSource::Zip {
+                zip_path: zip_path.clone(),
+            },
+            name: None,
+        })
+        .await
+        .expect("import starts");
+    let job = wait_for_job(&manager, job.id).await;
+    assert_eq!(job.state, JobState::Completed, "job error: {:?}", job.error);
+
+    let instances = manager.list_instances().unwrap();
+    assert_eq!(instances.len(), 1);
+    let instance = &instances[0];
+    // The artwork lands at the instance root — never inside
+    // `minecraft/`, which is game content.
+    let instance_dir = root.join("instances").join("cf-profile-pack");
+    let preserved = instance_dir.join("profileImage/dragonminez.png");
+    assert!(preserved.is_file(), "profile image was not preserved");
+    assert_eq!(std::fs::read(&preserved).unwrap(), image);
+    assert!(!instance_dir.join("minecraft/profileImage").exists());
+    // And the DTO resolution finds it as a data URL.
+    let url = profile_image_data_url(instance).expect("profile image resolves");
+    assert!(url.starts_with("data:image/png;base64,"));
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[tokio::test]

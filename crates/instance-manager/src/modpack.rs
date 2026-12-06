@@ -54,7 +54,8 @@ use modpack_manager::{
     ImportedModpack, ModpackError, ModpackFileRef, ModpackFormat, ModpackManager, ModpackProvider,
     ModpackSummary, ModpackVersion, ParsedModpack, ProviderKind, ProviderStatus, SearchFilters,
     ShareCodeOutcome, decode_share_code, encode_share_code_for_record, extract_overrides_file,
-    inspect_archive_file, parsed_modpack_from_share_code, resolve_files,
+    extract_profile_image_file, inspect_archive_file, parsed_modpack_from_share_code,
+    resolve_files,
 };
 use thiserror::Error;
 use tokio::sync::mpsc;
@@ -937,12 +938,45 @@ impl ModpackInstaller {
             // into memory a second time.
             let archive_path = archive_path.to_path_buf();
             let overrides_dir = manifest.overrides_dir.clone();
+            let overrides_archive = archive_path.clone();
             let extracted = tokio::task::spawn_blocking(move || {
-                extract_overrides_file(&archive_path, &overrides_dir, &game_dir)
+                extract_overrides_file(&overrides_archive, &overrides_dir, &game_dir)
             })
             .await
             .map_err(|e| ModpackInstallError::Io(e.to_string()))??;
             info!(job_id = %job_id, extracted = extracted.len(), "modpack overrides extracted");
+
+            // 5b. CurseForge packs can carry a `profileImage/`
+            // folder at the archive root with the pack's artwork.
+            // Preserve the first image at the instance root (NOT
+            // inside `minecraft/`, which is game content) so the
+            // Library can show it on the card instead of the
+            // loader icon. A missing or invalid image is skipped,
+            // never fatal to the import.
+            if manifest.format == ModpackFormat::CurseForge {
+                let instance_dir = PathBuf::from(&instance.game_directory);
+                let image_archive = archive_path.clone();
+                match tokio::task::spawn_blocking(move || {
+                    extract_profile_image_file(&image_archive, &instance_dir)
+                })
+                .await
+                {
+                    Ok(Ok(Some(relative))) => info!(
+                        job_id = %job_id,
+                        path = %relative.display(),
+                        "modpack profile image preserved"
+                    ),
+                    Ok(Ok(None)) => {}
+                    Ok(Err(err)) => warn!(
+                        job_id = %job_id,
+                        "profile image extraction failed, continuing without it: {err}"
+                    ),
+                    Err(err) => warn!(
+                        job_id = %job_id,
+                        "profile image task failed, continuing without it: {err}"
+                    ),
+                }
+            }
         }
 
         // 6. Write the import record, index the files, complete.

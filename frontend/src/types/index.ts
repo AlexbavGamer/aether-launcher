@@ -27,6 +27,8 @@ export interface InstanceDto {
   modpack_name?: string | null;
   /** Where the instance's modpack came from (`modrinth` | `curseforge` | `zip` | `share-code`), if any. */
   modpack_provider?: string | null;
+  /** Profile artwork of the instance's modpack (`profileImage/`), as a `data:` URL, when the instance has one. */
+  profile_image_url?: string | null;
   /** Loader install state (same values). Only meaningful when a
    * loader is selected; Vanilla instances report not_installed. */
   loader_install_status: string;

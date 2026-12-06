@@ -9,6 +9,7 @@ description = "Instance lifecycle and job management for Aether Launcher"
 [dependencies]
 asset-manager = { workspace = true }
 auth-manager = { workspace = true }
+base64 = { workspace = true }
 chrono = { workspace = true }
 dirs = { workspace = true }
 download-manager = { workspace = true }

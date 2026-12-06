@@ -2,9 +2,13 @@ import { Anvil, Box, Gem, Layers } from "lucide-react";
 import type { InstanceDto } from "../../types";
 
 /**
- * Large instance icon (mockup style). The artwork is our own:
- * a Lucide glyph on a per-loader gradient — never a copied
- * Minecraft texture or a third-party modpack cover.
+ * Large instance icon (mockup style). When the instance has a
+ * profile image (`profileImage/` from its modpack), the artwork
+ * is shown instead of the loader glyph; without it the
+ * per-loader gradient glyph is shown exactly as before. The
+ * artwork is the pack's own image, served by the backend as a
+ * `data:` URL — never a copied Minecraft texture or a
+ * third-party cover.
  */
 export function InstanceIcon({
   instance,
@@ -13,6 +17,13 @@ export function InstanceIcon({
   instance: InstanceDto;
   size?: number;
 }) {
+  if (instance.profile_image_url) {
+    return (
+      <div className="instance-icon instance-icon-image">
+        <img src={instance.profile_image_url} alt="" />
+      </div>
+    );
+  }
   const kind = (instance.loader_type ?? "vanilla").toLowerCase();
   const style: Record<string, { bg: string; Icon: typeof Box }> = {
     vanilla: { bg: "linear-gradient(145deg, #3f6212, #65a30d)", Icon: Box },

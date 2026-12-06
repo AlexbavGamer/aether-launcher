@@ -36,6 +36,14 @@ pub struct InstanceDto {
     /// `curseforge`, `zip` or `share-code`), if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub modpack_provider: Option<String>,
+    /// Profile artwork of the instance's modpack
+    /// (`profileImage/`), as a `data:` URL, when the instance
+    /// has one. The Library shows it on the card instead of the
+    /// loader icon; without it the loader icon is shown as
+    /// before. Resolved from disk when the DTO is built (see
+    /// `from_instance`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile_image_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub java_executable: Option<String>,
     pub memory_min_mb: u32,
@@ -78,6 +86,11 @@ impl InstanceDto {
             game_directory: instance.game_directory.clone(),
             modpack_name: instance.modpack.as_ref().map(|m| m.name.clone()),
             modpack_provider: instance.modpack.as_ref().map(|m| m.provider.clone()),
+            // Small local read (a directory listing, plus the
+            // image bytes only when one exists): the DTO always
+            // reflects the artwork on disk, so every command
+            // that returns an instance carries it.
+            profile_image_url: instance_manager::profile_image_data_url(instance),
             java_executable: instance.java_executable.clone(),
             memory_min_mb: instance.memory_min_mb,
             memory_max_mb: instance.memory_max_mb,

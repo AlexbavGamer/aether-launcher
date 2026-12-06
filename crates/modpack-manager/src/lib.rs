@@ -51,8 +51,9 @@ pub use share::{
     encode_share_code, encode_share_code_for_record, parsed_modpack_from_share_code, share_link,
 };
 pub use zip::{
-    InspectedArchive, extract_overrides, extract_overrides_file, inspect_archive,
-    inspect_archive_file,
+    InspectedArchive, MAX_PROFILE_IMAGE_BYTES, PROFILE_IMAGE_DIR, PROFILE_IMAGE_EXTENSIONS,
+    extract_overrides, extract_overrides_file, extract_profile_image_file, inspect_archive,
+    inspect_archive_file, is_profile_image_extension,
 };
 
 /// Registry of modpack providers. Holds one client per provider
