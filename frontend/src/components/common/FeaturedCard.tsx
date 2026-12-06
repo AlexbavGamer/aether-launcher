@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Download } from "lucide-react";
 import type { ModpackSummaryDto } from "../../types";
+import { useTranslation } from "../../i18n";
 
 /**
  * "Modpacks em Destaque" card (mockup): the pack's real cover
@@ -19,6 +20,7 @@ export function FeaturedCard({
   pack: ModpackSummaryDto;
   onOpen: () => void;
 }) {
+  const { t } = useTranslation();
   const [imgFailed, setImgFailed] = useState(false);
   const showArt = !!pack.icon_url && !imgFailed;
   return (
@@ -26,7 +28,7 @@ export function FeaturedCard({
       type="button"
       className="card featured-card"
       onClick={onOpen}
-      aria-label={`Abrir ${pack.name} na página de modpacks`}
+      aria-label={t("common.featured_open_aria", { name: pack.name })}
     >
       {showArt ? (
         <img
@@ -44,13 +46,15 @@ export function FeaturedCard({
       <div className="featured-overlay">
         <h3>{pack.name}</h3>
         <p>
-          Modpack
+          {t("common.modpack_label")}
           {pack.game_versions.length > 0 && ` • ${pack.game_versions[0]}`}
         </p>
         {pack.downloads != null && (
           <p>
-            <Download size={12} /> {pack.downloads.toLocaleString("pt-BR")}{" "}
-            downloads
+            <Download size={12} />{" "}
+            {t("common.downloads", {
+              count: pack.downloads.toLocaleString("pt-BR"),
+            })}
           </p>
         )}
       </div>

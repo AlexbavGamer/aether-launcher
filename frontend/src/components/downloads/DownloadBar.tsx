@@ -3,6 +3,7 @@ import { Download, X } from "lucide-react";
 import { api } from "../../services/tauri";
 import type { JobDto } from "../../types";
 import { ProgressBar } from "../common/ProgressBar";
+import { useTranslation } from "../../i18n";
 
 /**
  * Bottom download bar (mockup). Rendered ONLY when there is a real
@@ -34,6 +35,7 @@ export function DownloadBar({
   jobs: JobDto[];
   onChanged: () => void;
 }) {
+  const { t } = useTranslation();
   const active = jobs.filter((j) => j.state === "queued" || j.state === "running");
   const job = active[0];
   const [speed, setSpeed] = useState<number | null>(null);
@@ -68,7 +70,9 @@ export function DownloadBar({
       : null,
     speed !== null ? `${formatBytes(Math.round(speed))}/s` : null,
     job.stage ?? null,
-    active.length > 1 ? `+${active.length - 1} job(s)` : null,
+    active.length > 1
+      ? t("jobs.more_jobs", { count: active.length - 1 })
+      : null,
   ]
     .filter((part) => part !== null && part !== "")
     .join(" · ");
@@ -77,13 +81,13 @@ export function DownloadBar({
     <div className="download-bar" role="status">
       <Download size={16} />
       <span className="download-label">
-        Baixando: {job.label ?? job.job_type}
+        {t("jobs.downloading", { label: job.label ?? job.job_type })}
       </span>
       <ProgressBar percent={job.progress_percent ?? null} />
       <span className="download-stats">{stats}</span>
       <button
         type="button"
-        aria-label="Cancelar download"
+        aria-label={t("jobs.cancel_download_aria")}
         onClick={() => void api.cancelJob(job.id).then(onChanged)}
       >
         <X size={16} />

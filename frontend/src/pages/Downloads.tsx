@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, invokeErrorMessage, onAetherEvent } from "../services/tauri";
+import { useTranslation } from "../i18n";
 import type { JobDto } from "../types";
 import { Button } from "../components/common/Button";
 import { DownloadCard } from "../components/downloads/DownloadCard";
 
 export function Downloads() {
+  const { t } = useTranslation();
   const [jobs, setJobs] = useState<JobDto[]>([]);
   const [status, setStatus] = useState<"loading" | "ready" | "error" | "empty">("loading");
   const [error, setError] = useState<string | null>(null);
@@ -62,18 +64,18 @@ export function Downloads() {
 
   return (
     <div>
-      <p>Jobs reais do backend — progresso e estado vêm do Rust, nunca simulados.</p>
+      <p>{t("downloads.title")}</p>
       <div className="toolbar">
         <div
           className="filter-tabs"
           role="group"
-          aria-label="Filtrar jobs por estado"
+          aria-label={t("downloads.filter_label")}
         >
           {(
             [
-              ["all", "Todos"],
-              ["active", "Ativos"],
-              ["done", "Concluídos"],
+              ["all", t("downloads.filter_all")],
+              ["active", t("downloads.filter_active")],
+              ["done", t("downloads.filter_done")],
             ] as const
           ).map(([value, label]) => (
             <button
@@ -87,10 +89,10 @@ export function Downloads() {
             </button>
           ))}
         </div>
-        <Button onClick={refresh}>Atualizar</Button>
+        <Button onClick={refresh}>{t("downloads.refresh")}</Button>
       </div>
       {status === "loading" && (
-        <div className="grid" aria-label="Carregando jobs">
+        <div className="grid" aria-label={t("downloads.loading_jobs_label")}>
           {Array.from({ length: 3 }).map((_, i) => (
             <div key={i} className="card skeleton-card" aria-hidden="true">
               <div className="skeleton skeleton-line" />
@@ -102,23 +104,21 @@ export function Downloads() {
       )}
       {status === "error" && (
         <div className="card state-box error">
-          Não foi possível carregar os jobs: {error}
+          {t("downloads.load_error", { error })}
         </div>
       )}
       {status === "empty" && (
         <div className="card state-box">
-          Nenhum job ainda. Criar ou excluir uma instância gera um job aqui.
+          {t("downloads.empty")}
         </div>
       )}
       {status === "ready" && visibleJobs.length === 0 && (
         <div className="card state-box">
-          Nenhum job{" "}
           {filter === "active"
-            ? "ativo"
+            ? t("downloads.no_jobs_active")
             : filter === "done"
-              ? "concluído"
-              : ""}{" "}
-          no momento.
+              ? t("downloads.no_jobs_done")
+              : t("downloads.no_jobs_all")}
         </div>
       )}
       <div className="grid">

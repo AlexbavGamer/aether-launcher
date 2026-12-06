@@ -4,14 +4,15 @@ import { Button } from "../common/Button";
 import { ProgressBar } from "../common/ProgressBar";
 import { formatBytes } from "./DownloadBar";
 import { formatEta, useJobSpeed } from "../../hooks/useJobSpeed";
+import { useTranslation } from "../../i18n";
 
-const STATE_LABEL: Record<string, string> = {
-  queued: "Na fila",
-  running: "Em execução",
-  cancelling: "Cancelando",
-  completed: "Concluído",
-  failed: "Falhou",
-  cancelled: "Cancelado",
+const STATE_LABEL_KEY: Record<string, string> = {
+  queued: "jobs.state_queued",
+  running: "jobs.state_running",
+  cancelling: "jobs.state_cancelling",
+  completed: "jobs.state_completed",
+  failed: "jobs.state_failed",
+  cancelled: "jobs.state_cancelled",
 };
 
 const STATE_BADGE: Record<string, string> = {
@@ -27,14 +28,16 @@ export function DownloadCard({
   job: JobDto;
   onChanged: () => void;
 }) {
+  const { t } = useTranslation();
   const cancellable = job.state === "queued" || job.state === "running";
   const { speed, etaSeconds } = useJobSpeed(job);
+  const stateKey = STATE_LABEL_KEY[job.state];
   return (
     <article className="card">
       <h2>{job.label ?? job.job_type}</h2>
       <p>
         <span className={`badge ${STATE_BADGE[job.state] ?? ""}`}>
-          {STATE_LABEL[job.state] ?? job.state}
+          {stateKey ? t(stateKey) : job.state}
         </span>{" "}
         {job.stage ? `· ${job.stage}` : ""}
       </p>
@@ -69,7 +72,7 @@ export function DownloadCard({
         </p>
       )}
       <p>
-        Criado em {new Date(job.created_at).toLocaleString()}
+        {t("jobs.created_at", { date: new Date(job.created_at).toLocaleString() })}
       </p>
       {cancellable && (
         <div className="toolbar">
@@ -82,7 +85,7 @@ export function DownloadCard({
                 .catch((err: unknown) => alert(invokeErrorMessage(err)))
             }
           >
-            Cancelar
+            {t("jobs.cancel")}
           </Button>
         </div>
       )}

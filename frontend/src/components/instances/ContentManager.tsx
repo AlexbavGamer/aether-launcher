@@ -11,6 +11,7 @@ import type {
 } from "../../types";
 import { Button } from "../common/Button";
 import { ModList } from "./ModList";
+import { useTranslation } from "../../i18n";
 
 export interface ContentCounts {
   mods: number;
@@ -22,10 +23,10 @@ export interface ContentCounts {
 type Tab = "mods" | "packs" | "shaders" | "worlds";
 
 const TABS: { id: Tab; label: string; icon: typeof Puzzle }[] = [
-  { id: "mods", label: "Mods", icon: Puzzle },
-  { id: "packs", label: "Resource Packs", icon: Box },
-  { id: "shaders", label: "Shaders", icon: Globe },
-  { id: "worlds", label: "Mundos", icon: Globe },
+  { id: "mods", label: "content.tab_mods", icon: Puzzle },
+  { id: "packs", label: "content.tab_packs", icon: Box },
+  { id: "shaders", label: "content.tab_shaders", icon: Globe },
+  { id: "worlds", label: "content.tab_worlds", icon: Globe },
 ];
 
 function formatBytes(bytes: number): string {
@@ -56,6 +57,7 @@ export function ContentManager({
   running: boolean;
   onCounts?: (counts: ContentCounts) => void;
 }) {
+  const { t } = useTranslation();
   const [tab, setTab] = useState<Tab>("mods");
   const [mods, setMods] = useState<ModDto[]>([]);
   const [packs, setPacks] = useState<ResourcePackDto[]>([]);
@@ -173,7 +175,10 @@ export function ContentManager({
         update.latest_version_id,
       );
       setUpdateMessage(
-        `"${update.name}" atualizado para v${update.latest_version_number ?? ""}.`,
+        t("content.mod_updated", {
+          name: update.name,
+          version: update.latest_version_number ?? "",
+        }),
       );
       await refresh();
       await handleCheckUpdates();
@@ -236,9 +241,9 @@ export function ContentManager({
             window.clearInterval(timer);
             setUpdateJob(null);
             if (job.state === "completed") {
-              setUpdateMessage(job.stage ?? "Mods atualizados.");
+              setUpdateMessage(job.stage ?? t("content.update_all_done"));
             } else {
-              setCheckError(job.error_message ?? "A atualização de mods falhou.");
+              setCheckError(job.error_message ?? t("content.update_all_failed"));
             }
             void refresh().then(() => void handleCheckUpdates());
           }
@@ -270,8 +275,8 @@ export function ContentManager({
   async function handlePickFile() {
     const filters =
       tab === "mods"
-        ? [{ name: "Mod", extensions: ["jar"] }]
-        : [{ name: "Arquivo", extensions: ["zip"] }];
+        ? [{ name: t("content.filter_mod"), extensions: ["jar"] }]
+        : [{ name: t("content.filter_file"), extensions: ["zip"] }];
     try {
       const picked = await openDialog({
         multiple: false,
@@ -291,7 +296,7 @@ export function ContentManager({
     e.preventDefault();
     const path = addPath.trim();
     if (!path) {
-      setError("Escolha um arquivo primeiro.");
+      setError(t("content.choose_file_first"));
       return;
     }
     await run(async () => {
@@ -300,21 +305,21 @@ export function ContentManager({
       else if (tab === "shaders") await api.addShader(instanceId, path);
       else await api.addWorld(instanceId, path);
       setAddPath("");
-    }, "Arquivo adicionado.");
+    }, t("content.file_added"));
   }
 
   const addLabel =
     tab === "mods"
-      ? "Adicionar mod (.jar)"
+      ? t("content.add_mod")
       : tab === "packs"
-        ? "Adicionar resource pack (.zip)"
+        ? t("content.add_pack")
         : tab === "shaders"
-          ? "Adicionar shader (.zip)"
-          : "Adicionar mundo (.zip com level.dat)";
+          ? t("content.add_shader")
+          : t("content.add_world");
 
   return (
     <div>
-      <div className="content-tabs" role="tablist" aria-label="Conteúdo da instância">
+      <div className="content-tabs" role="tablist" aria-label={t("content.tabs_label")}>
         {TABS.map(({ id, label, icon: Icon }) => (
           <Button
             key={id}
@@ -326,12 +331,12 @@ export function ContentManager({
               setError(null);
             }}
           >
-            <Icon size={14} /> {label}
+            <Icon size={14} /> {t(label)}
           </Button>
         ))}
       </div>
 
-      {loading && <p>Carregando conteúdo…</p>}
+      {loading && <p>{t("content.loading")}</p>}
       {error && <p style={{ color: "var(--error)" }}>{error}</p>}
       {message && <p style={{ color: "var(--success, green)" }}>{message}</p>}
 
@@ -367,11 +372,11 @@ export function ContentManager({
           )}
           {tab === "packs" && (
             <ContentList
-              empty="Nenhum resource pack instalado. Adicione um arquivo .zip abaixo."
+              empty={t("content.empty_packs")}
               items={packs.map((p) => ({
                 key: p.file_name,
                 title: p.name,
-                subtitle: p.kind === "folder" ? "pasta" : ".zip",
+                subtitle: p.kind === "folder" ? t("content.kind_folder") : ".zip",
                 description: p.description ?? undefined,
                 size: formatBytes(p.size_bytes),
                 enabled: p.enabled,
@@ -390,11 +395,11 @@ export function ContentManager({
           )}
           {tab === "shaders" && (
             <ContentList
-              empty="Nenhum shader instalado. Adicione um arquivo .zip abaixo."
+              empty={t("content.empty_shaders")}
               items={shaders.map((s) => ({
                 key: s.file_name,
                 title: s.name,
-                subtitle: s.kind === "folder" ? "pasta" : ".zip",
+                subtitle: s.kind === "folder" ? t("content.kind_folder") : ".zip",
                 description: undefined,
                 size: formatBytes(s.size_bytes),
                 enabled: s.enabled,
@@ -412,15 +417,17 @@ export function ContentManager({
           )}
           {tab === "worlds" && (
             <ContentList
-              empty="Nenhum mundo salvo. Adicione um arquivo .zip com level.dat abaixo."
+              empty={t("content.empty_worlds")}
               items={worlds.map((w) => ({
                 key: w.file_name,
                 title: w.name,
                 subtitle: w.has_level_dat
-                  ? "mundo válido"
-                  : "sem level.dat — cópia incompleta?",
+                  ? t("content.world_valid")
+                  : t("content.world_no_level_dat"),
                 description: w.last_modified
-                  ? `Modificado em ${new Date(w.last_modified).toLocaleString("pt-BR")}`
+                  ? t("content.world_modified", {
+                      date: new Date(w.last_modified).toLocaleString("pt-BR"),
+                    })
                   : undefined,
                 size: formatBytes(w.size_bytes),
                 enabled: null,
@@ -444,7 +451,7 @@ export function ContentManager({
               id="content-add-path"
               value={addPath}
               onChange={(e) => setAddPath(e.target.value)}
-              placeholder="/caminho/do/arquivo"
+              placeholder={t("content.add_path_placeholder")}
               style={{ flex: 1, minWidth: 0 }}
               disabled={busy || running}
             />
@@ -453,14 +460,11 @@ export function ContentManager({
               onClick={handlePickFile}
               disabled={busy || running}
             >
-              Escolher…
+              {t("content.pick_file")}
             </Button>
           </div>
           {pickerFailed && (
-            <p style={{ fontSize: 12 }}>
-              A janela de arquivos não está disponível aqui — digite o
-              caminho do arquivo.
-            </p>
+            <p style={{ fontSize: 12 }}>{t("content.picker_unavailable")}</p>
           )}
         </div>
         <div className="modal-actions">
@@ -470,27 +474,21 @@ export function ContentManager({
             type="submit"
             disabled={busy || running || !addPath.trim()}
           >
-            <Plus size={14} /> Adicionar
+            <Plus size={14} /> {t("content.add_button")}
           </Button>
         </div>
         {running && (
-          <p style={{ fontSize: 12 }}>
-            O jogo está rodando — pare o jogo para mudar o conteúdo da
-            instância.
-          </p>
+          <p style={{ fontSize: 12 }}>{t("content.running_note")}</p>
         )}
         {tab === "shaders" && (
           <p style={{ fontSize: 12 }}>
-            A seleção de shaders usa a chave <code>shaderPack</code> do
-            options.txt (convenção OptiFine). Shaders escolhidos só no
-            Iris aparecem como desabilitados aqui.
+            {t("content.shaders_note_prefix")}
+            <code>shaderPack</code>
+            {t("content.shaders_note_suffix")}
           </p>
         )}
         {tab === "worlds" && (
-          <p style={{ fontSize: 12 }}>
-            Mundos não têm ativar/desativar: eles são escolhidos dentro
-            do jogo.
-          </p>
+          <p style={{ fontSize: 12 }}>{t("content.worlds_note")}</p>
         )}
       </form>
     </div>
@@ -524,6 +522,7 @@ function ContentList({
   confirmRemove: string | null;
   setConfirmRemove: (key: string | null) => void;
 }) {
+  const { t } = useTranslation();
   if (items.length === 0) {
     return <p style={{ fontSize: 13 }}>{empty}</p>;
   }
@@ -547,9 +546,9 @@ function ContentList({
                 size="small"
                 onClick={item.onToggle}
                 disabled={busy || running}
-                title={item.enabled ? "Desabilitar" : "Habilitar"}
+                title={item.enabled ? t("content.disable_title") : t("content.enable_title")}
               >
-                {item.enabled ? "Ativo" : "Inativo"}
+                {item.enabled ? t("content.enabled") : t("content.disabled")}
               </Button>
             )}
             {confirmRemove === item.key ? (
@@ -563,10 +562,10 @@ function ContentList({
                   }}
                   disabled={busy || running}
                 >
-                  Confirmar
+                  {t("content.confirm")}
                 </Button>
                 <Button size="small" onClick={() => setConfirmRemove(null)}>
-                  Cancelar
+                  {t("content.cancel")}
                 </Button>
               </>
             ) : (
@@ -575,7 +574,7 @@ function ContentList({
                 variant="danger"
                 onClick={() => setConfirmRemove(item.key)}
                 disabled={busy || running}
-                title="Remover"
+                title={t("content.remove_title")}
               >
                 <Trash2 size={14} />
               </Button>

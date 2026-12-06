@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { MainLayout } from "./components/layout/MainLayout";
+import { GlobalSearchPalette } from "./components/search/GlobalSearchPalette";
 import { Library } from "./pages/Library";
 import { Modpacks } from "./pages/Modpacks";
 import { Mods } from "./pages/Mods";
@@ -44,17 +45,18 @@ export default function App() {
       .catch(() => setDefaultAccount(null));
   }, [page]);
 
-  // Ctrl+K (ou Cmd+K) abre a Biblioteca e foca a busca do
-  // cabeçalho. A busca filtra as instâncias por nome, versão e
-  // loader — nas outras páginas ela não faria nada visível.
+  const [paletteOpen, setPaletteOpen] = useState(false);
+
+  // Ctrl+K (ou Cmd+K) abre a paleta de busca global: instâncias
+  // locais e modpacks nos cinco provedores. O input do
+  // cabeçalho (`#global-search`) continua filtrando instâncias
+  // na Biblioteca quando digitado diretamente; o atalho agora
+  // abre a paleta em vez de focá-lo.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        setPage("library");
-        requestAnimationFrame(() => {
-          document.getElementById("global-search")?.focus();
-        });
+        setPaletteOpen((open) => !open);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -132,6 +134,19 @@ export default function App() {
       {page === "logs" && <Logs />}
       {page === "settings" && <Settings />}
       {page === "about" && <About />}
+      <GlobalSearchPalette
+        open={paletteOpen}
+        instances={instances}
+        onClose={() => setPaletteOpen(false)}
+        onSelectInstance={(instance) => {
+          // Clear the header filter so the chosen instance is
+          // visible in the Library list, not just in the
+          // details panel.
+          setQuery("");
+          setPage("library");
+          setSelected(instance);
+        }}
+      />
     </MainLayout>
   );
 }

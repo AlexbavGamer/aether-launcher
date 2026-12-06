@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import type { ReactNode } from "react";
+import { useTranslation } from "../../i18n";
 
 /**
  * Shared modal: closes on backdrop click, on the X button and
@@ -17,6 +18,7 @@ export function Modal({
   onClose: () => void;
   wide?: boolean;
 }) {
+  const { t } = useTranslation();
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
@@ -44,8 +46,8 @@ export function Modal({
             type="button"
             className="modal-close"
             onClick={onClose}
-            aria-label="Fechar"
-            title="Fechar"
+            aria-label={t("common.close")}
+            title={t("common.close")}
           >
             ×
           </button>

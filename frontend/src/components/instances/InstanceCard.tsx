@@ -2,6 +2,7 @@ import { MoreVertical, Play } from "lucide-react";
 import type { InstanceDto } from "../../types";
 import { InstanceIcon } from "./InstanceIcon";
 import { installStatusLabel } from "./instanceStatus";
+import { useTranslation } from "../../i18n";
 
 export function InstanceCard({
   instance,
@@ -18,6 +19,7 @@ export function InstanceCard({
   onOpenMenu: (instance: InstanceDto, x: number, y: number) => void;
   onPlay: (instance: InstanceDto) => void;
 }) {
+  const { t } = useTranslation();
   const status = installStatusLabel(instance.install_status);
   return (
     <article
@@ -25,7 +27,7 @@ export function InstanceCard({
       onClick={() => onSelect(instance)}
       role="button"
       tabIndex={0}
-      aria-label={`Instância ${instance.name}`}
+      aria-label={t("instances.card_aria", { name: instance.name })}
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") onSelect(instance);
       }}
@@ -38,8 +40,8 @@ export function InstanceCard({
       <button
         type="button"
         className="instance-card-menu"
-        aria-label={`Ações de ${instance.name}`}
-        title={`Ações de ${instance.name}`}
+        aria-label={t("instances.actions_aria", { name: instance.name })}
+        title={t("instances.actions_aria", { name: instance.name })}
         onClick={(e) => {
           e.stopPropagation();
           const bounds = e.currentTarget.getBoundingClientRect();
@@ -58,7 +60,9 @@ export function InstanceCard({
         <span className={`badge ${status.badge}`}>{status.label}</span>
       </p>
       {instance.modpack_name && (
-        <p className="instance-meta">Modpack: {instance.modpack_name}</p>
+        <p className="instance-meta">
+          {t("instances.modpack", { name: instance.modpack_name })}
+        </p>
       )}
       <div className="play-split">
         <button
@@ -72,20 +76,20 @@ export function InstanceCard({
           }
           title={
             running
-              ? "O jogo já está rodando"
+              ? t("instances.play_title_running")
               : instance.loader_type &&
                   instance.loader_install_status !== "installed"
-                ? "Instale o loader antes de jogar"
+                ? t("instances.play_title_install_loader")
                 : instance.install_status !== "installed"
-                  ? "Instale o jogo antes de jogar"
-                  : "Jogar"
+                  ? t("instances.play_title_install_game")
+                  : t("instances.play")
           }
           onClick={(e) => {
             e.stopPropagation();
             onPlay(instance);
           }}
         >
-          <Play size={14} /> {running ? "Rodando…" : "Jogar"}
+          <Play size={14} /> {running ? t("instances.running") : t("instances.play")}
         </button>
         {/* U-4: the split chevron (launch options) is hidden
             until the feature exists — no dead control is shown. */}

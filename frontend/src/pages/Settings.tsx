@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api, invokeErrorMessage } from "../services/tauri";
 import type { AppConfigDto, JavaRuntimeDto } from "../types";
 import { Button } from "../components/common/Button";
+import { applyLanguage, SUPPORTED_LANGUAGES, useTranslation } from "../i18n";
 
 /** Mojang runtime components offered for download (D-8):
  * the component for the Java major the user picks. */
@@ -14,6 +15,7 @@ const RUNTIME_COMPONENTS: { major: number; component: string }[] = [
 ];
 
 export function Settings() {
+  const { t } = useTranslation();
   const [config, setConfig] = useState<AppConfigDto | null>(null);
   const [configError, setConfigError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -49,6 +51,7 @@ export function Settings() {
         if (cancelled) return;
         setConfig(cfg);
         setLanguage(cfg.language);
+        applyLanguage(cfg.language);
         setTheme(cfg.theme);
         setMemoryMin(cfg.memory_min_mb);
         setMemoryMax(cfg.memory_max_mb);
@@ -80,21 +83,17 @@ export function Settings() {
     setSaveError(null);
     setSaveMessage(null);
     if (memoryMin < 256 || memoryMax < 256) {
-      setSaveError(
-        "A memória mínima e a máxima precisam ser pelo menos 256 MB.",
-      );
+      setSaveError(t("settings.error_memory_min"));
       setSaving(false);
       return;
     }
     if (memoryMin > memoryMax) {
-      setSaveError(
-        "A memória mínima não pode ser maior que a memória máxima.",
-      );
+      setSaveError(t("settings.error_memory_order"));
       setSaving(false);
       return;
     }
     if (concurrentDownloads < 1 || concurrentDownloads > 16) {
-      setSaveError("Downloads simultâneos precisam estar entre 1 e 16.");
+      setSaveError(t("settings.error_concurrent"));
       setSaving(false);
       return;
     }
@@ -130,9 +129,9 @@ export function Settings() {
       } catch {
         // Theme application is best-effort; the config is saved.
       }
-      setSaveMessage(
-        "Configurações salvas e aplicadas. O client ID da Microsoft e a chave da CurseForge só passam a valer depois de reiniciar o launcher.",
-      );
+      // The language applies immediately too, with no restart.
+      applyLanguage(language);
+      setSaveMessage(t("settings.save_success"));
     } catch (err) {
       setSaveError(invokeErrorMessage(err));
     } finally {
@@ -147,7 +146,11 @@ export function Settings() {
     try {
       const runtime = await api.installJavaRuntime(component);
       setRuntimeMessage(
-        `Runtime ${runtime.component} ${runtime.version} instalado em ${runtime.path}.`,
+        t("settings.runtime_installed", {
+          component: runtime.component,
+          version: runtime.version,
+          path: runtime.path,
+        }),
       );
       setRuntimes(await api.listJavaRuntimes());
     } catch (err) {
@@ -173,50 +176,50 @@ export function Settings() {
 
   return (
     <div>
-      <p>Configurações do launcher.</p>
+      <p>{t("settings.title")}</p>
 
       <div className="card state-box" style={{ marginTop: 20 }}>
-        <h2>Configurações</h2>
+        <h2>{t("settings.section_title")}</h2>
         {configError && (
           <p style={{ color: "var(--error)" }}>
-            Não foi possível carregar as configurações: {configError}
+            {t("settings.load_error", { error: configError })}
           </p>
         )}
-        {!config && !configError && <p>Carregando configurações…</p>}
+        {!config && !configError && <p>{t("settings.loading")}</p>}
         {config && (
           <form onSubmit={handleSave}>
             <div className="form-row">
               <div className="form-field">
-                <label htmlFor="cfg-language">Idioma</label>
+                <label htmlFor="cfg-language">{t("settings.language_label")}</label>
                 <select
                   id="cfg-language"
                   value={language}
                   onChange={(e) => setLanguage(e.target.value)}
                 >
-                  <option value="pt-BR">Português (Brasil)</option>
-                  <option value="en-US">English (US)</option>
+                  {SUPPORTED_LANGUAGES.map(({ code, label }) => (
+                    <option key={code} value={code}>
+                      {label}
+                    </option>
+                  ))}
                 </select>
-                <p style={{ fontSize: 12 }}>
-                  A interface ainda está só em português — a escolha
-                  fica guardada para quando a tradução existir.
-                </p>
+                <p style={{ fontSize: 12 }}>{t("settings.language_note")}</p>
               </div>
               <div className="form-field">
-                <label htmlFor="cfg-theme">Tema</label>
+                <label htmlFor="cfg-theme">{t("settings.theme_label")}</label>
                 <select
                   id="cfg-theme"
                   value={theme}
                   onChange={(e) => setTheme(e.target.value)}
                 >
-                  <option value="dark">Escuro</option>
-                  <option value="light">Claro</option>
-                  <option value="system">Sistema</option>
+                  <option value="dark">{t("settings.theme_dark")}</option>
+                  <option value="light">{t("settings.theme_light")}</option>
+                  <option value="system">{t("settings.theme_system")}</option>
                 </select>
               </div>
             </div>
             <div className="form-row">
               <div className="form-field">
-                <label htmlFor="cfg-mem-min">Memória mínima (MB)</label>
+                <label htmlFor="cfg-mem-min">{t("settings.memory_min_label")}</label>
                 <input
                   id="cfg-mem-min"
                   type="number"
@@ -227,7 +230,7 @@ export function Settings() {
                 />
               </div>
               <div className="form-field">
-                <label htmlFor="cfg-mem-max">Memória máxima (MB)</label>
+                <label htmlFor="cfg-mem-max">{t("settings.memory_max_label")}</label>
                 <input
                   id="cfg-mem-max"
                   type="number"
@@ -239,17 +242,17 @@ export function Settings() {
               </div>
             </div>
             <div className="form-field">
-              <label htmlFor="cfg-java">Executável Java padrão (opcional)</label>
+              <label htmlFor="cfg-java">{t("settings.java_label")}</label>
               <input
                 id="cfg-java"
                 value={defaultJava}
                 onChange={(e) => setDefaultJava(e.target.value)}
-                placeholder="/caminho/para/java (vazio = automático)"
+                placeholder={t("settings.java_placeholder")}
               />
             </div>
             <div className="form-row">
               <div className="form-field">
-                <label htmlFor="cfg-concurrent">Downloads simultâneos (1–16)</label>
+                <label htmlFor="cfg-concurrent">{t("settings.concurrent_label")}</label>
                 <input
                   id="cfg-concurrent"
                   type="number"
@@ -260,20 +263,20 @@ export function Settings() {
                 />
               </div>
               <div className="form-field">
-                <label htmlFor="cfg-speed">Limite de velocidade (KB/s, vazio = sem limite)</label>
+                <label htmlFor="cfg-speed">{t("settings.speed_label")}</label>
                 <input
                   id="cfg-speed"
                   type="number"
                   min={0}
                   value={speedLimit}
                   onChange={(e) => setSpeedLimit(e.target.value)}
-                  placeholder="Sem limite"
+                  placeholder={t("settings.speed_placeholder")}
                 />
               </div>
             </div>
             <div className="form-field">
               <label htmlFor="cfg-client-id">
-                Client ID Microsoft (opcional — vazio usa o padrão do app)
+                {t("settings.client_id_label")}
               </label>
               <input
                 id="cfg-client-id"
@@ -283,37 +286,29 @@ export function Settings() {
                 onChange={(e) => setClientId(e.target.value)}
                 placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
               />
-              <p style={{ fontSize: 12 }}>
-                Só mude se recriar o app no Microsoft Entra — o
-                redirect URI registrado tem que continuar sendo o
-                mesmo. Vale após reiniciar o launcher.
-              </p>
+              <p style={{ fontSize: 12 }}>{t("settings.client_id_note")}</p>
             </div>
             <div className="form-field">
-              <label htmlFor="cfg-curseforge">Chave da API CurseForge (opcional)</label>
+              <label htmlFor="cfg-curseforge">{t("settings.curseforge_label")}</label>
               <input
                 id="cfg-curseforge"
                 type="password"
                 autoComplete="off"
                 value={curseforgeKey}
                 onChange={(e) => setCurseforgeKey(e.target.value)}
-                placeholder="Chave obtida no console do desenvolvedor CurseForge"
+                placeholder={t("settings.curseforge_placeholder")}
               />
-              <p style={{ fontSize: 12 }}>
-                Sem ela, a pesquisa na CurseForge fica indisponível
-                (a importação de .zip continua funcionando). Vale
-                após reiniciar o launcher.
-              </p>
+              <p style={{ fontSize: 12 }}>{t("settings.curseforge_note")}</p>
             </div>
             <div className="modal-actions">
               <Button variant="primary" type="submit" disabled={saving}>
-                {saving ? "Salvando…" : "Salvar configurações"}
+                {saving ? t("settings.saving") : t("settings.save")}
               </Button>
             </div>
             {saveMessage && <p>{saveMessage}</p>}
             {saveError && (
               <p style={{ color: "var(--error)" }}>
-                Não foi possível salvar: {saveError}
+                {t("settings.save_error", { error: saveError })}
               </p>
             )}
           </form>
@@ -322,45 +317,37 @@ export function Settings() {
 
       {config && (
         <div className="card state-box" style={{ marginTop: 20 }}>
-          <h2>Diretórios</h2>
-          <p>
-            Onde o launcher guarda instâncias, bibliotecas e dados.
-            Estes caminhos são definidos pelo sistema e só podem ser
-            alterados por variável de ambiente — não há opção para
-            mudá-los por aqui.
-          </p>
+          <h2>{t("settings.directories_title")}</h2>
+          <p>{t("settings.directories_desc")}</p>
           <div className="form-field">
-            <label>Diretório de dados</label>
+            <label>{t("settings.data_root_label")}</label>
             <code className="details-args">
-              {config.data_root ?? "Padrão do sistema"}
+              {config.data_root ?? t("settings.system_default")}
             </code>
           </div>
           <div className="form-field">
-            <label>Diretório das instâncias</label>
+            <label>{t("settings.instances_root_label")}</label>
             <code className="details-args">
-              {config.instances_root ?? "Padrão do sistema"}
+              {config.instances_root ?? t("settings.system_default")}
             </code>
           </div>
         </div>
       )}
 
       <div className="card state-box" style={{ marginTop: 20 }}>
-        <h2>Runtimes Java (Mojang)</h2>
+        <h2>{t("settings.runtimes_title")}</h2>
         <p>
-          Runtimes Java baixados pelo Aether a partir do índice
-          público da Mojang, guardados em{" "}
-          <code>&lt;diretório de dados&gt;/java/</code>. O jogo usa
-          o melhor Java detectado automaticamente; estes runtimes
-          entram nessa detecção. Baixar aqui evita instalar um JDK
-          manualmente.
+          {t("settings.runtimes_desc_prefix")}{" "}
+          <code>{t("settings.runtimes_desc_code")}</code>
+          {t("settings.runtimes_desc_suffix")}
         </p>
         {runtimesError && (
           <p style={{ color: "var(--error)" }}>
-            Não foi possível listar os runtimes: {runtimesError}
+            {t("settings.runtimes_list_error", { error: runtimesError })}
           </p>
         )}
         {runtimes.length === 0 && !runtimesError && (
-          <p>Nenhum runtime baixado ainda.</p>
+          <p>{t("settings.runtimes_empty")}</p>
         )}
         {runtimes.length > 0 && (
           <ul>
@@ -368,7 +355,7 @@ export function Settings() {
               <li key={`${runtime.component}/${runtime.version}`}>
                 {runtime.component} {runtime.version}
                 {runtime.version_major != null && (
-                  <> (Java {runtime.version_major})</>
+                  <> {t("settings.runtime_java_major", { major: runtime.version_major })}</>
                 )}{" "}
                 — <code>{runtime.java_executable}</code>
               </li>
@@ -384,28 +371,25 @@ export function Settings() {
               disabled={installingRuntime !== null}
             >
               {installingRuntime === component
-                ? `Baixando Java ${major}…`
-                : `Baixar Java ${major}`}
+                ? t("settings.runtime_downloading", { major })
+                : t("settings.runtime_download", { major })}
             </Button>
           ))}
         </div>
         {runtimeMessage && <p>{runtimeMessage}</p>}
         {runtimeError && (
           <p style={{ color: "var(--error)" }}>
-            Não foi possível baixar o runtime: {runtimeError}
+            {t("settings.runtime_download_error", { error: runtimeError })}
           </p>
         )}
       </div>
 
       <div className="card state-box" style={{ marginTop: 20 }}>
-        <h2>Diagnóstico</h2>
+        <h2>{t("settings.diagnostics_title")}</h2>
         <p>
-          Exporta um relatório JSON com as versões do launcher, do
-          Java e do sistema operacional, as instâncias e os jobs
-          recentes — útil para reportar um problema. O relatório{" "}
-          <strong>não inclui</strong> tokens, senhas, chaves de API
-          nem caminhos com o nome da sua pasta pessoal: esses dados
-          são removidos ou substituídos antes de escrever o arquivo.
+          {t("settings.diagnostics_desc_prefix")}{" "}
+          <strong>{t("settings.diagnostics_desc_strong")}</strong>
+          {t("settings.diagnostics_desc_suffix")}
         </p>
         <div className="modal-actions">
           <Button
@@ -413,13 +397,13 @@ export function Settings() {
             onClick={handleExportDiagnostics}
             disabled={diagBusy}
           >
-            Exportar diagnóstico
+            {t("settings.export_diagnostics")}
           </Button>
         </div>
-        {diagPath && <p>Diagnóstico salvo em {diagPath}</p>}
+        {diagPath && <p>{t("settings.diagnostics_saved", { path: diagPath })}</p>}
         {diagError && (
           <p style={{ color: "var(--error)" }}>
-            Não foi possível exportar o diagnóstico: {diagError}
+            {t("settings.diagnostics_error", { error: diagError })}
           </p>
         )}
       </div>

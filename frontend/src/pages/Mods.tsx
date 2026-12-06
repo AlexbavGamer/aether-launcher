@@ -7,6 +7,8 @@ import { Modal } from "../components/common/Modal";
 import { ModpackResultCard } from "../components/common/ModpackResultCard";
 import { PackIcon } from "../components/common/PackIcon";
 import { api, invokeErrorMessage } from "../services/tauri";
+import { useTranslation } from "../i18n";
+import type { TranslationVars } from "../i18n";
 import type {
   ModSearchResultDto,
   ModVersionDto,
@@ -27,9 +29,14 @@ function loaderLabel(loader: string): string {
   return LOADER_LABELS[loader] ?? loader;
 }
 
-function formatDownloads(count?: number | null): string {
+function formatDownloads(
+  count: number | null | undefined,
+  t: (key: string, vars?: TranslationVars) => string,
+): string {
   if (count == null) return "";
-  return `${count.toLocaleString("pt-BR")} downloads`;
+  return t("mods.downloads_count", {
+    count: count.toLocaleString("pt-BR"),
+  });
 }
 
 function formatSize(bytes: number): string {
@@ -68,6 +75,7 @@ function versionLabel(version: ModVersionDto): string {
  * modal as the Modpacks page).
  */
 export function Mods() {
+  const { t } = useTranslation();
   const { instances, status, error } = useInstances();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const selected =
@@ -229,7 +237,10 @@ export function Mods() {
         version.version_id,
       );
       setInstallMessage(
-        `"${installed.name}" instalado na instância "${selected.name}" e já aparece na lista acima.`,
+        t("mods.install_success", {
+          mod: installed.name,
+          instance: selected.name,
+        }),
       );
       setModsRefresh((n) => n + 1);
     } catch (err) {
@@ -244,26 +255,23 @@ export function Mods() {
 
   return (
     <div>
-      <p>Mods instalados por instância.</p>
-      {status === "loading" && <p>Carregando instâncias…</p>}
+      <p>{t("mods.title")}</p>
+      {status === "loading" && <p>{t("mods.loading_instances")}</p>}
       {status === "error" && (
         <p style={{ color: "var(--error)" }}>
-          Não foi possível listar as instâncias: {error}
+          {t("mods.list_instances_error", { error })}
         </p>
       )}
       {status === "empty" && (
         <div className="card state-box" style={{ marginTop: 20 }}>
-          <h2>Mods</h2>
-          <p>
-            Nenhuma instância ainda. Crie uma instância na Biblioteca
-            para gerenciar mods, resource packs, shaders e mundos.
-          </p>
+          <h2>{t("mods.empty_title")}</h2>
+          <p>{t("mods.empty_text")}</p>
         </div>
       )}
       {selected && (
         <div className="card" style={{ marginTop: 20 }}>
           <div className="form-field">
-            <label htmlFor="mods-instance">Instância</label>
+            <label htmlFor="mods-instance">{t("mods.instance_label")}</label>
             <select
               id="mods-instance"
               value={selected.id}
@@ -286,29 +294,26 @@ export function Mods() {
 
       {selected && (
         <section className="card" style={{ marginTop: 20 }}>
-          <h2>Buscar mods</h2>
+          <h2>{t("mods.search_title")}</h2>
           <p>
-            Busque mods no Modrinth e na CurseForge e instale direto
-            na instância selecionada (
+            {t("mods.search_intro_prefix")}
             <strong>
               {selected.name} — {selected.loader_label} {selected.game_version}
             </strong>
-            ). Os filtros já vêm da instância, porque o mod precisa
-            ser compatível com a versão do Minecraft e o loader dela.
+            {t("mods.search_intro_suffix")}
           </p>
 
           {instanceHasNoLoader && (
             <div className="card state-box">
               <AlertTriangle size={20} />
               <p>
-                <strong>Esta instância não tem loader.</strong> Mods
-                precisam de Fabric, Quilt, Forge ou NeoForge — instale
-                um loader na instância antes de instalar mods.
+                <strong>{t("mods.no_loader_strong")}</strong>{" "}
+                {t("mods.no_loader_text")}
               </p>
             </div>
           )}
 
-          <div className="toolbar" role="tablist" aria-label="Provedor">
+          <div className="toolbar" role="tablist" aria-label={t("mods.provider_label")}>
             {(["modrinth", "curseforge"] as Provider[]).map((kind) => (
               <Button
                 key={kind}
@@ -321,10 +326,10 @@ export function Mods() {
             ))}
             <span className="badge">
               {provider === "modrinth"
-                ? "Sem chave — API pública"
+                ? t("mods.badge_public")
                 : configured("curseforge")
-                  ? "API key configurada"
-                  : "API key não configurada"}
+                  ? t("mods.badge_key_configured")
+                  : t("mods.badge_key_missing")}
             </span>
           </div>
 
@@ -332,13 +337,14 @@ export function Mods() {
             <div className="card state-box">
               <AlertTriangle size={20} />
               <p>
-                <strong>CurseForge não configurado.</strong>{" "}
+                <strong>{t("mods.curseforge_blocked_strong")}</strong>{" "}
                 {notConfiguredReason("curseforge") ??
-                  "A pesquisa na CurseForge precisa de uma chave de API."}{" "}
-                Defina a variável de ambiente <code>CURSEFORGE_API_KEY</code> ou
-                a chave em <strong>Configurações</strong> (campo “Chave da
-                API CurseForge”) e reinicie o launcher — a chave só passa
-                a valer para as pesquisas depois do reinício.
+                  t("mods.curseforge_blocked_default_reason")}{" "}
+                {t("mods.curseforge_blocked_text_prefix")}
+                <code>CURSEFORGE_API_KEY</code>
+                {t("mods.curseforge_blocked_text_middle")}
+                <strong>{t("mods.curseforge_blocked_settings")}</strong>
+                {t("mods.curseforge_blocked_text_suffix")}
               </p>
             </div>
           )}
@@ -347,31 +353,31 @@ export function Mods() {
             <form onSubmit={handleSearch}>
               <div className="form-row">
                 <div className="form-field">
-                  <label htmlFor="mod-query">Buscar mods</label>
+                  <label htmlFor="mod-query">{t("mods.search_label")}</label>
                   <input
                     id="mod-query"
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
-                    placeholder="Ex.: JEI, sodium, create…"
+                    placeholder={t("mods.search_placeholder")}
                   />
                 </div>
                 <div className="form-field">
-                  <label htmlFor="mod-version">Versão do Minecraft</label>
+                  <label htmlFor="mod-version">{t("mods.game_version_label")}</label>
                   <input
                     id="mod-version"
                     value={gameVersion}
                     onChange={(e) => setGameVersion(e.target.value)}
-                    placeholder="Ex.: 1.21.1"
+                    placeholder={t("mods.game_version_placeholder")}
                   />
                 </div>
                 <div className="form-field">
-                  <label htmlFor="mod-loader">Loader</label>
+                  <label htmlFor="mod-loader">{t("mods.loader_label")}</label>
                   <select
                     id="mod-loader"
                     value={loader}
                     onChange={(e) => setLoader(e.target.value)}
                   >
-                    <option value="">Qualquer</option>
+                    <option value="">{t("mods.loader_any")}</option>
                     <option value="fabric">Fabric</option>
                     <option value="quilt">Quilt</option>
                     <option value="forge">Forge</option>
@@ -381,29 +387,29 @@ export function Mods() {
               </div>
               <div className="toolbar" style={{ marginTop: 0 }}>
                 <Button variant="primary" type="submit">
-                  <Search size={15} /> Buscar
+                  <Search size={15} /> {t("mods.search_button")}
                 </Button>
               </div>
             </form>
           )}
 
           {!curseforgeBlocked && listStatus === "loading" && (
-            <div className="card state-box">Buscando mods…</div>
+            <div className="card state-box">{t("mods.searching")}</div>
           )}
           {!curseforgeBlocked && listStatus === "error" && (
             <div className="card state-box error">
-              Não foi possível buscar mods: {listError}{" "}
+              {t("mods.search_error", { error: listError })}{" "}
               <Button
                 size="small"
                 onClick={() => void search(provider, query, gameVersion, loader)}
               >
-                Tentar novamente
+                {t("mods.retry")}
               </Button>
             </div>
           )}
           {!curseforgeBlocked && listStatus === "empty" && (
             <div className="card state-box">
-              Nenhum mod encontrado para essa busca. Tente outro termo ou remova os filtros.
+              {t("mods.search_empty")}
             </div>
           )}
           {!curseforgeBlocked && listStatus === "ready" && (
@@ -413,7 +419,7 @@ export function Mods() {
                   key={`${mod.provider}:${mod.project_id}`}
                   pack={mod}
                   onOpen={() => void handleSelectMod(mod)}
-                  labelContext="na página de mods"
+                  labelContext={t("mods.label_context")}
                 />
               ))}
             </div>
@@ -426,11 +432,11 @@ export function Mods() {
           <p>
             <PackIcon iconUrl={selectedMod.icon_url} name={selectedMod.name} size={24} />{" "}
             {selectedMod.provider === "modrinth" ? "Modrinth" : "CurseForge"}
-            {selectedMod.downloads != null && <> · {formatDownloads(selectedMod.downloads)}</>}
+            {selectedMod.downloads != null && <> · {formatDownloads(selectedMod.downloads, t)}</>}
           </p>
-          <p>{selectedMod.summary ?? "Sem descrição."}</p>
+          <p>{selectedMod.summary ?? t("mods.no_summary")}</p>
           <p>
-            Instalar em:{" "}
+            {t("mods.install_in")}{" "}
             <strong>
               {selected.name} — {selected.loader_label} {selected.game_version}
             </strong>
@@ -438,24 +444,24 @@ export function Mods() {
           {installMessage && <div className="card state-box">{installMessage}</div>}
           {installError && (
             <div className="card state-box error">
-              Não foi possível instalar: {installError}
+              {t("mods.install_error", { error: installError })}
             </div>
           )}
-          {versionsStatus === "loading" && <div className="card state-box">Carregando versões…</div>}
+          {versionsStatus === "loading" && <div className="card state-box">{t("mods.loading_versions")}</div>}
           {versionsStatus === "error" && (
             <div className="card state-box error">
-              Não foi possível carregar as versões: {versionsError}
+              {t("mods.versions_error", { error: versionsError })}
             </div>
           )}
           {versionsStatus === "empty" && (
             <div className="card state-box">
-              Nenhuma versão deste mod para os filtros atuais.
+              {t("mods.versions_empty")}
             </div>
           )}
           {versionsStatus === "ready" && (
             <>
               <div className="form-field">
-                <label htmlFor="mod-version-select">Versão</label>
+                <label htmlFor="mod-version-select">{t("mods.version_label")}</label>
                 <select
                   id="mod-version-select"
                   value={selectedModVersionId ?? ""}
@@ -469,19 +475,19 @@ export function Mods() {
                 </select>
               </div>
               <div className="modal-actions">
-                <Button onClick={handleCloseMod}>Fechar</Button>
+                <Button onClick={handleCloseMod}>{t("mods.close")}</Button>
                 <Button
                   variant="primary"
                   disabled={installing || !selectedModVersionId || instanceHasNoLoader}
                   onClick={() => void handleInstallMod()}
                   title={
                     instanceHasNoLoader
-                      ? "Esta instância não tem loader — instale um loader antes de instalar mods"
+                      ? t("mods.install_no_loader_title")
                       : undefined
                   }
                 >
                   <Download size={15} />{" "}
-                  {installing ? "Instalando…" : "Instalar na instância"}
+                  {installing ? t("mods.installing") : t("mods.install_button")}
                 </Button>
               </div>
             </>

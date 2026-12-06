@@ -1,6 +1,7 @@
 import { Search, User } from "lucide-react";
 import type { AccountDto } from "../../types";
 import { AccountAvatar } from "../common/AccountAvatar";
+import { useTranslation } from "../../i18n";
 
 /**
  * Top bar (mockup): centred search, the default Microsoft
@@ -20,6 +21,7 @@ export function Header({
   /** Default Microsoft account, if any. */
   account?: AccountDto | null;
 }) {
+  const { t } = useTranslation();
   return (
     <header className="header">
       <div className="header-search">
@@ -29,12 +31,12 @@ export function Header({
           type="search"
           value={query}
           onChange={(e) => onQueryChange(e.target.value)}
-          placeholder="Buscar instâncias, modpacks ou versões..."
-          aria-label="Buscar instâncias, modpacks ou versões"
+          placeholder={t("header.search_placeholder")}
+          aria-label={t("header.search_label")}
         />
         <kbd
           className="search-kbd"
-          title="Atalho: Ctrl+K (ou Cmd+K) foca a busca"
+          title={t("header.search_shortcut_hint")}
         >
           Ctrl K
         </kbd>
@@ -47,7 +49,7 @@ export function Header({
             <User size={18} />
           </span>
         )}
-        <span>{account?.minecraft_name ?? "Convidado"}</span>
+        <span>{account?.minecraft_name ?? t("header.guest")}</span>
       </div>
     </header>
   );

@@ -14,80 +14,25 @@ import { api, invokeErrorMessage } from "../services/tauri";
 import type {
   InstanceDto,
   ModpackSummaryDto,
-  ModpackVersionDto,
   ProviderStatusDto,
   ShareCodeDto,
 } from "../types";
 import { Button } from "../components/common/Button";
-import { Modal } from "../components/common/Modal";
 import { ModpackResultCard } from "../components/common/ModpackResultCard";
-import { PackIcon } from "../components/common/PackIcon";
+import { ModpackDetailModal } from "../components/search/ModpackDetailModal";
+import {
+  PROVIDER_LABELS,
+  PROVIDER_ORDER,
+} from "../components/common/providers";
+import type { ModpackProvider } from "../components/common/providers";
+import { useTranslation } from "../i18n";
 
-type Provider = "modrinth" | "curseforge" | "atlauncher" | "ftb" | "technic";
+type Provider = ModpackProvider;
 /// Export is only supported in the Modrinth (.mrpack) and
 /// CurseForge formats — ATLauncher, FTB and Technic publish
 /// no export format Aether can write.
 type ExportProvider = "modrinth" | "curseforge";
 type ListStatus = "loading" | "ready" | "error" | "empty";
-
-const PROVIDER_LABELS: Record<Provider, string> = {
-  modrinth: "Modrinth",
-  curseforge: "CurseForge",
-  atlauncher: "ATLauncher",
-  ftb: "FTB",
-  technic: "Technic",
-};
-
-const PROVIDER_ORDER: Provider[] = [
-  "modrinth",
-  "curseforge",
-  "atlauncher",
-  "ftb",
-  "technic",
-];
-
-const LOADER_LABELS: Record<string, string> = {
-  fabric: "Fabric",
-  quilt: "Quilt",
-  forge: "Forge",
-  neoforge: "NeoForge",
-};
-
-function formatDownloads(count?: number | null): string {
-  if (count == null) return "";
-  return `${count.toLocaleString("pt-BR")} downloads`;
-}
-
-function loaderLabel(loader: string): string {
-  return LOADER_LABELS[loader] ?? loader;
-}
-
-function formatSize(bytes: number): string {
-  if (bytes >= 1_048_576) {
-    return `${(bytes / 1_048_576).toLocaleString("pt-BR", { maximumFractionDigits: 1 })} MB`;
-  }
-  return `${(bytes / 1024).toLocaleString("pt-BR", { maximumFractionDigits: 0 })} KB`;
-}
-
-/**
- * One-line label for a version in the version selector
- * (CurseForge style): number, Minecraft versions, loaders and
- * the archive size — all from the provider's data.
- */
-function versionLabel(version: ModpackVersionDto): string {
-  const parts = [version.version_number];
-  if (version.game_versions.length > 0) {
-    parts.push(`Minecraft ${version.game_versions.join(", ")}`);
-  }
-  if (version.loaders.length > 0) {
-    parts.push(version.loaders.map(loaderLabel).join(", "));
-  }
-  const size = version.files[0]?.size;
-  if (size != null) {
-    parts.push(formatSize(size));
-  }
-  return parts.join(" — ");
-}
 
 /**
  * Modpacks (Fase 6): real search on Modrinth and CurseForge,
@@ -97,6 +42,7 @@ function versionLabel(version: ModpackVersionDto): string {
  * shows its honest "not configured" state instead of a search.
  */
 export function Modpacks() {
+  const { t } = useTranslation();
   const [provider, setProvider] = useState<Provider>("modrinth");
   const [providerStatus, setProviderStatus] = useState<ProviderStatusDto[]>([]);
   const [query, setQuery] = useState("");
@@ -107,13 +53,6 @@ export function Modpacks() {
   const [error, setError] = useState<string | null>(null);
 
   const [selected, setSelected] = useState<ModpackSummaryDto | null>(null);
-  const [versions, setVersions] = useState<ModpackVersionDto[]>([]);
-  const [versionsStatus, setVersionsStatus] = useState<ListStatus>("loading");
-  const [versionsError, setVersionsError] = useState<string | null>(null);
-  const [selectedVersionId, setSelectedVersionId] = useState<string | null>(null);
-  const [installing, setInstalling] = useState(false);
-  const [installMessage, setInstallMessage] = useState<string | null>(null);
-  const [installError, setInstallError] = useState<string | null>(null);
 
   const [zipPath, setZipPath] = useState("");
   const [zipMessage, setZipMessage] = useState<string | null>(null);
@@ -211,84 +150,9 @@ export function Modpacks() {
   }
 
   async function handleSelect(pack: ModpackSummaryDto) {
+    // The detail modal (shared with the Ctrl+K palette) loads
+    // the versions and handles the install itself.
     setSelected(pack);
-    setVersions([]);
-    setVersionsStatus("loading");
-    setVersionsError(null);
-    setSelectedVersionId(null);
-    setInstallMessage(null);
-    setInstallError(null);
-    // T-1: full project details (icon, summary, downloads) come
-    // from `get_modpack_project`, not just the search hit.
-    void api
-      .getModpackProject(pack.provider, pack.project_id)
-      .then((details) => {
-        setSelected((current) =>
-          current !== null &&
-          current.provider === details.provider &&
-          current.project_id === details.project_id
-            ? details
-            : current,
-        );
-      })
-      .catch(() => {
-        // Search data is enough to list versions; keep it.
-      });
-    try {
-      const data = await api.getModpackVersions(
-        pack.provider,
-        pack.project_id,
-        gameVersion.trim() || null,
-        loader || null,
-      );
-      setVersions(data);
-      setVersionsStatus(data.length === 0 ? "empty" : "ready");
-      // Newest first (the provider returns them that way): the
-      // latest version is pre-selected in the version selector.
-      setSelectedVersionId(data.length > 0 ? data[0].version_id : null);
-    } catch (err) {
-      setVersionsError(invokeErrorMessage(err));
-      setVersionsStatus("error");
-    }
-  }
-
-  function handleCloseDetail() {
-    setSelected(null);
-    setVersions([]);
-    setVersionsStatus("loading");
-    setVersionsError(null);
-    setSelectedVersionId(null);
-    setInstallMessage(null);
-    setInstallError(null);
-  }
-
-  async function handleInstall() {
-    if (!selected || !selectedVersionId) return;
-    const version = versions.find((v) => v.version_id === selectedVersionId);
-    if (!version) return;
-    setInstalling(true);
-    setInstallMessage(null);
-    setInstallError(null);
-    try {
-      const job = await api.importModpack({
-        source: {
-          type: "provider",
-          provider: version.provider,
-          project_id: version.project_id,
-          version_id: version.version_id,
-        },
-        name: selected.name,
-      });
-      setInstallMessage(
-        `Importação iniciada: a instância "${selected.name}" está sendo criada ` +
-          `(job ${job.id.slice(0, 8)}…). Acompanhe o progresso em Downloads; ` +
-          `quando terminar, ela aparece na Biblioteca.`,
-      );
-    } catch (err) {
-      setInstallError(invokeErrorMessage(err));
-    } finally {
-      setInstalling(false);
-    }
   }
 
   async function handlePickZip() {
@@ -313,7 +177,7 @@ export function Modpacks() {
     e.preventDefault();
     const path = zipPath.trim();
     if (!path) {
-      setZipError("Escolha um arquivo .mrpack ou .zip primeiro.");
+      setZipError(t("modpacks.choose_file_first"));
       return;
     }
     setZipBusy(true);
@@ -324,8 +188,7 @@ export function Modpacks() {
         source: { type: "zip", zip_path: path },
       });
       setZipMessage(
-        `Importação iniciada (job ${job.id.slice(0, 8)}…). Acompanhe o progresso em Downloads; ` +
-          `quando terminar, a nova instância aparece na Biblioteca.`,
+        t("modpacks.import_started", { job: job.id.slice(0, 8) }),
       );
       setZipPath("");
     } catch (err) {
@@ -338,7 +201,7 @@ export function Modpacks() {
   async function handleExportShareInstance(e: React.FormEvent) {
     e.preventDefault();
     if (!shareInstanceId) {
-      setExportError("Escolha uma instância importada de um modpack.");
+      setExportError(t("modpacks.choose_instance_first"));
       return;
     }
     setExportBusy(true);
@@ -347,9 +210,9 @@ export function Modpacks() {
     try {
       const out = await api.exportModpack(shareInstanceId, exportProvider);
       setExportMessage(
-        `Modpack exportado para ${out.path}` +
+        t("modpacks.exported_to", { path: out.path }) +
           (out.skipped.length > 0
-            ? ` — ${out.skipped.length} arquivo(s) não puderam ser representados nesse formato.`
+            ? t("modpacks.export_skipped", { count: out.skipped.length })
             : ""),
       );
     } catch (err) {
@@ -362,7 +225,7 @@ export function Modpacks() {
   async function handleGenerateShareCode(e: React.FormEvent) {
     e.preventDefault();
     if (!shareInstanceId) {
-      setShareError("Escolha uma instância importada de um modpack.");
+      setShareError(t("modpacks.choose_instance_first"));
       return;
     }
     setShareBusy(true);
@@ -398,7 +261,7 @@ export function Modpacks() {
     e.preventDefault();
     const code = shareCode.trim();
     if (!code) {
-      setShareCodeError("Cole um código de compartilhamento ou um link aether://.");
+      setShareCodeError(t("modpacks.import_code_empty"));
       return;
     }
     setShareCodeBusy(true);
@@ -407,8 +270,7 @@ export function Modpacks() {
     try {
       const job = await api.importModpackFromCode(code, shareCodeName.trim() || null);
       setShareCodeMessage(
-        `Importação iniciada (job ${job.id.slice(0, 8)}…). Acompanhe o progresso em Downloads; ` +
-          `quando terminar, a nova instância aparece na Biblioteca.`,
+        t("modpacks.import_started", { job: job.id.slice(0, 8) }),
       );
       setShareCode("");
       setShareCodeName("");
@@ -424,11 +286,10 @@ export function Modpacks() {
   return (
     <div>
       <p>
-        Descoberta e importação de modpacks — dados reais de Modrinth, CurseForge, ATLauncher,
-        FTB e Technic.
+        {t("modpacks.intro")}
       </p>
 
-      <div className="toolbar" role="tablist" aria-label="Provedor">
+      <div className="toolbar" role="tablist" aria-label={t("modpacks.provider_label")}>
         {PROVIDER_ORDER.map((kind) => (
           <Button
             key={kind}
@@ -442,9 +303,9 @@ export function Modpacks() {
         <span className="badge">
           {provider === "curseforge"
             ? configured("curseforge")
-              ? "API key configurada"
-              : "API key não configurada"
-            : "Sem chave — API pública"}
+              ? t("modpacks.api_key_configured")
+              : t("modpacks.api_key_not_configured")
+            : t("modpacks.public_api")}
         </span>
       </div>
 
@@ -452,15 +313,14 @@ export function Modpacks() {
         <div className="card state-box">
           <AlertTriangle size={20} />
           <p>
-            <strong>CurseForge não configurado.</strong>{" "}
+            <strong>{t("modpacks.curseforge_blocked_title")}</strong>{" "}
             {notConfiguredReason("curseforge") ??
-              "A pesquisa na CurseForge precisa de uma chave de API."}{" "}
-            Defina a variável de ambiente <code>CURSEFORGE_API_KEY</code> ou
-            a chave em <strong>Configurações</strong> (campo “Chave da
-            API CurseForge”) e reinicie o launcher — a chave só passa
-            a valer para as pesquisas depois do reinício. A
-            importação de arquivos .zip continua funcionando sem a
-            chave.
+              t("modpacks.curseforge_needs_key")}{" "}
+            {t("modpacks.curseforge_blocked_before")}{" "}
+            <code>CURSEFORGE_API_KEY</code>{" "}
+            {t("modpacks.curseforge_blocked_middle")}{" "}
+            <strong>{t("mods.curseforge_blocked_settings")}</strong>{" "}
+            {t("modpacks.curseforge_blocked_after")}
           </p>
         </div>
       )}
@@ -469,31 +329,31 @@ export function Modpacks() {
         <form onSubmit={handleSearch}>
           <div className="form-row">
             <div className="form-field">
-              <label htmlFor="modpack-query">Buscar modpacks</label>
+              <label htmlFor="modpack-query">{t("modpacks.search_label")}</label>
               <input
                 id="modpack-query"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Ex.: ATM, Better Minecraft, skyblock…"
+                placeholder={t("modpacks.search_placeholder")}
               />
             </div>
             <div className="form-field">
-              <label htmlFor="modpack-version">Versão do Minecraft</label>
+              <label htmlFor="modpack-version">{t("modpacks.game_version_label")}</label>
               <input
                 id="modpack-version"
                 value={gameVersion}
                 onChange={(e) => setGameVersion(e.target.value)}
-                placeholder="Ex.: 1.21.1"
+                placeholder={t("modpacks.game_version_placeholder")}
               />
             </div>
             <div className="form-field">
-              <label htmlFor="modpack-loader">Loader</label>
+              <label htmlFor="modpack-loader">{t("modpacks.loader_label")}</label>
               <select
                 id="modpack-loader"
                 value={loader}
                 onChange={(e) => setLoader(e.target.value)}
               >
-                <option value="">Qualquer</option>
+                <option value="">{t("modpacks.loader_any")}</option>
                 <option value="fabric">Fabric</option>
                 <option value="quilt">Quilt</option>
                 <option value="forge">Forge</option>
@@ -503,26 +363,26 @@ export function Modpacks() {
           </div>
           <div className="toolbar" style={{ marginTop: 0 }}>
             <Button variant="primary" type="submit">
-              <Search size={15} /> Buscar
+              <Search size={15} /> {t("modpacks.search_button")}
             </Button>
           </div>
         </form>
       )}
 
       {!curseforgeBlocked && status === "loading" && (
-        <div className="card state-box">Buscando modpacks…</div>
+        <div className="card state-box">{t("modpacks.searching")}</div>
       )}
       {!curseforgeBlocked && status === "error" && (
         <div className="card state-box error">
-          Não foi possível buscar modpacks: {error}{" "}
+          {t("modpacks.search_failed", { error: error ?? "" })}{" "}
           <Button size="small" onClick={() => void search(provider, query, gameVersion, loader)}>
-            Tentar novamente
+            {t("modpacks.retry")}
           </Button>
         </div>
       )}
       {!curseforgeBlocked && status === "empty" && (
         <div className="card state-box">
-          Nenhum modpack encontrado para essa busca. Tente outro termo ou remova os filtros.
+          {t("modpacks.search_empty")}
         </div>
       )}
       {!curseforgeBlocked && status === "ready" && (
@@ -538,121 +398,76 @@ export function Modpacks() {
       )}
 
       {selected && (
-        <Modal title={selected.name} onClose={handleCloseDetail} wide>
-          <p>
-            <PackIcon iconUrl={selected.icon_url} name={selected.name} size={24} />{" "}
-            {PROVIDER_LABELS[selected.provider as Provider] ?? selected.provider}
-            {selected.downloads != null && <> · {formatDownloads(selected.downloads)}</>}
-          </p>
-          <p>{selected.summary ?? "Sem descrição."}</p>
-          {installMessage && <div className="card state-box">{installMessage}</div>}
-          {installError && (
-            <div className="card state-box error">Não foi possível importar: {installError}</div>
-          )}
-          {versionsStatus === "loading" && <div className="card state-box">Carregando versões…</div>}
-          {versionsStatus === "error" && (
-            <div className="card state-box error">
-              Não foi possível carregar as versões: {versionsError}
-            </div>
-          )}
-          {versionsStatus === "empty" && (
-            <div className="card state-box">
-              Nenhuma versão deste modpack para os filtros atuais.
-            </div>
-          )}
-          {versionsStatus === "ready" && (
-            <>
-              <div className="form-field">
-                <label htmlFor="modpack-version-select">Versão</label>
-                <select
-                  id="modpack-version-select"
-                  value={selectedVersionId ?? ""}
-                  onChange={(e) => setSelectedVersionId(e.target.value)}
-                >
-                  {versions.map((version) => (
-                    <option key={version.version_id} value={version.version_id}>
-                      {versionLabel(version)}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="modal-actions">
-                <Button onClick={handleCloseDetail}>Fechar</Button>
-                <Button
-                  variant="primary"
-                  disabled={installing || !selectedVersionId}
-                  onClick={() => void handleInstall()}
-                >
-                  <Download size={15} />{" "}
-                  {installing ? "Iniciando…" : "Instalar em nova instância"}
-                </Button>
-              </div>
-            </>
-          )}
-        </Modal>
+        <ModpackDetailModal
+          pack={selected}
+          gameVersion={gameVersion}
+          loader={loader}
+          onClose={() => setSelected(null)}
+        />
       )}
 
       <section className="card" style={{ marginTop: 20 }}>
-        <h2>Importar de arquivo</h2>
+        <h2>{t("modpacks.import_file_title")}</h2>
         <p>
-          Importe um modpack já baixado: um arquivo Modrinth (<code>.mrpack</code>) ou um ZIP de
-          exportação CurseForge (<code>.zip</code> com <code>manifest.json</code>). O arquivo é
-          inspecionado antes de extrair; arquivos que o manifesto referencia mas que não podem ser
-          baixados (por exemplo, arquivos CurseForge sem a chave de API configurada) são listados
-          na instância em vez de interromper a importação.
+          {t("modpacks.import_file_before")}
+          <code>.mrpack</code>
+          {t("modpacks.import_file_middle1")}
+          <code>.zip</code>
+          {t("modpacks.import_file_middle2")}
+          <code>manifest.json</code>
+          {t("modpacks.import_file_after")}
         </p>
         <form onSubmit={handleImportZip}>
           <div className="toolbar">
             <Button onClick={() => void handlePickZip()}>
-              <Upload size={15} /> Escolher arquivo…
+              <Upload size={15} /> {t("modpacks.choose_file")}
             </Button>
             {(pickerFailed || zipPath) && (
               <input
                 value={zipPath}
                 onChange={(e) => setZipPath(e.target.value)}
-                placeholder="/caminho/para/modpack.mrpack"
-                aria-label="Caminho do arquivo do modpack"
+                placeholder={t("modpacks.zip_path_placeholder")}
+                aria-label={t("modpacks.zip_path_label")}
                 style={{ flex: 1 }}
               />
             )}
           </div>
-          {zipPath && <p>Arquivo: {zipPath}</p>}
+          {zipPath && <p>{t("modpacks.chosen_file", { path: zipPath })}</p>}
           {zipMessage && <div className="card state-box">{zipMessage}</div>}
           {zipError && <div className="card state-box error">{zipError}</div>}
           <div className="toolbar" style={{ marginTop: 0 }}>
             <Button variant="primary" type="submit" disabled={zipBusy || !zipPath.trim()}>
-              {zipBusy ? "Importando…" : "Importar em nova instância"}
+              {zipBusy ? t("modpacks.importing") : t("modpacks.import_button")}
             </Button>
           </div>
         </form>
       </section>
 
       <section className="card" style={{ marginTop: 20 }}>
-        <h2>Compartilhar modpack</h2>
+        <h2>{t("modpacks.share_title")}</h2>
         <p>
-          Gere um código (e um link <code>aether://modpack?code=…</code>) para uma instância
-          importada de um modpack, sem servidor: quem receber o código importa o mesmo pacote
-          em uma nova instância. O código leva apenas o nome do pacote, a versão do Minecraft,
-          o loader e a lista de arquivos — <strong>configurações e arquivos personalizados
-          (overrides) não vão no código</strong>. Para fidelidade total, use a exportação{" "}
+          {t("modpacks.share_before")}
+          <code>aether://modpack?code=…</code>
+          {t("modpacks.share_middle")}
+          <strong>{t("modpacks.share_strong")}</strong>
+          {t("modpacks.share_after")}
           <code>.mrpack</code>.
         </p>
         {shareableInstances.length === 0 ? (
           <div className="card state-box">
-            Nenhuma instância importada de um modpack ainda. Importe um modpack (por busca,
-            por arquivo ou por código) para poder compartilhá-lo.
+            {t("modpacks.share_none")}
           </div>
         ) : (
           <form onSubmit={handleGenerateShareCode}>
             <div className="form-row">
               <div className="form-field">
-                <label htmlFor="share-instance">Instância do modpack</label>
+                <label htmlFor="share-instance">{t("modpacks.share_instance_label")}</label>
                 <select
                   id="share-instance"
                   value={shareInstanceId}
                   onChange={(e) => setShareInstanceId(e.target.value)}
                 >
-                  <option value="">Escolher…</option>
+                  <option value="">{t("modpacks.choose")}</option>
                   {shareableInstances.map((instance) => (
                     <option key={instance.id} value={instance.id}>
                       {instance.modpack_name ?? instance.name} — Minecraft{" "}
@@ -664,18 +479,18 @@ export function Modpacks() {
             </div>
             <div className="toolbar" style={{ marginTop: 0 }}>
               <Button variant="primary" type="submit" disabled={shareBusy || !shareInstanceId}>
-                <Share2 size={15} /> {shareBusy ? "Gerando…" : "Gerar código de compartilhamento"}
+                <Share2 size={15} /> {shareBusy ? t("modpacks.generating") : t("modpacks.generate_code")}
               </Button>
             </div>
           </form>
         )}
         {shareError && (
-          <div className="card state-box error">Não foi possível gerar o código: {shareError}</div>
+          <div className="card state-box error">{t("modpacks.generate_failed", { error: shareError })}</div>
         )}
         <form onSubmit={handleExportShareInstance} style={{ marginTop: 12 }}>
           <div className="form-row">
             <div className="form-field">
-              <label htmlFor="export-provider">Exportar como</label>
+              <label htmlFor="export-provider">{t("modpacks.export_as_label")}</label>
               <select
                 id="export-provider"
                 value={exportProvider}
@@ -689,19 +504,23 @@ export function Modpacks() {
           <div className="toolbar" style={{ marginTop: 0 }}>
             <Button variant="default" type="submit" disabled={exportBusy || !shareInstanceId}>
               <Download size={15} />{" "}
-              {exportBusy ? "Exportando…" : "Exportar modpack"}
+              {exportBusy ? t("modpacks.exporting") : t("modpacks.export_button")}
             </Button>
           </div>
         </form>
         {exportMessage && <div className="card state-box">{exportMessage}</div>}
         {exportError && (
-          <div className="card state-box error">Não foi possível exportar: {exportError}</div>
+          <div className="card state-box error">{t("modpacks.export_failed", { error: exportError })}</div>
         )}
         {shareOutcome && (
           <div style={{ marginTop: 12 }}>
             <p>
-              Código com {shareOutcome.file_count}{" "}
-              {shareOutcome.file_count === 1 ? "arquivo" : "arquivos"}.
+              {t(
+                shareOutcome.file_count === 1
+                  ? "modpacks.share_file_count_one"
+                  : "modpacks.share_file_count_other",
+                { count: shareOutcome.file_count },
+              )}
             </p>
             {shareOutcome.warnings.map((warning) => (
               <div key={warning} className="card state-box">
@@ -710,7 +529,7 @@ export function Modpacks() {
               </div>
             ))}
             <div className="form-field">
-              <label htmlFor="share-code">Código</label>
+              <label htmlFor="share-code">{t("modpacks.code_label")}</label>
               <textarea
                 id="share-code"
                 readOnly
@@ -722,62 +541,62 @@ export function Modpacks() {
             <div className="toolbar">
               <Button onClick={() => void copyText(shareOutcome.code, "code")}>
                 {copied === "code" ? <Check size={15} /> : <Copy size={15} />}{" "}
-                {copied === "code" ? "Copiado!" : "Copiar código"}
+                {copied === "code" ? t("modpacks.copied") : t("modpacks.copy_code")}
               </Button>
               <Button onClick={() => void copyText(shareOutcome.link, "link")}>
                 {copied === "link" ? <Check size={15} /> : <Link2 size={15} />}{" "}
-                {copied === "link" ? "Copiado!" : "Copiar link"}
+                {copied === "link" ? t("modpacks.copied") : t("modpacks.copy_link")}
               </Button>
             </div>
             <p>
-              Link: <code>{shareOutcome.link}</code>
+              {t("modpacks.link_label")} <code>{shareOutcome.link}</code>
             </p>
           </div>
         )}
       </section>
 
       <section className="card" style={{ marginTop: 20 }}>
-        <h2>Importar por código</h2>
+        <h2>{t("modpacks.import_code_title")}</h2>
         <p>
-          Cole um código de compartilhamento (<code>AETHER1-…</code>) ou um link{" "}
-          <code>aether://modpack?code=…</code> recebido de outra pessoa. O código é validado
-          antes de criar a instância; um código inválido não deixa instância órfã. A
-          importação instala o jogo, o loader e os arquivos do pacote em uma nova instância,
-          como na importação por arquivo — mas sem os overrides do pacote original.
+          {t("modpacks.import_code_before")}
+          <code>AETHER1-…</code>
+          {t("modpacks.import_code_middle")}
+          <code>aether://modpack?code=…</code>
+          {t("modpacks.import_code_after")}
         </p>
         <form onSubmit={handleImportShareCode}>
           <div className="form-row">
             <div className="form-field">
-              <label htmlFor="import-code">Código ou link</label>
+              <label htmlFor="import-code">{t("modpacks.import_code_label")}</label>
               <textarea
                 id="import-code"
                 value={shareCode}
                 onChange={(e) => setShareCode(e.target.value)}
-                placeholder="AETHER1-… ou aether://modpack?code=…"
+                placeholder={t("modpacks.import_code_placeholder")}
                 rows={3}
                 style={{ width: "100%" }}
               />
             </div>
             <div className="form-field">
-              <label htmlFor="import-code-name">Nome da instância (opcional)</label>
+              <label htmlFor="import-code-name">{t("modpacks.instance_name_label")}</label>
               <input
                 id="import-code-name"
                 value={shareCodeName}
                 onChange={(e) => setShareCodeName(e.target.value)}
-                placeholder="Padrão: nome do pacote"
+                placeholder={t("modpacks.instance_name_placeholder")}
               />
             </div>
           </div>
           {shareCodeMessage && <div className="card state-box">{shareCodeMessage}</div>}
           {shareCodeError && (
             <div className="card state-box error">
-              Não foi possível importar: {shareCodeError}
+              {t("modpacks.import_failed", { error: shareCodeError })}
             </div>
           )}
           <div className="toolbar" style={{ marginTop: 0 }}>
             <Button variant="primary" type="submit" disabled={shareCodeBusy || !shareCode.trim()}>
               <Download size={15} />{" "}
-              {shareCodeBusy ? "Importando…" : "Importar em nova instância"}
+              {shareCodeBusy ? t("modpacks.importing") : t("modpacks.import_button")}
             </Button>
           </div>
         </form>

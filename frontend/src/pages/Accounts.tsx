@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Check, Copy, RefreshCw, Trash2, UserPlus } from "lucide-react";
 import { api, invokeErrorMessage } from "../services/tauri";
+import { useTranslation } from "../i18n";
 import { AccountAvatar } from "../components/common/AccountAvatar";
 import type { AccountDto, DeviceCodeStartDto, LoginStartDto } from "../types";
 
@@ -28,6 +29,7 @@ import type { AccountDto, DeviceCodeStartDto, LoginStartDto } from "../types";
  * (https://aka.ms/mce-reviewappid) and that is not a launcher bug.
  */
 export function Accounts() {
+  const { t } = useTranslation();
   const [accounts, setAccounts] = useState<AccountDto[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -68,7 +70,7 @@ export function Accounts() {
       // cancelled or times out.
       const account = await api.finishAccountLogin();
       setLogin(null);
-      setLoginSuccess(`Conta ${account.minecraft_name} adicionada.`);
+      setLoginSuccess(t("accounts.login_success", { name: account.minecraft_name }));
       await refresh();
     } catch (err) {
       const message = invokeErrorMessage(err);
@@ -114,7 +116,7 @@ export function Accounts() {
       // expires (usually 15 minutes).
       const account = await api.finishDeviceCodeLogin();
       setDeviceCode(null);
-      setLoginSuccess(`Conta ${account.minecraft_name} adicionada.`);
+      setLoginSuccess(t("accounts.login_success", { name: account.minecraft_name }));
       await refresh();
     } catch (err) {
       const message = invokeErrorMessage(err);
@@ -163,7 +165,7 @@ export function Accounts() {
       await api.openUrl(url);
     } catch (err) {
       setError(
-        `Não foi possível abrir o navegador (${invokeErrorMessage(err)}). Copie o link e abra manualmente.`,
+        t("accounts.open_browser_error", { error: invokeErrorMessage(err) }),
       );
     }
   }
@@ -194,7 +196,7 @@ export function Accounts() {
   }
 
   async function handleRemove(id: string, name: string) {
-    if (!window.confirm(`Remover a conta ${name}? O login será apagado deste computador.`)) {
+    if (!window.confirm(t("accounts.remove_confirm", { name }))) {
       return;
     }
     setBusy(`remove-${id}`);
@@ -210,17 +212,13 @@ export function Accounts() {
 
   return (
     <div>
-      <p>Contas Microsoft.</p>
+      <p>{t("accounts.title")}</p>
 
       {awaitingApproval && (
         <div className="card state-box" style={{ marginTop: 20 }}>
-          <h2>Aguardando aprovação da Microsoft</h2>
+          <h2>{t("accounts.approval_title")}</h2>
           <p>
-            O login chegou até o Minecraft Services, mas a API
-            respondeu 403: o app Aether Launcher ainda não foi
-            aprovado pela Microsoft/Mojang para a API do Minecraft.
-            Isso não é um erro do launcher. A aprovação é solicitada
-            em{" "}
+            {t("accounts.approval_text_prefix")}{" "}
             <a
               href="#"
               onClick={(e) => {
@@ -228,39 +226,33 @@ export function Accounts() {
                 void handleOpenUrl("https://aka.ms/mce-reviewappid");
               }}
             >
-              aka.ms/mce-reviewappid
+              {t("accounts.approval_text_link")}
             </a>{" "}
-            e, quando for concedida, o mesmo login passa a funcionar
-            sem nenhuma mudança no launcher.
+            {t("accounts.approval_text_suffix")}
           </p>
         </div>
       )}
 
       {error && (
         <div className="card state-box error" style={{ marginTop: 20 }}>
-          <h2>Não foi possível concluir</h2>
+          <h2>{t("accounts.error_title")}</h2>
           <p>{error}</p>
         </div>
       )}
 
       {loginSuccess && (
         <div className="card state-box" style={{ marginTop: 20 }}>
-          <h2>Login concluído</h2>
+          <h2>{t("accounts.success_title")}</h2>
           <p>{loginSuccess}</p>
         </div>
       )}
 
       <div className="card" style={{ marginTop: 20 }}>
-        <h2>Contas</h2>
+        <h2>{t("accounts.list_title")}</h2>
         {loading ? (
-          <p>Carregando contas…</p>
+          <p>{t("accounts.loading")}</p>
         ) : accounts.length === 0 ? (
-          <p>
-            Nenhuma conta conectada. Sem uma conta, o jogo lança em
-            modo offline (jogador “Player”) e servidores que exigem
-            autenticação vão recusar a sessão. O topo mostra
-            “Convidado” até uma conta ser adicionada.
-          </p>
+          <p>{t("accounts.empty")}</p>
         ) : (
           <ul style={{ listStyle: "none", padding: 0, margin: 0 }}>
             {accounts.map((account) => (
@@ -277,17 +269,17 @@ export function Accounts() {
                 <AccountAvatar account={account} size={48} />
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <strong>{account.minecraft_name}</strong>{" "}
-                  {account.is_default && <span className="badge">Padrão</span>}
+                  {account.is_default && <span className="badge">{t("accounts.badge_default")}</span>}
                   {account.status === "refresh_failed" && (
-                    <span className="badge error">Falha ao renovar</span>
+                    <span className="badge error">{t("accounts.badge_refresh_failed")}</span>
                   )}
                   <div style={{ opacity: 0.75, fontSize: 13 }}>
-                    Microsoft · UUID {account.minecraft_uuid}
+                    {t("accounts.microsoft_uuid", { uuid: account.minecraft_uuid })}
                   </div>
                   <div style={{ opacity: 0.75, fontSize: 13 }}>
                     {account.status === "active"
-                      ? "Autenticada"
-                      : "A renovação do login falhou — entre de novo ou remova a conta."}
+                      ? t("accounts.status_active")
+                      : t("accounts.status_refresh_failed")}
                   </div>
                 </div>
                 <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
@@ -297,7 +289,7 @@ export function Accounts() {
                       disabled={busy !== null}
                       onClick={() => void handleSetDefault(account.id)}
                     >
-                      <Check size={14} /> Usar como padrão
+                      <Check size={14} /> {t("accounts.use_as_default")}
                     </button>
                   )}
                   <button
@@ -305,14 +297,14 @@ export function Accounts() {
                     disabled={busy !== null}
                     onClick={() => void handleRefresh(account.id)}
                   >
-                    <RefreshCw size={14} /> Renovar
+                    <RefreshCw size={14} /> {t("accounts.refresh")}
                   </button>
                   <button
                     className="btn btn-small btn-danger"
                     disabled={busy !== null}
                     onClick={() => void handleRemove(account.id, account.minecraft_name)}
                   >
-                    <Trash2 size={14} /> Remover
+                    <Trash2 size={14} /> {t("accounts.remove")}
                   </button>
                 </div>
               </li>
@@ -326,22 +318,22 @@ export function Accounts() {
             disabled={busy !== null}
             onClick={() => void handleBegin()}
           >
-            <UserPlus size={16} /> Entrar pelo navegador
+            <UserPlus size={16} /> {t("accounts.login_browser")}
           </button>
           <button
             className="btn"
             disabled={busy !== null}
             onClick={() => void handleBeginDeviceCode()}
           >
-            Entrar com código
+            {t("accounts.login_device_code")}
           </button>
         </div>
 
         {deviceCode && (
           <div className="card state-box" style={{ marginTop: 20 }}>
-            <h2>Entrar com código</h2>
+            <h2>{t("accounts.login_device_code")}</h2>
             <p>
-              Em outro aparelho (ou em outra aba do navegador), abra{" "}
+              {t("accounts.device_code_text_prefix")}{" "}
               <a
                 href="#"
                 onClick={(e) => {
@@ -349,11 +341,9 @@ export function Accounts() {
                   void handleOpenUrl(deviceCode.verification_uri_complete);
                 }}
               >
-                microsoft.com/link
+                {t("accounts.device_code_text_link")}
               </a>{" "}
-              e digite o código abaixo. O login completa sozinho
-              quando você autorizar — não precisa copiar nada para
-              cá.
+              {t("accounts.device_code_text_suffix")}
             </p>
             <div
               style={{
@@ -369,9 +359,12 @@ export function Accounts() {
               {deviceCode.user_code}
             </div>
             <p style={{ textAlign: "center", opacity: 0.75, fontSize: 13 }}>
-              O código expira em{" "}
-              {Math.max(1, Math.round(deviceCode.expires_in / 60))}{" "}
-              minutos.
+              {(() => {
+                const minutes = Math.max(1, Math.round(deviceCode.expires_in / 60));
+                return minutes === 1
+                  ? t("accounts.device_code_expires.one")
+                  : t("accounts.device_code_expires.other", { minutes });
+              })()}
             </p>
             <div
               style={{
@@ -387,39 +380,31 @@ export function Accounts() {
                   void handleOpenUrl(deviceCode.verification_uri_complete)
                 }
               >
-                Abrir microsoft.com/link
+                {t("accounts.open_device_code_link")}
               </button>
               <button className="btn" onClick={() => void handleCopyCode()}>
-                <Copy size={14} /> {codeCopied ? "Copiado!" : "Copiar código"}
+                <Copy size={14} /> {codeCopied ? t("accounts.copied") : t("accounts.copy_code")}
               </button>
               <button
                 className="btn"
                 disabled={busy === null}
                 onClick={() => void handleCancelDeviceCode()}
               >
-                Cancelar login
+                {t("accounts.cancel_login")}
               </button>
             </div>
             <p style={{ marginTop: 12, opacity: 0.75, fontSize: 13 }}>
-              Aguardando a autorização… Se o código expirar ou a
-              autorização for negada, comece de novo com “Entrar com
-              código”. Use este método quando o login pelo navegador
-              não funcionar: ele não depende do endereço local.
+              {t("accounts.device_code_waiting")}
             </p>
           </div>
         )}
 
         {login && (
           <div className="card state-box" style={{ marginTop: 20 }}>
-            <h2>Aguardando a autenticação…</h2>
-            <p>
-              O login foi aberto no navegador. Entre com a conta
-              Microsoft e autorize o aplicativo; o launcher completa
-              o login sozinho quando você voltar — não precisa
-              copiar nada.
-            </p>
+            <h2>{t("accounts.waiting_auth_title")}</h2>
+            <p>{t("accounts.waiting_auth_text")}</p>
             <p style={{ wordBreak: "break-all", fontSize: 13 }}>
-              Se o navegador não abriu,{" "}
+              {t("accounts.browser_not_opened_prefix")}{" "}
               <a
                 href="#"
                 onClick={(e) => {
@@ -427,9 +412,9 @@ export function Accounts() {
                   void handleOpenUrl(login.auth_url);
                 }}
               >
-                clique aqui para abrir o login
+                {t("accounts.browser_not_opened_link")}
               </a>
-              .
+              {t("accounts.browser_not_opened_suffix")}
             </p>
             <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
               <button
@@ -437,18 +422,14 @@ export function Accounts() {
                 disabled={busy === null}
                 onClick={() => void handleCancelLogin()}
               >
-                Cancelar login
+                {t("accounts.cancel_login")}
               </button>
             </div>
           </div>
         )}
 
         <p style={{ marginTop: 20, opacity: 0.75, fontSize: 13 }}>
-          O refresh token fica guardado no armazenamento seguro do
-          sistema (Gerenciador de Credenciais / Chaves / Secret
-          Service) e nunca é exibido aqui. Remover a conta apaga o
-          login deste computador; a autorização no site da Microsoft
-          pode ser revogada em account.microsoft.com.
+          {t("accounts.footer_note")}
         </p>
       </div>
     </div>

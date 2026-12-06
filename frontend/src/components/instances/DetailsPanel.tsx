@@ -23,6 +23,7 @@ import {
   X,
 } from "lucide-react";
 import { api, invokeErrorMessage } from "../../services/tauri";
+import { useTranslation } from "../../i18n";
 import type {
   AccountDto,
   InstanceDto,
@@ -77,6 +78,7 @@ export function DetailsPanel({
   onChanged: () => void;
   onClose: () => void;
 }) {
+  const { t } = useTranslation();
   const [renaming, setRenaming] = useState(false);
   const [newName, setNewName] = useState(instance.name);
   const [busy, setBusy] = useState(false);
@@ -153,11 +155,16 @@ export function DetailsPanel({
     try {
       await api.setInstanceMemory(instance.id, minMb, maxMb);
       setMemoryMessage(
-        `Memória atualizada para ${formatMemoryMb(minMb)} – ${formatMemoryMb(maxMb)}.`,
+        t("details.memory_updated", {
+          min: formatMemoryMb(minMb),
+          max: formatMemoryMb(maxMb),
+        }),
       );
       onChanged();
     } catch (err: unknown) {
-      setMemoryMessage(`Falha ao aplicar: ${invokeErrorMessage(err)}`);
+      setMemoryMessage(
+        `${t("details.memory_apply_failed_prefix")} ${invokeErrorMessage(err)}`,
+      );
     } finally {
       setMemoryApplying(false);
     }
@@ -315,10 +322,13 @@ export function DetailsPanel({
     setExportMessage(null);
     try {
       const out = await api.exportModpack(instance.id, exportProvider);
-      setExportMessage(`Modpack exportado para ${out.path}`);
+      setExportMessage(t("details.modpack_exported", { path: out.path }));
       if (out.skipped.length > 0) {
         setExportMessage(
-          `Modpack exportado para ${out.path} — ${out.skipped.length} arquivo(s) não puderam ser representados nesse formato.`,
+          t("details.modpack_exported_skipped", {
+            path: out.path,
+            count: out.skipped.length,
+          }),
         );
       }
     } catch (err) {
@@ -335,7 +345,11 @@ export function DetailsPanel({
     try {
       const runtime = await api.installJavaRuntimeForInstance(instance.id);
       setRuntimeMessage(
-        `Runtime Java ${runtime.version} (${runtime.component}) baixado em ${runtime.path}. Para usá-lo nesta instância, escolha o executável dele no seletor acima.`,
+        t("details.runtime_downloaded", {
+          version: runtime.version,
+          component: runtime.component,
+          path: runtime.path,
+        }),
       );
       const data = await api.listJavaRuntimes();
       setRuntimes(data);
@@ -526,7 +540,7 @@ export function DetailsPanel({
     setBackupMessage(null);
     try {
       const copy = await api.duplicateInstance(instance.id);
-      setBackupMessage(`Cópia criada: “${copy.name}”.`);
+      setBackupMessage(t("details.copy_created", { name: copy.name }));
       onChanged();
     } catch (err) {
       setError(invokeErrorMessage(err));
@@ -541,7 +555,7 @@ export function DetailsPanel({
     setBackupMessage(null);
     try {
       const out = await api.backupInstance(instance.id);
-      setBackupMessage(`Backup salvo em ${out.path}`);
+      setBackupMessage(t("details.backup_saved", { path: out.path }));
     } catch (err) {
       setError(invokeErrorMessage(err));
     } finally {
@@ -554,7 +568,7 @@ export function DetailsPanel({
       const picked = await openDialog({
         multiple: false,
         directory: false,
-        filters: [{ name: "Backup", extensions: ["zip"] }],
+        filters: [{ name: t("details.backup_filter"), extensions: ["zip"] }],
       });
       if (typeof picked === "string" && picked.length > 0) {
         await handleRestore(picked);
@@ -567,7 +581,7 @@ export function DetailsPanel({
   async function handleRestore(zipPath: string) {
     const path = zipPath.trim();
     if (!path) {
-      setError("Escolha um arquivo de backup (.zip) primeiro.");
+      setError(t("details.choose_backup_first"));
       return;
     }
     setBusy(true);
@@ -576,7 +590,7 @@ export function DetailsPanel({
     try {
       const restored = await api.restoreInstance(path);
       setBackupMessage(
-        `Backup restaurado como “${restored.name}”. Instale o jogo nela para jogar — os arquivos do jogo não vão no backup.`,
+        t("details.backup_restored", { name: restored.name }),
       );
       setRestorePath("");
       setShowRestoreInput(false);
@@ -593,14 +607,14 @@ export function DetailsPanel({
   const canPlay =
     installed && !installing && !running && (isVanilla || loaderInstalled);
   const playDisabledReason = !installed
-    ? "Instale o jogo antes de jogar"
+    ? t("details.play_disabled_install_game")
     : !isVanilla && !loaderInstalled
-      ? "Instale o loader antes de jogar"
+      ? t("details.play_disabled_install_loader")
       : running
-        ? "O jogo já está rodando"
+        ? t("details.play_disabled_running")
         : undefined;
   return (
-    <aside className="details-panel-wrap" aria-label="Detalhes da instância">
+    <aside className="details-panel-wrap" aria-label={t("details.panel_aria_label")}>
       <div
         className="details-cover"
         style={
@@ -615,8 +629,8 @@ export function DetailsPanel({
         <button
           type="button"
           className="details-edit"
-          aria-label="Editar nome"
-          title="Editar nome"
+          aria-label={t("details.edit_name")}
+          title={t("details.edit_name")}
           onClick={() => setRenaming((v) => !v)}
         >
           <Pencil size={16} />
@@ -630,8 +644,9 @@ export function DetailsPanel({
         </span>
       </p>
       <p className="details-desc">
-        Instância {isVanilla ? "Vanilla" : instance.loader_label} do Minecraft
-        Java Edition.
+        {isVanilla
+          ? t("details.desc_vanilla")
+          : t("details.desc_loader", { loader: instance.loader_label })}
       </p>
 
       {running ? (
@@ -641,7 +656,7 @@ export function DetailsPanel({
           onClick={handleStop}
           disabled={busy}
         >
-          <Square size={16} /> Parar
+          <Square size={16} /> {t("details.stop")}
         </Button>
       ) : (
         <div className="details-play-split">
@@ -652,15 +667,15 @@ export function DetailsPanel({
             disabled={busy || !canPlay}
             title={playDisabledReason}
           >
-            <Play size={16} /> Jogar
+            <Play size={16} /> {t("details.play")}
           </Button>
           <Button
             variant="primary"
             className="details-play-chevron"
             onClick={() => setServerMenuOpen((open) => !open)}
             disabled={busy || !canPlay}
-            title="Entrar em servidor"
-            aria-label="Entrar em servidor"
+            title={t("details.join_server")}
+            aria-label={t("details.join_server")}
             aria-expanded={serverMenuOpen}
           >
             <ChevronDown size={16} />
@@ -675,11 +690,11 @@ export function DetailsPanel({
               <div
                 className="server-menu"
                 role="menu"
-                aria-label="Servidores salvos"
+                aria-label={t("details.saved_servers_aria_label")}
               >
                 {serversLoading && (
                   <p className="server-menu-note">
-                    Carregando servidores…
+                    {t("details.loading_servers")}
                   </p>
                 )}
                 {serversError && (
@@ -692,8 +707,7 @@ export function DetailsPanel({
                   servers !== null &&
                   servers.length === 0 && (
                     <p className="server-menu-note">
-                      Nenhum servidor salvo — adicione servidores dentro
-                      do jogo.
+                      {t("details.no_servers_saved")}
                     </p>
                   )}
                 {servers?.map((server, index) => {
@@ -745,7 +759,7 @@ export function DetailsPanel({
                             {status.players_max ?? "?"}
                           </>
                         ) : (
-                          "Offline"
+                          t("details.server_offline")
                         )}
                       </span>
                     </button>
@@ -758,37 +772,39 @@ export function DetailsPanel({
       )}
       <p className="details-play-note">
         {running
-          ? "O jogo está rodando. Os logs aparecem abaixo em tempo real."
+          ? t("details.note_running")
           : !installed
-            ? "Instale o jogo abaixo para poder jogar."
+            ? t("details.note_install_game")
             : !isVanilla && !loaderInstalled
-              ? "Instale o loader abaixo para poder jogar com ele."
+              ? t("details.note_install_loader")
               : defaultAccount
-                ? `Sessão Microsoft — ${defaultAccount.minecraft_name}.`
-                : "Sessão offline — sem conta Microsoft selecionada. Servidores que exigem autenticação não vão aceitar esta sessão."}
+                ? t("details.note_session_microsoft", {
+                    name: defaultAccount.minecraft_name,
+                  })
+                : t("details.note_session_offline")}
       </p>
       {!running && exitCode !== null && (
         <p className="details-play-note">
           {exitCode === 0
-            ? "O jogo foi encerrado."
-            : `O jogo saiu com o código ${exitCode}. Veja os logs abaixo.`}
+            ? t("details.note_game_closed")
+            : t("details.note_game_exit_code", { code: exitCode })}
         </p>
       )}
       {!loaderInstalled && instance.loader_install_error && (
         <p style={{ color: "var(--error)" }}>
-          <AlertTriangle size={14} /> A instalação do loader falhou
-          (o jogo e os arquivos do modpack, se houver, estão
-          instalados): {instance.loader_install_error} Tente
-          instalar o loader novamente na seção Loader abaixo.
+          <AlertTriangle size={14} />{" "}
+          {t("details.loader_install_failed_prefix")}{" "}
+          {instance.loader_install_error}{" "}
+          {t("details.loader_install_failed_suffix")}
         </p>
       )}
 
       {(running || lines.length > 0) && (
         <div className="details-section">
-          <h3>Logs do jogo</h3>
+          <h3>{t("details.game_logs")}</h3>
           <div className="game-log" ref={logRef} aria-live="polite">
             {lines.length === 0 && (
-              <div className="log-line">Aguardando saída do jogo…</div>
+              <div className="log-line">{t("details.waiting_game_output")}</div>
             )}
             {lines.map((line, i) => (
               <div
@@ -803,28 +819,34 @@ export function DetailsPanel({
       )}
 
       <div className="details-section">
-        <h3>Instalação</h3>
+        <h3>{t("details.installation")}</h3>
         {instance.install_status === "installed" && (
           <p>
             <span className="badge success">
-              <CheckCircle2 size={13} /> Instalada
+              <CheckCircle2 size={13} /> {t("details.installed")}
             </span>{" "}
             {instance.installed_at
-              ? `em ${new Date(instance.installed_at).toLocaleString("pt-BR")}`
+              ? t("details.installed_at", {
+                  date: new Date(instance.installed_at).toLocaleString(
+                    "pt-BR",
+                  ),
+                })
               : ""}
           </p>
         )}
         {installing && (
           <div>
             <p>
-              <span className="badge warning">Instalando…</span>{" "}
-              {installJob?.stage ?? "Preparando instalação"}
+              <span className="badge warning">{t("details.installing")}</span>{" "}
+              {installJob?.stage ?? t("details.preparing_install")}
             </p>
             <ProgressBar percent={installJob?.progress_percent ?? null} />
             {installJob?.progress_percent !== undefined &&
               installJob?.progress_percent !== null && (
                 <p style={{ fontSize: 12 }}>
-                  {Math.round(installJob.progress_percent)}% concluído
+                  {t("details.percent_done", {
+                    percent: Math.round(installJob.progress_percent),
+                  })}
                 </p>
               )}
             <div className="modal-actions">
@@ -833,7 +855,7 @@ export function DetailsPanel({
                 onClick={handleCancelInstall}
                 disabled={busy || !installJob}
               >
-                <X size={14} /> Cancelar instalação
+                <X size={14} /> {t("details.cancel_install")}
               </Button>
             </div>
           </div>
@@ -842,18 +864,17 @@ export function DetailsPanel({
           <div>
             {instance.install_status === "failed" && (
               <p style={{ color: "var(--error)" }}>
-                <AlertTriangle size={14} /> Falha na instalação:{" "}
-                {instance.install_error ?? "erro desconhecido"}
+                <AlertTriangle size={14} />{" "}
+                {t("details.install_failed_prefix")}{" "}
+                {instance.install_error ?? t("details.unknown_error")}
               </p>
             )}
             {isVanilla ? (
               <>
                 <p>
-                  O jogo ainda não está instalado nesta instância. A
-                  instalação baixa o client, as bibliotecas e os
-                  assets do Minecraft {instance.game_version} e só
-                  marca a instância como instalada depois de validar
-                  tudo.
+                  {t("details.install_vanilla_intro", {
+                    version: instance.game_version,
+                  })}
                 </p>
                 <Button
                   variant="primary"
@@ -862,19 +883,17 @@ export function DetailsPanel({
                 >
                   <Download size={16} />{" "}
                   {instance.install_status === "failed"
-                    ? "Tentar instalar novamente"
-                    : "Instalar Vanilla"}
+                    ? t("details.retry_install")
+                    : t("details.install_vanilla")}
                 </Button>
               </>
             ) : (
               <>
                 <p>
-                  A base do jogo ainda não está instalada. A
-                  instalação baixa o client, as bibliotecas e os
-                  assets do Minecraft {instance.game_version} e só
-                  marca a instância como instalada depois de validar
-                  tudo. O loader {instance.loader_label} é instalado
-                  em seguida, na seção Loader abaixo.
+                  {t("details.install_base_intro", {
+                    version: instance.game_version,
+                    loader: instance.loader_label,
+                  })}
                 </p>
                 <Button
                   variant="primary"
@@ -883,8 +902,8 @@ export function DetailsPanel({
                 >
                   <Download size={16} />{" "}
                   {instance.install_status === "failed"
-                    ? "Tentar instalar novamente"
-                    : "Instalar Minecraft"}
+                    ? t("details.retry_install")
+                    : t("details.install_minecraft")}
                 </Button>
               </>
             )}
@@ -894,15 +913,18 @@ export function DetailsPanel({
 
       {!isVanilla && (
         <div className="details-section">
-          <h3>Loader — {instance.loader_label}</h3>
+          <h3>
+            {t("details.loader_title", { loader: instance.loader_label })}
+          </h3>
           {loaderInstalled && (
             <div>
               <p>
                 <span className="badge success">
-                  <CheckCircle2 size={13} /> Loader instalado
+                  <CheckCircle2 size={13} /> {t("details.loader_installed")}
                 </span>{" "}
-                O jogo será lançado com o perfil do loader
-                (bibliotecas e argumentos do {instance.loader_label}).
+                {t("details.loader_installed_note", {
+                  loader: instance.loader_label,
+                })}
               </p>
               <div className="modal-actions">
                 <Button
@@ -910,7 +932,7 @@ export function DetailsPanel({
                   onClick={handleRemoveLoader}
                   disabled={busy || running}
                 >
-                  <Trash2 size={14} /> Remover loader
+                  <Trash2 size={14} /> {t("details.remove_loader")}
                 </Button>
               </div>
             </div>
@@ -918,14 +940,18 @@ export function DetailsPanel({
           {loaderInstalling && (
             <div>
               <p>
-                <span className="badge warning">Instalando loader…</span>{" "}
-                {loaderJob?.stage ?? "Preparando instalação"}
+                <span className="badge warning">
+                  {t("details.installing_loader")}
+                </span>{" "}
+                {loaderJob?.stage ?? t("details.preparing_install")}
               </p>
               <ProgressBar percent={loaderJob?.progress_percent ?? null} />
               {loaderJob?.progress_percent !== undefined &&
                 loaderJob?.progress_percent !== null && (
                   <p style={{ fontSize: 12 }}>
-                    {Math.round(loaderJob.progress_percent)}% concluído
+                    {t("details.percent_done", {
+                      percent: Math.round(loaderJob.progress_percent),
+                    })}
                   </p>
                 )}
               <div className="modal-actions">
@@ -934,7 +960,7 @@ export function DetailsPanel({
                   onClick={handleCancelLoaderInstall}
                   disabled={busy || !loaderJob}
                 >
-                  <X size={14} /> Cancelar instalação do loader
+                  <X size={14} /> {t("details.cancel_loader_install")}
                 </Button>
               </div>
             </div>
@@ -951,18 +977,13 @@ export function DetailsPanel({
                   </p>
                 )}
               <p>
-                O loader ainda não está instalado nesta instância. A
-                instalação baixa o perfil e as bibliotecas do{" "}
-                {instance.loader_label} — para Forge e NeoForge, a
-                partir dos dados prontos do Prism Meta, com as
-                bibliotecas baixadas do Maven oficial e validadas por
-                hash; nenhum instalador oficial é executado — e só
-                marca o loader como instalado depois de validar tudo.
+                {t("details.loader_not_installed_intro", {
+                  loader: instance.loader_label,
+                })}
               </p>
               {!installed && (
                 <p style={{ fontSize: 12 }}>
-                  Instale o jogo (base Vanilla) primeiro, na seção
-                  Instalação acima.
+                  {t("details.install_base_first")}
                 </p>
               )}
               <div className="modal-actions">
@@ -971,14 +992,14 @@ export function DetailsPanel({
                   onClick={handleInstallLoader}
                   disabled={busy || !installed}
                 >
-                  <Download size={16} /> Instalar Loader
+                  <Download size={16} /> {t("details.install_loader")}
                 </Button>
                 <Button
                   onClick={handleVerifyLoader}
                   disabled={busy || !installed}
-                  title="Confere o perfil e as bibliotecas do loader já instalados"
+                  title={t("details.verify_loader_title")}
                 >
-                  Verificar instalação
+                  {t("details.verify_loader")}
                 </Button>
               </div>
             </div>
@@ -987,22 +1008,24 @@ export function DetailsPanel({
       )}
 
       <div className="details-section">
-        <h3>Java</h3>
+        <h3>{t("details.java")}</h3>
         {javasError ? (
           <p style={{ color: "var(--error)" }}>
-            Não foi possível listar os Javas instalados: {javasError}
+            {t("details.java_list_error_prefix")} {javasError}
           </p>
         ) : (
           <>
             <div className="form-field">
-              <label htmlFor="java-select">Executável Java</label>
+              <label htmlFor="java-select">
+                {t("details.java_executable")}
+              </label>
               <select
                 id="java-select"
                 value={instance.java_executable ?? ""}
                 onChange={(e) => void handleJavaChange(e.target.value)}
                 disabled={busy || running}
               >
-                <option value="">Automático (recomendado)</option>
+                <option value="">{t("details.java_auto")}</option>
                 {javas.map((java) => (
                   <option key={java.executable} value={java.executable}>
                     {java.vendor} {java.version_major} ({java.arch}) —{" "}
@@ -1013,19 +1036,22 @@ export function DetailsPanel({
             </div>
             <p style={{ fontSize: 12 }}>
               {requiredJavaMajor !== null
-                ? `O Minecraft ${instance.game_version} precisa de Java ${requiredJavaMajor} ou mais. `
+                ? `${t("details.java_required", {
+                    version: instance.game_version,
+                    major: requiredJavaMajor,
+                  })} `
                 : ""}
               {javas.length === 0
-                ? "Nenhum Java foi detectado neste computador — baixe o runtime Java desta versão abaixo ou instale um Java (por exemplo, Eclipse Temurin) para poder jogar."
-                : "No modo automático, o Aether escolhe o melhor Java detectado para a versão do jogo."}
+                ? t("details.no_java_detected")
+                : t("details.java_auto_note")}
             </p>
             {runtimes.length > 0 && (
               <p style={{ fontSize: 12 }}>
-                Runtimes baixados pelo Aether:{" "}
-                {runtimes
-                  .map((r) => `${r.component} ${r.version}`)
-                  .join(", ")}
-                .
+                {t("details.downloaded_runtimes", {
+                  list: runtimes
+                    .map((r) => `${r.component} ${r.version}`)
+                    .join(", "),
+                })}
               </p>
             )}
             <div className="modal-actions">
@@ -1035,14 +1061,14 @@ export function DetailsPanel({
                 disabled={busy || runtimeBusy || !installed}
                 title={
                   installed
-                    ? "Baixa o runtime Java que a versão instalada desta instância pede (índice público da Mojang)"
-                    : "Instale o jogo primeiro para saber qual runtime esta versão pede"
+                    ? t("details.download_runtime_title_installed")
+                    : t("details.download_runtime_title_not_installed")
                 }
               >
                 <Download size={14} />{" "}
                 {runtimeBusy
-                  ? "Baixando runtime Java…"
-                  : "Baixar runtime Java desta versão"}
+                  ? t("details.downloading_runtime")
+                  : t("details.download_runtime")}
               </Button>
             </div>
             {runtimeMessage && <p style={{ fontSize: 12 }}>{runtimeMessage}</p>}
@@ -1051,25 +1077,27 @@ export function DetailsPanel({
       </div>
 
       <div className="details-section">
-        <h3>Detalhes da Instância</h3>
+        <h3>{t("details.instance_details")}</h3>
         <div className="details-row">
           <span>
-            <Gamepad2 size={15} /> Versão do Jogo
+            <Gamepad2 size={15} /> {t("details.game_version")}
           </span>
           <span>{instance.game_version}</span>
         </div>
         <div className="details-row">
           <span>
-            <Cpu size={15} /> Java
+            <Cpu size={15} /> {t("details.java")}
           </span>
           <span>
-            {instance.java_executable ?? "Automático"}
-            {requiredJavaMajor !== null ? ` (requer ${requiredJavaMajor}+)` : ""}
+            {instance.java_executable ?? t("details.java_auto_short")}
+            {requiredJavaMajor !== null
+              ? ` ${t("details.java_requires", { major: requiredJavaMajor })}`
+              : ""}
           </span>
         </div>
         <div className="details-row">
           <span>
-            <Box size={15} /> Memória
+            <Box size={15} /> {t("details.memory")}
           </span>
           <span>
             {formatMemoryMb(instance.memory_min_mb)} –{" "}
@@ -1080,7 +1108,7 @@ export function DetailsPanel({
           {memorySuggestion ? (
             <>
               <p>
-                <strong>Sugerido:</strong>{" "}
+                <strong>{t("details.memory_suggested_label")}</strong>{" "}
                 {formatMemoryMb(memorySuggestion.min_mb)} –{" "}
                 {formatMemoryMb(memorySuggestion.max_mb)}
               </p>
@@ -1099,27 +1127,32 @@ export function DetailsPanel({
                   }
                   disabled={memoryApplying}
                 >
-                  Aplicar sugestão
+                  {t("details.apply_suggestion")}
                 </Button>
               ) : (
-                <p>Já usando a sugestão.</p>
+                <p>{t("details.already_using_suggestion")}</p>
               )}
             </>
           ) : memorySuggestionError ? (
             <p>
-              Não foi possível calcular a sugestão:{" "}
+              {t("details.memory_suggestion_error_prefix")}{" "}
               {memorySuggestionError}
             </p>
           ) : (
-            <p>Calculando sugestão…</p>
+            <p>{t("details.calculating_suggestion")}</p>
           )}
           {memoryMeasurement ? (
             <>
               <p>
-                <strong>Última sessão:</strong> pico de{" "}
-                {formatMemoryMb(memoryMeasurement.peak_mb)} de{" "}
-                {formatMemoryMb(memoryMeasurement.xmx_mb)}
-                {memoryMeasurement.partial ? " (parcial)" : ""} —{" "}
+                <strong>{t("details.last_session_label")}</strong>{" "}
+                {t("details.last_session_peak", {
+                  peak: formatMemoryMb(memoryMeasurement.peak_mb),
+                  xmx: formatMemoryMb(memoryMeasurement.xmx_mb),
+                })}
+                {memoryMeasurement.partial
+                  ? ` ${t("details.last_session_partial")}`
+                  : ""}{" "}
+                —{" "}
                 {new Date(memoryMeasurement.measured_at).toLocaleString(
                   "pt-BR",
                 )}
@@ -1140,42 +1173,39 @@ export function DetailsPanel({
                   }
                   disabled={memoryApplying}
                 >
-                  Aplicar sugestão da última sessão
+                  {t("details.apply_last_session_suggestion")}
                 </Button>
               ) : null}
             </>
           ) : (
-            <p>
-              Ainda sem medição: jogue uma sessão para medir o uso
-              real de memória.
-            </p>
+            <p>{t("details.no_measurement")}</p>
           )}
           {memoryMessage ? <p>{memoryMessage}</p> : null}
         </div>
         <div className="details-row">
           <span>
-            <Monitor size={15} /> Resolução
+            <Monitor size={15} /> {t("details.resolution")}
           </span>
           <span>
             {instance.resolution
               ? `${instance.resolution.width}×${instance.resolution.height}`
-              : "Padrão"}
+              : t("details.default_resolution")}
           </span>
         </div>
         <div className="details-row">
           <span>
-            <Folder size={15} /> Diretório
+            <Folder size={15} /> {t("details.directory")}
           </span>
           <span title={instance.game_directory}>{instance.game_directory}</span>
         </div>
         <div className="details-row">
-          <span>Criada em</span>
+            <span>{t("details.created_at")}</span>
           <span>
             {new Date(instance.created_at).toLocaleString("pt-BR")}
           </span>
         </div>
         <div className="details-args-block">
-          <span className="details-args-label">Argumentos JVM</span>
+          <span className="details-args-label">{t("details.jvm_args")}</span>
           <code
             className="details-args"
             title={
@@ -1186,12 +1216,12 @@ export function DetailsPanel({
           >
             {instance.jvm_arguments.length > 0
               ? instance.jvm_arguments.join(" ")
-              : "Padrão do launcher"}
+              : t("details.launcher_default")}
           </code>
         </div>
         {instance.game_arguments.length > 0 && (
           <div className="details-args-block">
-            <span className="details-args-label">Argumentos do jogo</span>
+            <span className="details-args-label">{t("details.game_args")}</span>
             <code
               className="details-args"
               title={instance.game_arguments.join(" ")}
@@ -1200,37 +1230,32 @@ export function DetailsPanel({
             </code>
           </div>
         )}
-        <p style={{ fontSize: 12 }}>
-          Resolução e argumentos JVM são só leitura aqui — ainda não
-          existe comando no backend para alterá-los por instância. A
-          memória pode ser alterada com o botão Aplicar sugestão
-          acima (nada muda sem clicar).
-        </p>
+        <p style={{ fontSize: 12 }}>{t("details.readonly_note")}</p>
       </div>
 
       <div className="details-section">
-        <h3>Conteúdo</h3>
+        <h3>{t("details.content")}</h3>
         <div className="details-row">
           <span>
-            <Puzzle size={15} /> Mods
+            <Puzzle size={15} /> {t("details.mods")}
           </span>
           <span>{counts ? counts.mods : "…"}</span>
         </div>
         <div className="details-row">
           <span>
-            <Box size={15} /> Resource Packs
+            <Box size={15} /> {t("details.resource_packs")}
           </span>
           <span>{counts ? counts.resourcePacks : "…"}</span>
         </div>
         <div className="details-row">
           <span>
-            <Globe size={15} /> Shaders
+            <Globe size={15} /> {t("details.shaders")}
           </span>
           <span>{counts ? counts.shaders : "…"}</span>
         </div>
         <div className="details-row">
           <span>
-            <Globe size={15} /> Mundos
+            <Globe size={15} /> {t("details.worlds")}
           </span>
           <span>{counts ? counts.worlds : "…"}</span>
         </div>
@@ -1243,9 +1268,9 @@ export function DetailsPanel({
 
       {modpackRecord && (
         <div className="details-section">
-          <h3>Modpack — {modpackRecord.name}</h3>
+          <h3>{t("details.modpack_title", { name: modpackRecord.name })}</h3>
           <div className="details-row">
-            <span>Origem</span>
+            <span>{t("details.origin")}</span>
             <span>
               {modpackRecord.provider ?? modpackRecord.format} · Minecraft{" "}
               {modpackRecord.game_version}
@@ -1253,43 +1278,47 @@ export function DetailsPanel({
           </div>
           {modpackRecord.version && (
             <div className="details-row">
-              <span>Versão do pacote</span>
+              <span>{t("details.package_version")}</span>
               <span>{modpackRecord.version}</span>
             </div>
           )}
           {modpackRecord.loader_type && (
             <div className="details-row">
-              <span>Loader</span>
+              <span>{t("details.loader")}</span>
               <span>
                 {modpackRecord.loader_type} {modpackRecord.loader_version ?? ""}
               </span>
             </div>
           )}
           <div className="details-row">
-            <span>Arquivos</span>
+            <span>{t("details.files")}</span>
             <span>
-              {modpackRecord.files.length} registrado(s)
+              {t("details.files_registered", {
+                count: modpackRecord.files.length,
+              })}
               {modpackRecord.unavailable.length > 0 &&
-                ` · ${modpackRecord.unavailable.length} indisponível(is) na importação`}
+                ` · ${t("details.files_unavailable", {
+                  count: modpackRecord.unavailable.length,
+                })}`}
             </span>
           </div>
           {modpackRecord.unavailable.length > 0 && (
             <ul style={{ fontSize: 12 }}>
               {modpackRecord.unavailable.map((file) => (
                 <li key={file.description}>
-                  {file.description} — {file.reason}
-                  {file.required ? " (obrigatório)" : " (opcional)"}
+                  {file.description} — {file.reason}{" "}
+                  {file.required
+                    ? t("details.file_required")
+                    : t("details.file_optional")}
                 </li>
               ))}
             </ul>
           )}
-          <p style={{ fontSize: 12 }}>
-            Exporta esta instância como um pacote no formato do
-            provedor escolhido (os arquivos são referenciados, não
-            redistribuídos).
-          </p>
+          <p style={{ fontSize: 12 }}>{t("details.export_note")}</p>
           <div className="form-field">
-            <label htmlFor="export-provider">Formato da exportação</label>
+            <label htmlFor="export-provider">
+              {t("details.export_format")}
+            </label>
             <select
               id="export-provider"
               value={exportProvider}
@@ -1304,7 +1333,7 @@ export function DetailsPanel({
           </div>
           <div className="modal-actions">
             <Button size="small" onClick={handleExportModpack} disabled={busy}>
-              <Download size={14} /> Exportar modpack
+              <Download size={14} /> {t("details.export_modpack")}
             </Button>
           </div>
           {exportMessage && <p style={{ fontSize: 12 }}>{exportMessage}</p>}
@@ -1313,7 +1342,7 @@ export function DetailsPanel({
 
       {renaming && (
         <div className="form-field" style={{ marginTop: 16 }}>
-          <label htmlFor="rename-input">Novo nome</label>
+          <label htmlFor="rename-input">{t("details.new_name")}</label>
           <input
             id="rename-input"
             value={newName}
@@ -1326,7 +1355,7 @@ export function DetailsPanel({
               onClick={handleRename}
               disabled={busy || !newName.trim()}
             >
-              Salvar nome
+              {t("details.save_name")}
             </Button>
           </div>
         </div>
@@ -1337,29 +1366,29 @@ export function DetailsPanel({
 
       <div className="details-actions">
         <Button size="small" onClick={() => setRenaming((v) => !v)}>
-          <Pencil size={14} /> Editar
+          <Pencil size={14} /> {t("details.edit")}
         </Button>
         <Button size="small" onClick={handleDuplicate} disabled={busy || running}>
-          <Copy size={14} /> Duplicar
+          <Copy size={14} /> {t("details.duplicate")}
         </Button>
         <Button size="small" onClick={handleBackup} disabled={busy}>
-          <Archive size={14} /> Backup
+          <Archive size={14} /> {t("details.backup")}
         </Button>
         <Button size="small" onClick={handleRestorePick} disabled={busy}>
-          <Download size={14} /> Restaurar
+          <Download size={14} /> {t("details.restore")}
         </Button>
         <Button
           size="small"
           variant="danger"
           onClick={() => setConfirmDelete((v) => !v)}
         >
-          <Trash2 size={14} /> Excluir
+          <Trash2 size={14} /> {t("details.delete")}
         </Button>
       </div>
 
       {showRestoreInput && (
         <div className="form-field" style={{ marginTop: 12 }}>
-          <label htmlFor="restore-input">Arquivo de backup (.zip)</label>
+          <label htmlFor="restore-input">{t("details.backup_file")}</label>
           <input
             id="restore-input"
             value={restorePath}
@@ -1373,26 +1402,19 @@ export function DetailsPanel({
               onClick={() => void handleRestore(restorePath)}
               disabled={busy || !restorePath.trim()}
             >
-              Restaurar backup
+              {t("details.restore_backup")}
             </Button>
           </div>
-          <p style={{ fontSize: 12 }}>
-            A restauração cria uma nova instância a partir do backup.
-            Os arquivos do jogo não vão no backup — instale o jogo na
-            instância restaurada para jogar.
-          </p>
+          <p style={{ fontSize: 12 }}>{t("details.restore_note")}</p>
         </div>
       )}
 
       {confirmDelete && (
         <div className="card" style={{ marginTop: 12 }}>
-          <p>
-            Excluir “{instance.name}” remove o diretório da instância e
-            todos os arquivos dentro dele. Esta ação não pode ser desfeita.
-          </p>
+          <p>{t("details.delete_confirm", { name: instance.name })}</p>
           <div className="modal-actions">
             <Button size="small" onClick={() => setConfirmDelete(false)}>
-              Cancelar
+              {t("details.cancel")}
             </Button>
             <Button
               size="small"
@@ -1400,7 +1422,7 @@ export function DetailsPanel({
               onClick={handleDelete}
               disabled={busy}
             >
-              Excluir instância
+              {t("details.delete_instance")}
             </Button>
           </div>
         </div>

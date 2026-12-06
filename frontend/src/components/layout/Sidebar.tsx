@@ -13,16 +13,17 @@ import {
 } from "lucide-react";
 import type { InstanceDto, Page } from "../../types";
 import { APP_VERSION } from "../../version";
+import { useTranslation } from "../../i18n";
 
 const NAV: { id: Page; label: string; icon: typeof Library }[] = [
-  { id: "library", label: "Biblioteca", icon: Library },
-  { id: "modpacks", label: "Modpacks", icon: Package },
-  { id: "mods", label: "Mods", icon: Gem },
-  { id: "downloads", label: "Downloads", icon: Download },
-  { id: "accounts", label: "Contas", icon: User },
-  { id: "logs", label: "Logs", icon: ScrollText },
-  { id: "settings", label: "Configurações", icon: Settings },
-  { id: "about", label: "Sobre", icon: Info },
+  { id: "library", label: "sidebar.nav_library", icon: Library },
+  { id: "modpacks", label: "sidebar.nav_modpacks", icon: Package },
+  { id: "mods", label: "sidebar.nav_mods", icon: Gem },
+  { id: "downloads", label: "sidebar.nav_downloads", icon: Download },
+  { id: "accounts", label: "sidebar.nav_accounts", icon: User },
+  { id: "logs", label: "sidebar.nav_logs", icon: ScrollText },
+  { id: "settings", label: "sidebar.nav_settings", icon: Settings },
+  { id: "about", label: "sidebar.nav_about", icon: Info },
 ];
 
 export function Sidebar({
@@ -42,8 +43,9 @@ export function Sidebar({
   theme: "dark" | "light";
   onToggleTheme: () => void;
 }) {
+  const { t } = useTranslation();
   return (
-    <aside className="sidebar" aria-label="Navegação principal">
+    <aside className="sidebar" aria-label={t("sidebar.nav_label")}>
       <div className="logo">
         <span className="logo-mark" aria-hidden="true">
           <Box size={22} />
@@ -63,7 +65,7 @@ export function Sidebar({
             onClick={() => onNavigate(id)}
           >
             <Icon size={18} />
-            {label}
+            {t(label)}
             {id === "downloads" && activeJobCount > 0 && (
               <span className="nav-badge">{activeJobCount}</span>
             )}
@@ -94,31 +96,31 @@ export function Sidebar({
                     }`}
                   />
                   {currentInstance.id === runningInstanceId
-                    ? "Rodando"
+                    ? t("sidebar.status_running")
                     : currentInstance.install_status === "installed"
-                      ? "Instalada"
+                      ? t("sidebar.status_installed")
                       : currentInstance.install_status === "installing"
-                        ? "Instalando…"
+                        ? t("sidebar.status_installing")
                         : currentInstance.install_status === "failed"
-                          ? "Falha na instalação"
-                          : "Não instalada"}
+                          ? t("sidebar.status_failed")
+                          : t("sidebar.status_not_installed")}
                 </span>
               </div>
             </>
           ) : (
             <div>
-              <strong>Nenhuma instância</strong>
-              <span>Crie a primeira na Biblioteca.</span>
+              <strong>{t("sidebar.no_instance")}</strong>
+              <span>{t("sidebar.no_instance_hint")}</span>
             </div>
           )}
         </div>
         <div className="theme-toggle">
-          <span>Tema</span>
-          <div className="theme-switch" role="group" aria-label="Tema">
+          <span>{t("sidebar.theme")}</span>
+          <div className="theme-switch" role="group" aria-label={t("sidebar.theme")}>
             <button
               type="button"
               className={theme === "dark" ? "active" : ""}
-              aria-label="Tema escuro"
+              aria-label={t("sidebar.theme_dark")}
               aria-pressed={theme === "dark"}
               onClick={() => theme !== "dark" && onToggleTheme()}
             >
@@ -127,7 +129,7 @@ export function Sidebar({
             <button
               type="button"
               className={theme === "light" ? "active" : ""}
-              aria-label="Tema claro"
+              aria-label={t("sidebar.theme_light")}
               aria-pressed={theme === "light"}
               onClick={() => theme !== "light" && onToggleTheme()}
             >

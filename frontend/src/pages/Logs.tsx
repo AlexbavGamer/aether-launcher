@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { api, invokeErrorMessage } from "../services/tauri";
+import { useTranslation } from "../i18n";
 import type {
   InstanceDto,
   InstanceLogDto,
@@ -32,19 +33,17 @@ const LIVE_KEY = "__live__";
 const LAST_INSTANCE_KEY = "aether-logs-instance";
 
 export function Logs() {
+  const { t } = useTranslation();
   const [tab, setTab] = useState<LogTab>("instance");
   return (
     <div>
-      <p>
-        Logs do jogo da instância selecionada — `latest.log`, `debug.log` e
-        relatórios de crash — ou os logs do próprio launcher.
-      </p>
+      <p>{t("logs.intro")}</p>
       <div className="logs-tab-row">
-        <div className="filter-tabs" role="tablist" aria-label="Tipo de log">
+        <div className="filter-tabs" role="tablist" aria-label={t("logs.tablist_label")}>
           {(
             [
-              ["instance", "Instância"],
-              ["app", "Aplicativo"],
+              ["instance", t("logs.tab_instance")],
+              ["app", t("logs.tab_app")],
             ] as const
           ).map(([value, label]) => (
             <button
@@ -119,6 +118,7 @@ function LogViewer({
   liveContent,
   liveExtraMeta,
 }: LogViewerProps) {
+  const { t } = useTranslation();
   const [selected, setSelected] = useState<string | null>(null);
   const [content, setContent] = useState<LauncherLogContentDto | null>(null);
   const [contentStatus, setContentStatus] = useState<
@@ -260,7 +260,7 @@ function LogViewer({
       const picked = await saveDialog({ defaultPath: selectedFile.name });
       if (!picked) return; // O usuário cancelou o diálogo.
       const out = await exportFile(selectedFile, picked);
-      setExportMessage(`Log exportado para ${out}`);
+      setExportMessage(t("logs.exported_to", { path: out }));
     } catch (err) {
       setExportError(invokeErrorMessage(err));
     } finally {
@@ -292,23 +292,23 @@ function LogViewer({
           type="search"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder="Buscar no log…"
-          aria-label="Buscar no log"
+          placeholder={t("logs.search_placeholder")}
+          aria-label={t("logs.search_label")}
         />
-        <Button onClick={() => void handleRefresh()}>Atualizar</Button>
+        <Button onClick={() => void handleRefresh()}>{t("logs.refresh")}</Button>
         <Button onClick={() => void handleCopy()} disabled={!content}>
-          {copied ? "Copiado!" : "Copiar"}
+          {copied ? t("logs.copied") : t("logs.copy")}
         </Button>
         <Button
           onClick={() => void handleExport()}
           disabled={!selectedFile || !selectedFile.exportable || exportBusy}
           title={
             selectedFile && !selectedFile.exportable
-              ? "A sessão ao vivo não é um arquivo; use Copiar"
+              ? t("logs.export_live_title")
               : undefined
           }
         >
-          Exportar
+          {t("logs.export")}
         </Button>
         <Button onClick={() => void handleOpenFolder()}>{folderLabel}</Button>
       </div>
@@ -319,16 +319,16 @@ function LogViewer({
       )}
       {exportError && (
         <div className="card state-box error" role="alert">
-          Não foi possível exportar o log: {exportError}
+          {t("logs.export_error", { error: exportError })}
         </div>
       )}
       {folderError && (
         <div className="card state-box error" role="alert">
-          Não foi possível abrir a pasta de logs: {folderError}
+          {t("logs.open_folder_error", { error: folderError })}
         </div>
       )}
       {status === "loading" && (
-        <div className="grid" aria-label="Carregando logs">
+        <div className="grid" aria-label={t("logs.loading_logs_label")}>
           <div className="card skeleton-card" aria-hidden="true">
             <div className="skeleton skeleton-line" />
             <div className="skeleton skeleton-line short" />
@@ -337,7 +337,7 @@ function LogViewer({
       )}
       {status === "error" && (
         <div className="card state-box error" role="alert">
-          Não foi possível listar os logs: {error}
+          {t("logs.list_error", { error: error })}
         </div>
       )}
       {status === "ready" && files.length === 0 && (
@@ -348,7 +348,7 @@ function LogViewer({
           <div
             className="card logs-file-list"
             role="listbox"
-            aria-label="Arquivos de log"
+            aria-label={t("logs.files_label")}
           >
             {files.map((f) => (
               <button
@@ -371,11 +371,11 @@ function LogViewer({
           </div>
           <div>
             {contentStatus === "loading" && (
-              <div className="card state-box">Carregando log…</div>
+              <div className="card state-box">{t("logs.loading_log")}</div>
             )}
             {contentStatus === "error" && (
               <div className="card state-box error" role="alert">
-                Não foi possível ler o log: {contentError}
+                {t("logs.read_error", { error: contentError })}
               </div>
             )}
             {contentStatus === "ready" && content && (
@@ -383,23 +383,32 @@ function LogViewer({
                 <p className="logs-meta">
                   {content.name} — {formatBytes(content.size_bytes)}
                   {selectedFile?.modifiedAt &&
-                    ` — modificado em ${formatDate(selectedFile.modifiedAt)}`}
+                    ` — ${t("logs.meta_modified", { date: formatDate(selectedFile.modifiedAt) })}`}
                   {selectedFile?.key === liveKey &&
                     liveExtraMeta &&
                     ` — ${liveExtraMeta}`}
-                  {` — ${visibleLines.length} de ${lines.length} linhas`}
-                  {query ? ` (filtro: “${search.trim()}”)` : ""}
+                  {` — ${
+                    lines.length === 1
+                      ? t("logs.meta_lines.one", {
+                          visible: visibleLines.length,
+                          total: lines.length,
+                        })
+                      : t("logs.meta_lines.other", {
+                          visible: visibleLines.length,
+                          total: lines.length,
+                        })
+                  }`}
+                  {query ? ` ${t("logs.meta_filter", { query: search.trim() })}` : ""}
                 </p>
                 {content.truncated && (
                   <p className="logs-meta">
-                    Mostrando só a parte final do arquivo (até 2 MB). Exporte
-                    para ver o arquivo completo.
+                    {t("logs.truncated_note")}
                   </p>
                 )}
                 <pre className="game-log logs-viewer">
                   {visibleText.length > 0
                     ? visibleText
-                    : "Nenhuma linha corresponde à busca."}
+                    : t("logs.no_lines_match")}
                 </pre>
               </>
             )}
@@ -415,6 +424,7 @@ function LogViewer({
 // ----------------------------------------------------------------
 
 function InstanceLogsTab() {
+  const { t } = useTranslation();
   const [instances, setInstances] = useState<InstanceDto[]>([]);
   const [instancesStatus, setInstancesStatus] = useState<
     "loading" | "ready" | "error"
@@ -494,22 +504,20 @@ function InstanceLogsTab() {
     const text = lines.map((l) => l.line).join("\n");
     return {
       api_version: 1,
-      name: "Sessão atual (ao vivo)",
+      name: t("logs.live_session"),
       content:
-        text.length > 0
-          ? text
-          : "Sem saída da sessão atual ainda.\nInicie o jogo nesta instância para ver os logs ao vivo aqui.",
+        text.length > 0 ? text : t("logs.live_empty"),
       truncated: false,
       size_bytes: new TextEncoder().encode(text).length,
     };
-  }, [lines]);
+  }, [lines, t]);
 
   const viewerFiles = useMemo<ViewerFile[]>(
     () => [
       {
         key: LIVE_KEY,
-        name: "Sessão atual (ao vivo)",
-        meta: "Ao vivo",
+        name: t("logs.live_session"),
+        meta: t("logs.live_meta"),
         exportable: false,
       },
       ...files.map((f) => ({
@@ -522,23 +530,23 @@ function InstanceLogsTab() {
         modifiedAt: f.modified_at,
       })),
     ],
-    [files],
+    [files, t],
   );
 
   const loadContent = useCallback(
     async (file: ViewerFile) => {
       if (!selectedId || !file.source) {
-        throw new Error("Nenhuma instância selecionada");
+        throw new Error(t("logs.no_instance_selected"));
       }
       return api.readInstanceLog(selectedId, file.source, file.name);
     },
-    [selectedId],
+    [selectedId, t],
   );
 
   const exportFile = useCallback(
     async (file: ViewerFile, outputPath: string) => {
       if (!selectedId || !file.source) {
-        throw new Error("Nenhuma instância selecionada");
+        throw new Error(t("logs.no_instance_selected"));
       }
       const out = await api.exportInstanceLog(
         selectedId,
@@ -548,7 +556,7 @@ function InstanceLogsTab() {
       );
       return out.path;
     },
-    [selectedId],
+    [selectedId, t],
   );
 
   const openFolder = useCallback(async () => {
@@ -557,20 +565,19 @@ function InstanceLogsTab() {
   }, [selectedId]);
 
   if (instancesStatus === "loading") {
-    return <div className="card state-box">Carregando instâncias…</div>;
+    return <div className="card state-box">{t("logs.loading_instances")}</div>;
   }
   if (instancesStatus === "error") {
     return (
       <div className="card state-box error" role="alert">
-        Não foi possível listar as instâncias: {instancesError}
+        {t("logs.list_instances_error", { error: instancesError })}
       </div>
     );
   }
   if (instances.length === 0 || !selectedId) {
     return (
       <div className="card state-box">
-        Nenhuma instância ainda. Crie uma instância na Biblioteca para ver os
-        logs do jogo aqui.
+        {t("logs.no_instances")}
       </div>
     );
   }
@@ -578,7 +585,7 @@ function InstanceLogsTab() {
   return (
     <div>
       <div className="logs-instance-row">
-        <label htmlFor="logs-instance">Instância</label>
+        <label htmlFor="logs-instance">{t("logs.instance_label")}</label>
         <select
           id="logs-instance"
           value={selectedId}
@@ -601,11 +608,11 @@ function InstanceLogsTab() {
         exportFile={exportFile}
         refreshFiles={refreshFiles}
         openFolder={openFolder}
-        folderLabel="Abrir pasta de logs"
-        emptyMessage="Nenhum log do jogo ainda. Rode o jogo uma vez para gerar o latest.log."
+        folderLabel={t("logs.open_folder")}
+        emptyMessage={t("logs.empty_instance")}
         liveKey={LIVE_KEY}
         liveContent={liveContent}
-        liveExtraMeta={running ? "Em execução" : "Sem sessão ativa"}
+        liveExtraMeta={running ? t("logs.live_running") : t("logs.live_not_running")}
       />
     </div>
   );
@@ -616,6 +623,7 @@ function InstanceLogsTab() {
 // ----------------------------------------------------------------
 
 function LauncherLogsTab() {
+  const { t } = useTranslation();
   const [files, setFiles] = useState<LauncherLogDto[]>([]);
   const [filesStatus, setFilesStatus] = useState<FilesStatus>("loading");
   const [filesError, setFilesError] = useState<string | null>(null);
@@ -651,10 +659,7 @@ function LauncherLogsTab() {
 
   return (
     <div>
-      <p>
-        Logs do próprio launcher — o arquivo principal e os relatórios de
-        encerramento inesperado ficam aqui.
-      </p>
+      <p>{t("logs.app_intro")}</p>
       <LogViewer
         files={viewerFiles}
         status={filesStatus}
@@ -667,8 +672,8 @@ function LauncherLogsTab() {
         }}
         refreshFiles={refreshFiles}
         openFolder={() => api.openLogsFolder()}
-        folderLabel="Abrir pasta de logs"
-        emptyMessage="Nenhum arquivo de log ainda. Eles aparecem aqui quando o launcher escreve o primeiro log."
+        folderLabel={t("logs.open_folder")}
+        emptyMessage={t("logs.empty_app")}
       />
     </div>
   );

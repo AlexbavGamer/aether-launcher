@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { JobDto } from "../types";
+import { t } from "../i18n";
 
 /**
  * Download speed (bytes/s) and ETA (seconds) estimated from the
@@ -59,11 +60,14 @@ export function useJobSpeed(job: JobDto): {
   return { speed, etaSeconds };
 }
 
-/** Human-readable ETA, e.g. `~3 min restantes`. */
+/** Human-readable ETA, e.g. `~3 min restantes`. Uses the
+ * module-level `t`: callers render through components that
+ * subscribe to language changes, so the text is re-read on
+ * every render. */
 export function formatEta(seconds: number): string {
-  if (seconds < 60) return `~${seconds} s restantes`;
+  if (seconds < 60) return t("jobs.eta_seconds", { seconds });
   const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `~${minutes} min restantes`;
+  if (minutes < 60) return t("jobs.eta_minutes", { minutes });
   const hours = Math.floor(minutes / 60);
-  return `~${hours} h ${minutes % 60} min restantes`;
+  return t("jobs.eta_hours", { hours, minutes: minutes % 60 });
 }

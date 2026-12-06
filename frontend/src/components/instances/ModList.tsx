@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { ArrowUpCircle, RefreshCw, Search, Trash2 } from "lucide-react";
 import type { ModDto, ModUpdateDto } from "../../types";
 import { Button } from "../common/Button";
+import { useTranslation } from "../../i18n";
 
 export interface ModUpdateJobProgress {
   current: number;
@@ -13,10 +14,10 @@ type ModFilter = "all" | "updates" | "enabled" | "disabled";
 type ModSort = "updates" | "name";
 
 const FILTERS: { id: ModFilter; label: string }[] = [
-  { id: "all", label: "Todos" },
-  { id: "updates", label: "Com atualização" },
-  { id: "enabled", label: "Ativados" },
-  { id: "disabled", label: "Desativados" },
+  { id: "all", label: "modlist.filter_all" },
+  { id: "updates", label: "modlist.filter_updates" },
+  { id: "enabled", label: "modlist.filter_enabled" },
+  { id: "disabled", label: "modlist.filter_disabled" },
 ];
 
 function formatBytes(bytes: number): string {
@@ -83,6 +84,7 @@ export function ModList({
   onToggle: (mod: ModDto) => void;
   onRemove: (mod: ModDto) => void;
 }) {
+  const { t } = useTranslation();
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<ModFilter>("all");
   const [sort, setSort] = useState<ModSort>("updates");
@@ -147,11 +149,11 @@ export function ModList({
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Buscar mods instalados…"
-            aria-label="Buscar mods instalados"
+            placeholder={t("modlist.search_placeholder")}
+            aria-label={t("modlist.search_label")}
           />
         </div>
-        <div className="mod-filters" role="tablist" aria-label="Filtrar mods">
+        <div className="mod-filters" role="tablist" aria-label={t("modlist.filters_label")}>
           {FILTERS.map(({ id, label }) => (
             <Button
               key={id}
@@ -159,19 +161,19 @@ export function ModList({
               variant={filter === id ? "primary" : undefined}
               onClick={() => setFilter(id)}
             >
-              {label} ({counts[id]})
+              {t(label)} ({counts[id]})
             </Button>
           ))}
         </div>
         <div className="form-field mod-sort">
-          <label htmlFor="mod-sort">Ordenar</label>
+          <label htmlFor="mod-sort">{t("modlist.sort_label")}</label>
           <select
             id="mod-sort"
             value={sort}
             onChange={(e) => setSort(e.target.value as ModSort)}
           >
-            <option value="updates">Atualização primeiro</option>
-            <option value="name">Nome A–Z</option>
+            <option value="updates">{t("modlist.sort_updates")}</option>
+            <option value="name">{t("modlist.sort_name")}</option>
           </select>
         </div>
       </div>
@@ -184,10 +186,10 @@ export function ModList({
         >
           <RefreshCw size={14} />{" "}
           {checking
-            ? "Verificando…"
+            ? t("modlist.checking")
             : updates === null
-              ? "Verificar atualizações"
-              : "Verificar novamente"}
+              ? t("modlist.check")
+              : t("modlist.check_again")}
         </Button>
         <Button
           size="small"
@@ -202,25 +204,27 @@ export function ModList({
           }
           title={
             updates === null
-              ? "Verifique as atualizações primeiro"
+              ? t("modlist.update_all_title_check_first")
               : updatesAvailable.length === 0
-                ? "Nenhum mod com atualização disponível"
+                ? t("modlist.update_all_title_none")
                 : undefined
           }
         >
-          <ArrowUpCircle size={14} /> Atualizar todos ({updatesAvailable.length})
+          <ArrowUpCircle size={14} />{" "}
+          {t("modlist.update_all", { count: updatesAvailable.length })}
         </Button>
         {updates === null && !checking && (
-          <span className="mod-update-hint">
-            Verifique as atualizações para ver quais mods têm versão nova no Modrinth.
-          </span>
+          <span className="mod-update-hint">{t("modlist.update_hint")}</span>
         )}
       </div>
 
       {updateJob && (
         <div style={{ marginTop: 8 }}>
           <p style={{ fontSize: 13, margin: "0 0 4px" }}>
-            Atualizando mods… {updateJob.current}/{updateJob.total}
+            {t("modlist.updating_progress", {
+              current: updateJob.current,
+              total: updateJob.total,
+            })}
             {updateJob.stage ? ` — ${updateJob.stage}` : ""}
           </p>
           <div className="progress">
@@ -234,16 +238,16 @@ export function ModList({
       )}
       {checkError && (
         <p style={{ color: "var(--error)" }}>
-          Não foi possível verificar atualizações: {checkError}
+          {t("modlist.check_error", { error: checkError })}
         </p>
       )}
       {updateMessage && <p style={{ color: "var(--success, green)" }}>{updateMessage}</p>}
 
       {mods.length === 0 && (
-        <p style={{ fontSize: 13 }}>Nenhum mod instalado. Adicione um arquivo .jar abaixo.</p>
+        <p style={{ fontSize: 13 }}>{t("modlist.empty")}</p>
       )}
       {mods.length > 0 && visible.length === 0 && (
-        <p style={{ fontSize: 13 }}>Nenhum mod corresponde à busca ou aos filtros.</p>
+        <p style={{ fontSize: 13 }}>{t("modlist.no_match")}</p>
       )}
 
       <div>
@@ -263,21 +267,25 @@ export function ModList({
                   {m.version && <span className="badge">v{m.version}</span>}
                   {hasUpdate && update.latest_version_number && (
                     <span className="badge update">
-                      Atualização disponível → v{update.latest_version_number}
+                      {t("modlist.update_available", {
+                        version: update.latest_version_number,
+                      })}
                     </span>
                   )}
                   {update?.status === "unknown" && (
                     <span
                       className="badge"
-                      title={update.reason ?? "Origem desconhecida"}
+                      title={update.reason ?? t("modlist.unknown_origin")}
                     >
-                      Origem desconhecida
+                      {t("modlist.unknown_origin")}
                     </span>
                   )}
                 </div>
                 <div className="mod-card-meta">
                   {[
-                    m.authors.length > 0 ? `por ${m.authors.join(", ")}` : null,
+                    m.authors.length > 0
+                      ? t("modlist.by_authors", { authors: m.authors.join(", ") })
+                      : null,
                     sourceLabel(m.source) || null,
                     formatBytes(m.size_bytes),
                     m.file_name,
@@ -298,16 +306,16 @@ export function ModList({
                     onClick={() => onUpdateMod(update)}
                     disabled={busy || running || updating}
                   >
-                    {isUpdating ? "Atualizando…" : "Atualizar"}
+                    {isUpdating ? t("modlist.updating_button") : t("modlist.update_button")}
                   </Button>
                 )}
                 <Button
                   size="small"
                   onClick={() => onToggle(m)}
                   disabled={busy || running || updating}
-                  title={m.enabled ? "Desabilitar" : "Habilitar"}
+                  title={m.enabled ? t("modlist.disable_title") : t("modlist.enable_title")}
                 >
-                  {m.enabled ? "Ativo" : "Inativo"}
+                  {m.enabled ? t("modlist.enabled") : t("modlist.disabled")}
                 </Button>
                 {confirmRemove === m.file_name ? (
                   <>
@@ -320,10 +328,10 @@ export function ModList({
                       }}
                       disabled={busy || running || updating}
                     >
-                      Confirmar
+                      {t("modlist.confirm")}
                     </Button>
                     <Button size="small" onClick={() => setConfirmRemove(null)}>
-                      Cancelar
+                      {t("modlist.cancel")}
                     </Button>
                   </>
                 ) : (
@@ -332,7 +340,7 @@ export function ModList({
                     variant="danger"
                     onClick={() => setConfirmRemove(m.file_name)}
                     disabled={busy || running || updating}
-                    title="Remover"
+                    title={t("modlist.remove_title")}
                   >
                     <Trash2 size={14} />
                   </Button>

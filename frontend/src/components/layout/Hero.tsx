@@ -1,4 +1,5 @@
 import { Megaphone } from "lucide-react";
+import { useTranslation } from "../../i18n";
 
 /**
  * Hero banner. The sunset landscape is original SVG art drawn for
@@ -10,8 +11,9 @@ import { Megaphone } from "lucide-react";
  * top of trees or mountains.
  */
 export function Hero() {
+  const { t } = useTranslation();
   return (
-    <section className="hero" aria-label="Bem-vindo de volta">
+    <section className="hero" aria-label={t("hero.aria_label")}>
       <svg
         className="hero-art"
         viewBox="0 0 1200 220"
@@ -123,17 +125,17 @@ export function Hero() {
         {/* legibility scrim over the left (text) area */}
         <rect x="0" y="0" width="640" height="220" fill="url(#hero-scrim)" />
       </svg>
-      <h1>Bem-vindo de volta!</h1>
-      <p>Pronto para uma nova aventura?</p>
+      <h1>{t("hero.title")}</h1>
+      <p>{t("hero.subtitle")}</p>
       <button
         type="button"
         className="btn btn-primary"
         disabled
-        title="Em breve: novidades do launcher por aqui"
+        title={t("hero.news_title")}
       >
-        <Megaphone size={16} /> Ver novidades
+        <Megaphone size={16} /> {t("hero.news_button")}
       </button>
-      <p className="hero-note">Em breve: novidades do launcher por aqui.</p>
+      <p className="hero-note">{t("hero.news_note")}</p>
     </section>
   );
 }

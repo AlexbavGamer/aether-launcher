@@ -1,5 +1,7 @@
 import { useState } from "react";
 import type { ModpackSummaryDto } from "../../types";
+import { useTranslation } from "../../i18n";
+import type { TranslationVars } from "../../i18n";
 
 const LOADER_LABELS: Record<string, string> = {
   fabric: "Fabric",
@@ -8,9 +10,12 @@ const LOADER_LABELS: Record<string, string> = {
   neoforge: "NeoForge",
 };
 
-function formatDownloads(count?: number | null): string {
+function formatDownloads(
+  count: number | null | undefined,
+  t: (key: string, vars?: TranslationVars) => string,
+): string {
   if (count == null) return "";
-  return `${count.toLocaleString("pt-BR")} downloads`;
+  return t("common.downloads", { count: count.toLocaleString("pt-BR") });
 }
 
 function loaderLabel(loader: string): string {
@@ -37,6 +42,7 @@ export function ModpackResultCard({
   onOpen: () => void;
   labelContext?: string;
 }) {
+  const { t } = useTranslation();
   const [imgFailed, setImgFailed] = useState(false);
   const showArt = !!pack.icon_url && !imgFailed;
   return (
@@ -44,7 +50,10 @@ export function ModpackResultCard({
       type="button"
       className="card modpack-result-card"
       onClick={onOpen}
-      aria-label={`Abrir ${pack.name} ${labelContext ?? "na página de modpacks"}`}
+      aria-label={t("common.open_aria", {
+        name: pack.name,
+        context: labelContext ?? t("common.open_in_modpacks_page"),
+      })}
     >
       <span className="modpack-result-art">
         {showArt && (
@@ -65,10 +74,10 @@ export function ModpackResultCard({
           className="modpack-result-desc"
           title={pack.summary ?? undefined}
         >
-          {pack.summary ?? "Sem descrição."}
+          {pack.summary ?? t("common.no_description")}
         </p>
         <span className="modpack-result-meta">
-          {formatDownloads(pack.downloads)}
+          {formatDownloads(pack.downloads, t)}
           {pack.game_versions.length > 0 && (
             <>
               {" "}

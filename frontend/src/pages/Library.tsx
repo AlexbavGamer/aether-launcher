@@ -13,6 +13,7 @@ import {
   Star,
   Trash2,
 } from "lucide-react";
+import { useTranslation } from "../i18n";
 import { useGameVersions } from "../hooks/useGameVersions";
 import { useInstances } from "../hooks/useInstances";
 import { api, invokeErrorMessage } from "../services/tauri";
@@ -37,11 +38,11 @@ import { InstanceList } from "../components/instances/InstanceList";
 type LibrarySort = "name" | "game_version" | "created_new" | "created_old";
 type LibraryView = "grid" | "list";
 
-const SORT_OPTIONS: { value: LibrarySort; label: string }[] = [
-  { value: "name", label: "Nome (A–Z)" },
-  { value: "game_version", label: "Versão do jogo" },
-  { value: "created_new", label: "Criação: mais recente" },
-  { value: "created_old", label: "Criação: mais antiga" },
+const SORT_OPTIONS: { value: LibrarySort; labelKey: string }[] = [
+  { value: "name", labelKey: "library.sort_name" },
+  { value: "game_version", labelKey: "library.sort_game_version" },
+  { value: "created_new", labelKey: "library.sort_created_new" },
+  { value: "created_old", labelKey: "library.sort_created_old" },
 ];
 
 function readStored<T extends string>(
@@ -100,6 +101,7 @@ export function Library({
   onNavigate: (page: Page) => void;
   jobs: JobDto[];
 }) {
+  const { t } = useTranslation();
   const { instances, status, error, refresh } = useInstances();
   const {
     releases,
@@ -572,7 +574,7 @@ export function Library({
     setInstanceActionError(null);
     try {
       await api.openInstanceFolder(instance.id);
-      setInstanceActionMessage(`Pasta de "${instance.name}" aberta.`);
+      setInstanceActionMessage(t("library.folder_opened", { name: instance.name }));
     } catch (err) {
       setInstanceActionError(invokeErrorMessage(err));
     } finally {
@@ -587,16 +589,17 @@ export function Library({
     try {
       const record = await api.getInstanceModpack(instance.id);
       if (!record) {
-        setInstanceActionError(
-          "Esta instância não tem um modpack importado para exportar.",
-        );
+        setInstanceActionError(t("library.no_modpack_to_export"));
         return;
       }
       const exported = await api.exportModpack(instance.id, "modrinth");
       setInstanceActionMessage(
         exported.skipped.length > 0
-          ? `Modpack exportado para ${exported.path} (${exported.skipped.length} arquivo(s) não representado(s)).`
-          : `Modpack exportado para ${exported.path}.`,
+          ? t("library.modpack_exported_with_skipped", {
+              path: exported.path,
+              count: exported.skipped.length,
+            })
+          : t("library.modpack_exported", { path: exported.path }),
       );
     } catch (err) {
       setInstanceActionError(invokeErrorMessage(err));
@@ -613,7 +616,7 @@ export function Library({
       const duplicate = await api.duplicateInstance(instance.id);
       await refresh();
       onSelect(duplicate);
-      setInstanceActionMessage(`Instância "${instance.name}" duplicada.`);
+      setInstanceActionMessage(t("library.instance_duplicated", { name: instance.name }));
     } catch (err) {
       setInstanceActionError(invokeErrorMessage(err));
     } finally {
@@ -630,7 +633,9 @@ export function Library({
       await api.deleteInstance(instanceToDelete.id);
       await refresh();
       if (selected?.id === instanceToDelete.id) onSelect(null);
-      setInstanceActionMessage(`Instância "${instanceToDelete.name}" excluída.`);
+      setInstanceActionMessage(
+        t("library.instance_deleted", { name: instanceToDelete.name }),
+      );
       setInstanceToDelete(null);
     } catch (err) {
       setInstanceActionError(invokeErrorMessage(err));
@@ -643,10 +648,10 @@ export function Library({
     <div>
       <Hero />
 
-      <section className="section" aria-label="Minhas Instâncias">
+      <section className="section" aria-label={t("library.my_instances")}>
         <div className="section-head">
           <h2>
-            <Box size={20} /> Minhas Instâncias
+            <Box size={20} /> {t("library.my_instances")}
           </h2>
           <button
             type="button"
@@ -656,7 +661,7 @@ export function Library({
               setLoaderFilter("all");
             }}
           >
-            Ver todas <ArrowRight size={15} />
+            {t("library.view_all")} <ArrowRight size={15} />
           </button>
         </div>
 
@@ -664,9 +669,9 @@ export function Library({
           <select
             value={versionFilter}
             onChange={(e) => setVersionFilter(e.target.value)}
-            aria-label="Filtrar por versão"
+            aria-label={t("library.filter_version_aria")}
           >
-            <option value="all">Todas as versões</option>
+            <option value="all">{t("library.all_versions")}</option>
             {versions.map((v) => (
               <option key={v} value={v}>
                 {v}
@@ -676,9 +681,9 @@ export function Library({
           <select
             value={loaderFilter}
             onChange={(e) => setLoaderFilter(e.target.value)}
-            aria-label="Filtrar por loader"
+            aria-label={t("library.filter_loader_aria")}
           >
-            <option value="all">Todos os loaders</option>
+            <option value="all">{t("library.all_loaders")}</option>
             {loaders.map((l) => (
               <option key={l} value={l}>
                 {l}
@@ -688,25 +693,25 @@ export function Library({
           <select
             value={sort}
             onChange={(e) => handleSortChange(e.target.value as LibrarySort)}
-            aria-label="Ordenar instâncias"
+            aria-label={t("library.sort_aria")}
           >
             {SORT_OPTIONS.map((o) => (
               <option key={o.value} value={o.value}>
-                {o.label}
+                {t(o.labelKey)}
               </option>
             ))}
           </select>
           <div
             className="view-toggle"
             role="group"
-            aria-label="Visualização das instâncias"
+            aria-label={t("library.view_group_aria")}
           >
             <button
               type="button"
               className={view === "grid" ? "active" : ""}
               aria-pressed={view === "grid"}
-              aria-label="Visualização em grade"
-              title="Visualização em grade"
+              aria-label={t("library.view_grid")}
+              title={t("library.view_grid")}
               onClick={() => handleViewChange("grid")}
             >
               <LayoutGrid size={16} />
@@ -715,20 +720,20 @@ export function Library({
               type="button"
               className={view === "list" ? "active" : ""}
               aria-pressed={view === "list"}
-              aria-label="Visualização em lista"
-              title="Visualização em lista"
+              aria-label={t("library.view_list")}
+              title={t("library.view_list")}
               onClick={() => handleViewChange("list")}
             >
               <List size={16} />
             </button>
           </div>
           <Button variant="primary" onClick={() => setShowCreate(true)}>
-            <Plus size={16} /> Criar instância
+            <Plus size={16} /> {t("library.create_instance")}
           </Button>
         </div>
 
         {status === "loading" && (
-          <div className="grid" aria-label="Carregando instâncias">
+          <div className="grid" aria-label={t("library.loading_instances")}>
             {Array.from({ length: 6 }).map((_, i) => (
               <div key={i} className="card skeleton-card" aria-hidden="true">
                 <div className="skeleton skeleton-icon" />
@@ -741,9 +746,9 @@ export function Library({
         )}
         {status === "error" && (
           <div className="card state-box error">
-            Não foi possível carregar as instâncias: {error}
+            {t("library.load_instances_error", { error: error ?? "" })}
             <div className="toolbar" style={{ justifyContent: "center" }}>
-              <Button onClick={refresh}>Tentar novamente</Button>
+              <Button onClick={refresh}>{t("library.retry")}</Button>
             </div>
           </div>
         )}
@@ -752,23 +757,20 @@ export function Library({
             <div className="empty-state-icon" aria-hidden="true">
               <Box size={28} />
             </div>
-            <h3>Nenhuma instância ainda</h3>
-            <p>
-              Crie sua primeira instância para instalar o Minecraft e
-              começar a jogar.
-            </p>
+            <h3>{t("library.empty_title")}</h3>
+            <p>{t("library.empty_text")}</p>
             <Button variant="primary" onClick={() => setShowCreate(true)}>
-              <Plus size={16} /> Criar primeira instância
+              <Plus size={16} /> {t("library.create_first_instance")}
             </Button>
           </div>
         )}
         {status === "ready" && sorted.length === 0 && (
           <div className="card state-box">
-            Nenhuma instância corresponde à busca ou aos filtros.
+            {t("library.no_results")}
           </div>
         )}
         {playError && (
-          <div className="card state-box error">Não foi possível iniciar o jogo: {playError}</div>
+          <div className="card state-box error">{t("library.play_error", { error: playError })}</div>
         )}
         {instanceActionError && (
           <div className="card state-box error">{instanceActionError}</div>
@@ -778,7 +780,7 @@ export function Library({
         )}
         {autoInstallError && (
           <div className="card state-box error">
-            Não foi possível iniciar a instalação: {autoInstallError}
+            {t("library.autoinstall_error", { error: autoInstallError })}
           </div>
         )}
         {sorted.length > 0 &&
@@ -815,7 +817,9 @@ export function Library({
             <div
               className="instance-context-menu"
               role="menu"
-              aria-label={`Ações de ${instanceContextMenu.instance.name}`}
+              aria-label={t("library.context_menu_aria", {
+                name: instanceContextMenu.instance.name,
+              })}
               style={{
                 left: instanceContextMenu.x,
                 top: instanceContextMenu.y,
@@ -840,7 +844,7 @@ export function Library({
                   void handlePlay(instance);
                 }}
               >
-                <Play size={15} /> Jogar
+                <Play size={15} /> {t("library.play")}
               </button>
               <button
                 type="button"
@@ -853,7 +857,7 @@ export function Library({
                   void handleOpenInstanceFolder(instance);
                 }}
               >
-                <FolderOpen size={15} /> Abrir pasta
+                <FolderOpen size={15} /> {t("library.open_folder")}
               </button>
               <button
                 type="button"
@@ -865,7 +869,7 @@ export function Library({
                   setInstanceContextMenu(null);
                 }}
               >
-                <Pencil size={15} /> Editar detalhes
+                <Pencil size={15} /> {t("library.edit_details")}
               </button>
               <button
                 type="button"
@@ -878,7 +882,7 @@ export function Library({
                   void handleExportInstance(instance);
                 }}
               >
-                <Download size={15} /> Exportar modpack (.mrpack)
+                <Download size={15} /> {t("library.export_modpack")}
               </button>
               <button
                 type="button"
@@ -894,7 +898,7 @@ export function Library({
                   void handleDuplicateInstance(instance);
                 }}
               >
-                <Copy size={15} /> Duplicar
+                <Copy size={15} /> {t("library.duplicate")}
               </button>
               <div className="instance-context-separator" />
               <button
@@ -910,28 +914,28 @@ export function Library({
                   setInstanceContextMenu(null);
                 }}
               >
-                <Trash2 size={15} /> Excluir
+                <Trash2 size={15} /> {t("library.delete")}
               </button>
             </div>
           </div>
         )}
       </section>
 
-      <section className="section" aria-label="Modpacks em Destaque">
+      <section className="section" aria-label={t("library.featured_modpacks")}>
         <div className="section-head">
           <h2>
-            <Star size={20} /> Modpacks em Destaque
+            <Star size={20} /> {t("library.featured_modpacks")}
           </h2>
           <button
             type="button"
             className="link-button"
             onClick={() => onNavigate("modpacks")}
           >
-            Ver mais <ArrowRight size={15} />
+            {t("library.view_more")} <ArrowRight size={15} />
           </button>
         </div>
         {featuredStatus === "loading" && (
-          <div className="featured-grid" aria-label="Carregando modpacks em destaque">
+          <div className="featured-grid" aria-label={t("library.loading_featured")}>
             {Array.from({ length: 3 }).map((_, i) => (
               <div key={i} className="card skeleton-card" aria-hidden="true">
                 <div className="skeleton skeleton-cover" />
@@ -943,12 +947,11 @@ export function Library({
         )}
         {featuredStatus === "error" && (
           <div className="card state-box">
-            Não foi possível carregar os modpacks em destaque agora — tente na página
-            Modpacks.
+            {t("library.featured_error")}
           </div>
         )}
         {featuredStatus === "empty" && (
-          <div className="card state-box">Nenhum modpack em destaque no momento.</div>
+          <div className="card state-box">{t("library.featured_empty")}</div>
         )}
         {featuredStatus === "ready" && (
           <div className="featured-grid">
@@ -964,18 +967,18 @@ export function Library({
       </section>
 
       {showCreate && (
-        <Modal title="Criar instância" onClose={() => setShowCreate(false)}>
+        <Modal title={t("library.create_instance")} onClose={() => setShowCreate(false)}>
           <div className="form-field">
-            <label htmlFor="create-name">Nome</label>
+            <label htmlFor="create-name">{t("library.field_name")}</label>
             <input
               id="create-name"
               value={form.name}
               onChange={(e) => setForm({ ...form, name: e.target.value })}
-              placeholder="Ex.: Vanilla 1.21.1"
+              placeholder={t("library.name_placeholder")}
             />
           </div>
           <div className="form-field">
-            <label htmlFor="create-version">Versão do Minecraft</label>
+            <label htmlFor="create-version">{t("library.field_game_version")}</label>
             <select
               id="create-version"
               value={form.game_version}
@@ -984,19 +987,19 @@ export function Library({
             >
               {versionsStatus === "loading" && (
                 <option value={form.game_version}>
-                  Carregando versões…
+                  {t("library.loading_versions")}
                 </option>
               )}
               {versionsStatus === "ready" && (
                 <>
-                  <optgroup label="Releases">
+                  <optgroup label={t("library.releases")}>
                     {releases.map((v) => (
                       <option key={v.id} value={v.id}>
                         {v.id}
                       </option>
                     ))}
                   </optgroup>
-                  <optgroup label="Snapshots">
+                  <optgroup label={t("library.snapshots")}>
                     {snapshots.map((v) => (
                       <option key={v.id} value={v.id}>
                         {v.id}
@@ -1008,25 +1011,23 @@ export function Library({
             </select>
             {versionsStatus === "error" && (
               <p style={{ color: "var(--error)" }}>
-                Não foi possível carregar as versões do Minecraft:{" "}
-                {versionsError}{" "}
+                {t("library.load_versions_error", {
+                  error: versionsError ?? "",
+                })}{" "}
                 <button
                   type="button"
                   className="link-button"
                   onClick={() => void refreshVersions()}
                 >
-                  Tentar novamente
+                  {t("library.retry")}
                 </button>
               </p>
             )}
-            <p style={{ fontSize: 12 }}>
-              Versões reais do manifesto oficial da Mojang — releases e
-              snapshots.
-            </p>
+            <p style={{ fontSize: 12 }}>{t("library.versions_note")}</p>
           </div>
           <div className="form-row">
             <div className="form-field">
-              <label htmlFor="create-loader">Loader</label>
+              <label htmlFor="create-loader">{t("library.field_loader")}</label>
               <select
                 id="create-loader"
                 value={loaderKind}
@@ -1048,7 +1049,7 @@ export function Library({
               </select>
             </div>
             <div className="form-field">
-              <label htmlFor="create-loader-version">Versão do loader</label>
+              <label htmlFor="create-loader-version">{t("library.field_loader_version")}</label>
               <select
                 id="create-loader-version"
                 value={form.loader_version ?? ""}
@@ -1059,51 +1060,54 @@ export function Library({
               >
                 {!loaderKind && <option value="">—</option>}
                 {loaderKind && loaderVersionsStatus === "loading" && (
-                  <option value="">Carregando versões…</option>
+                  <option value="">{t("library.loading_versions")}</option>
                 )}
                 {loaderKind && loaderVersionsStatus === "error" && (
-                  <option value="">Falha ao carregar</option>
+                  <option value="">{t("library.loader_load_failed")}</option>
                 )}
                 {loaderKind &&
                   loaderVersionsStatus === "ready" &&
                   loaderVersions.length === 0 && (
                     <option value="">
-                      Sem versões para o Minecraft {form.game_version}
+                      {t("library.no_loader_versions", {
+                        version: form.game_version,
+                      })}
                     </option>
                   )}
                 {loaderVersions.map((v) => (
                   <option key={v.version} value={v.version}>
                     {v.version}
-                    {v.recommended ? " (recomendada)" : ""}
-                    {!v.stable ? " (instável)" : ""}
+                    {v.recommended ? t("library.recommended_suffix") : ""}
+                    {!v.stable ? t("library.unstable_suffix") : ""}
                   </option>
                 ))}
               </select>
               {loaderKind && loaderVersionsStatus === "error" && (
                 <p style={{ color: "var(--error)" }}>
-                  Não foi possível carregar as versões do loader:{" "}
-                  {loaderVersionsError}{" "}
+                  {t("library.load_loader_versions_error", {
+                    error: loaderVersionsError ?? "",
+                  })}{" "}
                   <button
                     type="button"
                     className="link-button"
                     onClick={() => void refreshLoaderVersions()}
                   >
-                    Tentar novamente
+                    {t("library.retry")}
                   </button>
                 </p>
               )}
               {loaderKind && loaderVersionsStatus === "ready" && (
                 <p style={{ fontSize: 12 }}>
                   {loaderKind === "forge" || loaderKind === "neoforge"
-                    ? "Forge e NeoForge são instalados pelo Aether a partir dos dados prontos do Prism Meta (bibliotecas do Maven oficial, validadas por hash) — nenhum instalador oficial é executado."
-                    : "Versões reais da API oficial do loader."}
+                    ? t("library.forge_note")
+                    : t("library.loader_versions_note")}
                 </p>
               )}
             </div>
           </div>
           <div className="form-row">
             <div className="form-field">
-              <label htmlFor="create-min">Memória mínima (MB)</label>
+              <label htmlFor="create-min">{t("library.field_memory_min")}</label>
               <input
                 id="create-min"
                 type="number"
@@ -1114,7 +1118,7 @@ export function Library({
               />
             </div>
             <div className="form-field">
-              <label htmlFor="create-max">Memória máxima (MB)</label>
+              <label htmlFor="create-max">{t("library.field_memory_max")}</label>
               <input
                 id="create-max"
                 type="number"
@@ -1126,15 +1130,9 @@ export function Library({
             </div>
           </div>
           {formError && <p style={{ color: "var(--error)" }}>{formError}</p>}
-          <p>
-            Ao criar, a instalação do jogo começa automaticamente e
-            a instância fica pronta para jogar quando terminar — se
-            escolheu um loader, ele é instalado em seguida. Dá para
-            acompanhar o progresso e cancelar no painel de detalhes
-            da instância.
-          </p>
+          <p>{t("library.create_note")}</p>
           <div className="modal-actions">
-            <Button onClick={() => setShowCreate(false)}>Cancelar</Button>
+            <Button onClick={() => setShowCreate(false)}>{t("library.cancel")}</Button>
             <Button
               variant="primary"
               onClick={handleCreate}
@@ -1148,13 +1146,13 @@ export function Library({
               }
               title={
                 versionsStatus !== "ready"
-                  ? "Aguarde as versões do Minecraft carregarem"
+                  ? t("library.wait_versions_title")
                   : loaderKind !== "" && loaderVersionsStatus !== "ready"
-                    ? "Aguarde as versões do loader carregarem"
+                    ? t("library.wait_loader_versions_title")
                     : undefined
               }
             >
-              Criar e instalar
+              {t("library.create_and_install")}
             </Button>
           </div>
         </Modal>
@@ -1162,14 +1160,13 @@ export function Library({
 
       {instanceToDelete && (
         <Modal
-          title="Excluir instância?"
+          title={t("library.delete_title")}
           onClose={() => {
             if (!instanceActionBusy) setInstanceToDelete(null);
           }}
         >
           <p>
-            Excluir “{instanceToDelete.name}” remove o diretório da instância e
-            todos os arquivos dentro dele. Esta ação não pode ser desfeita.
+            {t("library.delete_confirm", { name: instanceToDelete.name })}
           </p>
           {instanceActionError && (
             <p style={{ color: "var(--error)" }}>{instanceActionError}</p>
@@ -1179,14 +1176,14 @@ export function Library({
               onClick={() => setInstanceToDelete(null)}
               disabled={instanceActionBusy}
             >
-              Cancelar
+              {t("library.cancel")}
             </Button>
             <Button
               variant="danger"
               onClick={() => void handleDeleteInstance()}
               disabled={instanceActionBusy}
             >
-              <Trash2 size={14} /> Excluir instância
+              <Trash2 size={14} /> {t("library.delete_instance_button")}
             </Button>
           </div>
         </Modal>

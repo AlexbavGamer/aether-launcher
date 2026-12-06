@@ -2,6 +2,7 @@ import { MoreVertical, Play } from "lucide-react";
 import type { InstanceDto } from "../../types";
 import { InstanceIcon } from "./InstanceIcon";
 import { installStatusLabel } from "./instanceStatus";
+import { useTranslation } from "../../i18n";
 
 /**
  * Compact list view for the Library (alternative to the card
@@ -23,6 +24,7 @@ export function InstanceList({
   onOpenMenu: (instance: InstanceDto, x: number, y: number) => void;
   onPlay: (instance: InstanceDto) => void;
 }) {
+  const { t } = useTranslation();
   return (
     <div className="instance-list">
       {instances.map((instance) => {
@@ -39,7 +41,7 @@ export function InstanceList({
             onClick={() => onSelect(instance)}
             role="button"
             tabIndex={0}
-            aria-label={`Instância ${instance.name}`}
+            aria-label={t("instances.card_aria", { name: instance.name })}
             onKeyDown={(e) => {
               if (e.key === "Enter" || e.key === " ") onSelect(instance);
             }}
@@ -60,7 +62,7 @@ export function InstanceList({
                   ? instance.loader_label
                   : "Vanilla"}
                 {instance.modpack_name
-                  ? ` · Modpack: ${instance.modpack_name}`
+                  ? ` · ${t("instances.modpack", { name: instance.modpack_name })}`
                   : ""}
               </span>
             </span>
@@ -71,13 +73,13 @@ export function InstanceList({
               disabled={!canPlay}
               title={
                 runningIds.has(instance.id)
-                  ? "O jogo já está rodando"
+                  ? t("instances.play_title_running")
                   : instance.loader_type &&
                       instance.loader_install_status !== "installed"
-                    ? "Instale o loader antes de jogar"
+                    ? t("instances.play_title_install_loader")
                     : instance.install_status !== "installed"
-                      ? "Instale o jogo antes de jogar"
-                      : "Jogar"
+                      ? t("instances.play_title_install_game")
+                      : t("instances.play")
               }
               onClick={(e) => {
                 e.stopPropagation();
@@ -85,13 +87,13 @@ export function InstanceList({
               }}
             >
               <Play size={14} />{" "}
-              {runningIds.has(instance.id) ? "Rodando…" : "Jogar"}
+              {runningIds.has(instance.id) ? t("instances.running") : t("instances.play")}
             </button>
             <button
               type="button"
               className="instance-row-menu"
-              aria-label={`Ações de ${instance.name}`}
-              title={`Ações de ${instance.name}`}
+              aria-label={t("instances.actions_aria", { name: instance.name })}
+              title={t("instances.actions_aria", { name: instance.name })}
               onClick={(e) => {
                 e.stopPropagation();
                 const bounds = e.currentTarget.getBoundingClientRect();

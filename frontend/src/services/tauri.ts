@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { t } from "../i18n";
 import type {
   AccountDto,
   AppConfigDto,
@@ -336,7 +337,10 @@ export function onAetherEvent(
 /**
  * Human-readable message for an invoke() rejection. Commands
  * reject with a structured `{code, message}` object (T-4);
- * older plain-string rejections are still handled.
+ * older plain-string rejections are still handled. The
+ * last-resort fallback is translated with the module-level
+ * `t` (fresh language on every call — no React hook needed
+ * here, since this is not a component).
  */
 export function invokeErrorMessage(err: unknown): string {
   if (typeof err === "string") return err;
@@ -345,7 +349,7 @@ export function invokeErrorMessage(err: unknown): string {
     const message = (err as { message?: unknown }).message;
     if (typeof message === "string" && message.length > 0) return message;
   }
-  return "Falha ao comunicar com o backend.";
+  return t("common.backend_unreachable");
 }
 
 /** Structured error code of an invoke() rejection, if any. */

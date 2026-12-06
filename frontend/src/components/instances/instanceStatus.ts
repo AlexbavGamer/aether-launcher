@@ -2,7 +2,13 @@
  * Install status as shown on instance cards and list rows. The
  * label and the `.badge` class come from the backend
  * `install_status` — nothing here is invented.
+ *
+ * Uses the module-level `t`: callers render through components
+ * that subscribe to language changes, so the label is re-read
+ * on every render.
  */
+import { t } from "../../i18n";
+
 export function installStatusLabel(status: string): {
   label: string;
   /** `success` | `warning` | `error` | "" (default badge). */
@@ -10,13 +16,13 @@ export function installStatusLabel(status: string): {
 } {
   switch (status) {
     case "installed":
-      return { label: "Instalada", badge: "success" };
+      return { label: t("instances.status_installed"), badge: "success" };
     case "installing":
-      return { label: "Instalando…", badge: "warning" };
+      return { label: t("instances.status_installing"), badge: "warning" };
     case "failed":
-      return { label: "Falha na instalação", badge: "error" };
+      return { label: t("instances.status_failed"), badge: "error" };
     default:
-      return { label: "Não instalada", badge: "" };
+      return { label: t("instances.status_not_installed"), badge: "" };
   }
 }
 
