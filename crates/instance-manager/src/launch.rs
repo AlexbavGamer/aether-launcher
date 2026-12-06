@@ -672,7 +672,10 @@ impl InstanceManager {
     /// then the default from Settings (live config — a save
     /// applies it to the next launch), then the best managed
     /// runtime for the required major version (`select_best_java`:
-    /// exact major first, then the lowest major above it). A
+    /// exact major first, then the lowest major above it — except
+    /// for Java 8, which is exact: a newer Java never satisfies
+    /// an 8 requirement, so old versions download jre-legacy
+    /// instead of launching on Java 17+ and crashing). A
     /// configured value that points outside `<data-root>/java/`
     /// is ignored with a warning: legacy values from before
     /// managed-only launches fall back to automatic instead of
@@ -968,6 +971,56 @@ mod tests {
             err,
             LauncherError::JavaRuntimeMissing { major: 21 }
         ));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn resolve_java_requires_exact_java_8() {
+        // Regression: 1.8.9 launched on Java 17 (the only runtime
+        // installed) and died with exit code 1, because a newer
+        // Java "satisfied" the 8 requirement and the jre-legacy
+        // download never triggered.
+        let (root, manager) = test_manager("resolve-exact-8");
+        let _java17 = managed_runtime(&root, "java-runtime-gamma", "17.0.2", "17.0.2");
+        let _java25 = managed_runtime(&root, "java-runtime-epsilon", "25.0.2", "25.0.2");
+        let mut instance = Instance::new(
+            "Test".to_string(),
+            "1.8.9".to_string(),
+            None,
+            root.join("instances")
+                .join("test")
+                .to_string_lossy()
+                .to_string(),
+        );
+        // Only 17 and 25 installed: nothing satisfies 8, so the
+        // error is "missing" — the download trigger for jre-legacy.
+        let err = manager.resolve_java(&instance, 8).unwrap_err();
+        assert!(matches!(
+            err,
+            LauncherError::JavaRuntimeMissing { major: 8 }
+        ));
+        // A configured Java 17 is rejected for an 8 requirement,
+        // not accepted: the configured path goes through the same
+        // validation.
+        let java17_path = root
+            .join("java")
+            .join("java-runtime-gamma")
+            .join("17.0.2")
+            .join("bin")
+            .join("java");
+        instance.java_executable = Some(java17_path.to_string_lossy().to_string());
+        let err = manager.resolve_java(&instance, 8).unwrap_err();
+        assert!(
+            matches!(err, LauncherError::JavaRuntimeMissing { major: 8 })
+                || matches!(err, LauncherError::Validation(_)),
+            "unexpected error: {err}"
+        );
+        // And a managed Java 8 does satisfy 8.
+        let java8 = managed_runtime(&root, "jre-legacy", "1.8.0_422", "1.8.0_422");
+        instance.java_executable = None;
+        let resolved = manager.resolve_java(&instance, 8).unwrap();
+        assert_eq!(resolved.executable, java8);
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -24,6 +24,14 @@ import type { AccountDto } from "../../types";
  *    load — the UUID is already public profile data;
  * 3. generic icon, only when the head cannot be loaded at all
  *    (offline renderer, unknown UUID).
+ *
+ * The profile API returns the skin texture as plain
+ * `http://textures.minecraft.net/...`, which the app CSP blocks
+ * (`img-src ... https:`) — the image would fail and fall through
+ * to Crafatar (which can serve a stale default face). The backend
+ * now stores the URL as `https:`, and the texture is normalized
+ * here too, so accounts saved before that fix show the real skin
+ * without a relogin.
  */
 export function AccountAvatar({
   account,
@@ -36,12 +44,18 @@ export function AccountAvatar({
   const [hatFailed, setHatFailed] = useState(false);
   const [crafatarFailed, setCrafatarFailed] = useState(false);
 
+  // The stored skin URL, with the Mojang texture host normalized
+  // to https (see the note above).
+  const skinUrl = account.skin_url
+    ? normalizeSkinUrl(account.skin_url)
+    : null;
+
   // 1. Head cropped from the stored skin texture. The offsets
   // are resolution-independent: the head always starts at 1/8
   // of the texture and is 1/8 wide, so a `size` px box needs the
   // texture scaled to `size * 8` px and shifted by `-size` px
   // (the hat layer sits 5 head-widths to the right).
-  if (account.skin_url && !skinFailed) {
+  if (skinUrl && !skinFailed) {
     const scaled = size * 8;
     const imgStyle: React.CSSProperties = {
       width: scaled,
@@ -61,7 +75,7 @@ export function AccountAvatar({
         }}
       >
         <img
-          src={account.skin_url}
+          src={skinUrl}
           alt=""
           onError={() => setSkinFailed(true)}
           style={{ ...imgStyle, marginLeft: -size, marginTop: -size }}
@@ -77,7 +91,7 @@ export function AccountAvatar({
             }}
           >
             <img
-              src={account.skin_url}
+              src={skinUrl}
               alt=""
               onError={() => setHatFailed(true)}
               style={{
@@ -126,4 +140,17 @@ export function AccountAvatar({
 function crafatarAvatarUrl(minecraftUuid: string): string {
   const bare = minecraftUuid.replace(/-/g, "");
   return `https://crafatar.com/avatars/${bare}?size=64&overlay`;
+}
+
+/**
+ * Rewrite `http://textures.minecraft.net/...` to `https://...`.
+ * Only the Mojang texture host is rewritten; any other URL is
+ * returned unchanged. The backend stores the URL normalized
+ * already; this covers `skin_url` values saved before that fix.
+ */
+function normalizeSkinUrl(url: string): string {
+  const prefix = "http://textures.minecraft.net/";
+  return url.startsWith(prefix)
+    ? `https://textures.minecraft.net/${url.slice(prefix.length)}`
+    : url;
 }

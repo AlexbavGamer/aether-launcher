@@ -1032,10 +1032,17 @@ export function DetailsPanel({
         </div>
         <p style={{ fontSize: 12 }}>
           {requiredJavaMajor !== null
-            ? `${t("details.java_required", {
-                version: instance.game_version,
-                major: requiredJavaMajor,
-              })} `
+            ? `${t(
+                // Java 8 is exact, not a minimum: "or newer" would
+                // be wrong for versions that require 8.
+                requiredJavaMajor === 8
+                  ? "details.java_required_exact"
+                  : "details.java_required",
+                {
+                  version: instance.game_version,
+                  major: requiredJavaMajor,
+                },
+              )} `
             : ""}
           {runtimes.length === 0
             ? t("details.no_java_runtime")
@@ -1085,7 +1092,13 @@ export function DetailsPanel({
           <span>
             {instance.java_executable ?? t("details.java_auto_short")}
             {requiredJavaMajor !== null
-              ? ` ${t("details.java_requires", { major: requiredJavaMajor })}`
+              ? ` ${t(
+                  // Java 8 is exact, not a minimum (see above).
+                  requiredJavaMajor === 8
+                    ? "details.java_requires_exact"
+                    : "details.java_requires",
+                  { major: requiredJavaMajor },
+                )}`
               : ""}
           </span>
         </div>

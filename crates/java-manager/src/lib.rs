@@ -547,14 +547,34 @@ pub fn detect_java_installations_including_managed(data_root: &Path) -> Vec<Java
 }
 
 /// Validate one installation against a Minecraft version's
-/// requirement: major version at least `required_major`, and an
-/// architecture matching the current platform.
+/// requirement: the major version must satisfy `required_major`,
+/// and the architecture must match the current platform.
+///
+/// Java 8 is exact, not a minimum: versions that ask for 8
+/// (Minecraft 1.8–1.16.5, and versions without a `javaVersion`,
+/// which Mojang ships with `jre-legacy`) cannot run on a newer
+/// Java — their LWJGL 2 breaks there, so a Java 17 or 21 must
+/// not "satisfy" an 8 requirement (Mojang ships jre-legacy for
+/// those versions, and Prism caps them at Java 8). For required
+/// 16 and above, any newer major still satisfies, exact first.
 pub fn validate_java(
     installation: &JavaInstallation,
     required_major: u32,
     platform: Platform,
 ) -> Result<()> {
-    if installation.version_major < required_major {
+    if required_major == 8 {
+        if installation.version_major != 8 {
+            return Err(JavaError::Incompatible {
+                found: format!(
+                    "Java {} ({} {})",
+                    installation.version_major,
+                    installation.vendor.label(),
+                    installation.arch.mojang_name()
+                ),
+                requirement: format!("Java 8 ({})", platform.arch.mojang_name()),
+            });
+        }
+    } else if installation.version_major < required_major {
         return Err(JavaError::Incompatible {
             found: format!(
                 "Java {} ({} {})",
@@ -674,6 +694,17 @@ mod tests {
         assert!(java21.validate(21, platform).is_ok());
         assert!(java21.validate(17, platform).is_ok());
         assert!(java21.validate(22, platform).is_err());
+        // Java 8 is exact, not a minimum: a newer Java does not
+        // satisfy an 8 requirement, and Java 8 does not satisfy
+        // a newer requirement.
+        let java8 = JavaInstallation {
+            version_major: 8,
+            version: "1.8.0_422".to_string(),
+            ..java21.clone()
+        };
+        assert!(java8.validate(8, platform).is_ok());
+        assert!(java21.validate(8, platform).is_err());
+        assert!(java8.validate(17, platform).is_err());
         let arm = JavaInstallation {
             arch: Arch::Aarch64,
             ..java21.clone()
@@ -716,6 +747,18 @@ mod tests {
             25
         );
         assert!(select_best_java(&installs, 26, platform).is_none());
+        // Java 8 is exact: with only 17/21/25 installed, nothing
+        // satisfies an 8 requirement — that is what triggers the
+        // jre-legacy download at launch instead of launching an
+        // old version on a newer Java.
+        assert!(select_best_java(&installs, 8, platform).is_none());
+        let with_eight = vec![make(25), make(17), make(8)];
+        assert_eq!(
+            select_best_java(&with_eight, 8, platform)
+                .unwrap()
+                .version_major,
+            8
+        );
     }
 
     #[test]

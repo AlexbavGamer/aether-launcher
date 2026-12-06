@@ -125,12 +125,37 @@ impl MinecraftProfile {
     }
 
     /// URL of the active skin, if any.
+    ///
+    /// Mojang's profile API returns the texture URL as plain
+    /// `http://textures.minecraft.net/...`, and the app's CSP only
+    /// allows `https:` images — an `http:` URL would be blocked
+    /// at render time and the avatar would fall back to Crafatar
+    /// (which may serve a stale default face). Normalize the
+    /// Mojang texture host to `https:` here, the single place
+    /// both login and refresh store the skin from (the same file
+    /// is served over `https:`). Only that host is rewritten;
+    /// any other URL is returned unchanged. Accounts saved
+    /// before this fix keep an `http:` URL in `accounts.json`;
+    /// the frontend normalizes again at render time, so no
+    /// relogin is needed for those either.
     pub fn active_skin_url(&self) -> Option<String> {
         self.skins
             .iter()
             .find(|s| s.state == "ACTIVE")
             .or_else(|| self.skins.first())
-            .map(|s| s.url.clone())
+            .map(|s| normalize_mojang_texture_url(&s.url))
+    }
+}
+
+/// Rewrite `http://textures.minecraft.net/...` to `https://...`.
+/// Only the Mojang texture host is rewritten; any other URL is
+/// returned unchanged.
+fn normalize_mojang_texture_url(url: &str) -> String {
+    const HTTP_PREFIX: &str = "http://textures.minecraft.net/";
+    if let Some(rest) = url.strip_prefix(HTTP_PREFIX) {
+        format!("https://textures.minecraft.net/{rest}")
+    } else {
+        url.to_string()
     }
 }
 
@@ -193,5 +218,37 @@ mod tests {
     #[test]
     fn active_skin_url_is_none_without_skins() {
         assert_eq!(profile(vec![]).active_skin_url(), None);
+    }
+
+    #[test]
+    fn active_skin_url_normalizes_http_texture_url_to_https() {
+        // The profile API returns the skin as plain http; the
+        // app CSP blocks http images, so the URL is stored https.
+        let p = profile(vec![skin(
+            "1",
+            "ACTIVE",
+            "http://textures.minecraft.net/texture/abc123",
+        )]);
+        assert_eq!(
+            p.active_skin_url().as_deref(),
+            Some("https://textures.minecraft.net/texture/abc123")
+        );
+    }
+
+    #[test]
+    fn skin_url_normalization_leaves_other_urls_alone() {
+        assert_eq!(
+            normalize_mojang_texture_url("https://textures.minecraft.net/texture/abc"),
+            "https://textures.minecraft.net/texture/abc"
+        );
+        assert_eq!(
+            normalize_mojang_texture_url("http://example.com/skin.png"),
+            "http://example.com/skin.png"
+        );
+        // A lookalike host is not the Mojang texture host.
+        assert_eq!(
+            normalize_mojang_texture_url("http://textures.minecraft.net.evil.com/x"),
+            "http://textures.minecraft.net.evil.com/x"
+        );
     }
 }

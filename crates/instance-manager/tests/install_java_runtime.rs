@@ -89,27 +89,39 @@ fn xz_compress(payload: &[u8]) -> Vec<u8> {
     out
 }
 
-fn fake_java_script() -> Vec<u8> {
+fn fake_java_script(version: &str) -> Vec<u8> {
     // A game launch carries the game's main class among its
     // arguments; probes (`-version`) do not. The script logs only
     // game launches, next to itself, so a test can prove the game
     // actually ran with this Java.
-    b"#!/bin/sh\n\
+    format!(
+        "#!/bin/sh\n\
       if [ \"$1\" = \"-XshowSettings:properties\" ]; then\n\
       echo \"os.arch = amd64\" >&2\n\
       fi\n\
-      echo \"openjdk version \\\"17.0.2\\\"\" >&2\n\
-      echo \"OpenJDK Runtime Environment Temurin-17.0.2+8\" >&2\n\
+      echo \"openjdk version \\\"{version}\\\"\" >&2\n\
+      echo \"OpenJDK Runtime Environment Temurin-{version}+8\" >&2\n\
       case \"$*\" in\n\
       *net.minecraft*) echo \"$@\" >> \"$(dirname \"$0\")/launched.log\" ;;\n\
       esac\n\
       exit 0\n"
-        .to_vec()
+    )
+    .into_bytes()
 }
 
-/// Serve index + manifest + payloads for one fake gamma runtime.
-fn build_runtime_fixtures(server: &FixtureServer) {
-    let java_bytes = fake_java_script();
+/// Manifest + payloads for one fake runtime component, served
+/// under the given paths; returns the index entry for it. The
+/// fake `java` reports `java_version` (e.g. `"17.0.2"` or
+/// `"1.8.0_422"`) so probing detects the right major.
+fn runtime_index_entry(
+    server: &FixtureServer,
+    version_name: &str,
+    java_version: &str,
+    manifest_path: &str,
+    bin_java_path: &str,
+    bin_tool_path: &str,
+) -> serde_json::Value {
+    let java_bytes = fake_java_script(java_version);
     let tool_bytes = b"tool payload".to_vec();
     let tool_xz = xz_compress(&tool_bytes);
     let base = &server.base_url;
@@ -133,7 +145,7 @@ fn build_runtime_fixtures(server: &FixtureServer) {
             "type": "file", "executable": true,
             "downloads": {"raw": {
                 "sha1": sha1_hex(&java_bytes), "size": java_bytes.len(),
-                "url": format!("{base}/bin-java")}}
+                "url": format!("{base}{bin_java_path}")}}
         }),
     );
     if !cfg!(target_os = "windows") {
@@ -148,11 +160,26 @@ fn build_runtime_fixtures(server: &FixtureServer) {
             "type": "file",
             "downloads": {"lzma": {
                 "sha1": sha1_hex(&tool_xz), "size": tool_xz.len(),
-                "url": format!("{base}/bin-tool")}}
+                "url": format!("{base}{bin_tool_path}")}}
         }),
     );
     let manifest = json!({ "files": files });
     let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
+    server.serve(manifest_path, manifest_bytes.clone());
+    server.serve(bin_java_path, java_bytes);
+    server.serve(bin_tool_path, tool_xz);
+    json!({
+        "availability": {"group": 1, "progress": 100},
+        "manifest": {
+            "sha1": sha1_hex(&manifest_bytes), "size": manifest_bytes.len(),
+            "url": format!("{base}{manifest_path}")},
+        "version": {"name": version_name, "released": "2024-01-01T00:00:00+00:00"}
+    })
+}
+
+/// Serve index + manifest + payloads for the fake gamma (Java 17)
+/// and jre-legacy (Java 8) runtimes.
+fn build_runtime_fixtures(server: &FixtureServer) {
     let platform_key = if cfg!(target_os = "windows") {
         "windows-x64"
     } else {
@@ -160,19 +187,17 @@ fn build_runtime_fixtures(server: &FixtureServer) {
     };
     let index = json!({
         platform_key: {
-            "java-runtime-gamma": [{
-                "availability": {"group": 1, "progress": 100},
-                "manifest": {
-                    "sha1": sha1_hex(&manifest_bytes), "size": manifest_bytes.len(),
-                    "url": format!("{base}/gamma-manifest.json")},
-                "version": {"name": "17.0.2-test", "released": "2024-01-01T00:00:00+00:00"}
-            }]
+            "java-runtime-gamma": [runtime_index_entry(
+                server, "17.0.2-test", "17.0.2",
+                "/gamma-manifest.json", "/bin-java", "/bin-tool",
+            )],
+            "jre-legacy": [runtime_index_entry(
+                server, "1.8.0_422-test", "1.8.0_422",
+                "/legacy-manifest.json", "/legacy-bin-java", "/legacy-bin-tool",
+            )],
         }
     });
     server.serve("/index.json", serde_json::to_vec(&index).unwrap());
-    server.serve("/gamma-manifest.json", manifest_bytes);
-    server.serve("/bin-java", java_bytes);
-    server.serve("/bin-tool", tool_xz);
 }
 
 async fn setup(name: &str, server: &FixtureServer) -> (std::path::PathBuf, InstanceManager) {
@@ -363,5 +388,103 @@ async fn launch_downloads_missing_java_runtime() {
         .unwrap()
         .join("launched.log");
     assert!(log.is_file(), "fake Java was never run with the game");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Regression for the 1.8.9 exit-code-1 reports: with Java 17
+/// (and only 17) installed, Jogar on 1.8.9 launched the game on
+/// Java 17 — which "satisfied" the 8 requirement — and LWJGL 2
+/// died. Now Java 8 is exact: the launch must download jre-legacy
+/// and run the game with it, never with the Java 17 that is
+/// already there. The version JSON has no `javaVersion` (like the
+/// real 1.8.9), so the required major is 8 by default.
+#[tokio::test]
+#[cfg(unix)]
+async fn launch_189_downloads_java_8_not_java_17() {
+    let server = FixtureServer::start().await;
+    build_runtime_fixtures(&server);
+    let (root, manager) = setup("launch-189-java8", &server).await;
+    // The user's machine state: Java 17 already installed, no Java 8.
+    let gamma = manager
+        .install_java_runtime("java-runtime-gamma")
+        .await
+        .unwrap();
+    assert_eq!(gamma.component, "java-runtime-gamma");
+    let instance = manager
+        .create_instance(CreateInstanceInput {
+            name: "Launch 1.8.9 Test".to_string(),
+            game_version: "1.8.9".to_string(),
+            loader: None,
+            memory_min_mb: None,
+            memory_max_mb: None,
+            resolution: None,
+            java_executable: None,
+        })
+        .await
+        .unwrap();
+    // Pretend Vanilla 1.8.9 is installed, with no `javaVersion`
+    // in the version JSON (the real 1.8.9 has none).
+    let version_dir = root.join("meta").join("versions").join("1.8.9");
+    std::fs::create_dir_all(&version_dir).unwrap();
+    let version_json = json!({
+        "id": "1.8.9",
+        "type": "release",
+        "mainClass": "net.minecraft.client.main.Main",
+        "downloads": {"client": {
+            "sha1": sha1_hex(b"client"), "size": 6,
+            "url": "https://example.com/client.jar"}},
+        "libraries": [],
+        "arguments": {"jvm": [], "game": []}
+    });
+    std::fs::write(
+        version_dir.join("1.8.9.json"),
+        serde_json::to_vec(&version_json).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(version_dir.join("1.8.9.jar"), b"fake client jar").unwrap();
+    let json_path = std::path::PathBuf::from(&instance.game_directory).join("instance.json");
+    let mut disk: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&json_path).unwrap()).unwrap();
+    disk["install_status"] = json!("installed");
+    std::fs::write(&json_path, serde_json::to_string_pretty(&disk).unwrap()).unwrap();
+    manager.reconcile_on_startup().unwrap();
+
+    let _job = manager
+        .launch_instance_on_server(instance.id, None)
+        .await
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let status = manager.launch_status(instance.id).await.unwrap();
+        if !status.running && status.exit_code.is_some() {
+            assert_eq!(status.exit_code, Some(0));
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "game did not exit in time"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    // jre-legacy was downloaded during the launch, next to gamma.
+    let runtimes = manager.list_java_runtimes();
+    assert_eq!(runtimes.len(), 2);
+    let legacy = runtimes
+        .iter()
+        .find(|r| r.component == "jre-legacy")
+        .expect("jre-legacy must have been downloaded");
+    assert_eq!(legacy.version, "1.8.0_422-test");
+    // ...and the game ran with the Java 8 fake, not the Java 17 one.
+    let legacy_log = legacy
+        .java_executable
+        .parent()
+        .unwrap()
+        .join("launched.log");
+    assert!(legacy_log.is_file(), "game never ran on the Java 8 runtime");
+    let gamma_log = gamma.java_executable.parent().unwrap().join("launched.log");
+    assert!(
+        !gamma_log.is_file(),
+        "game ran on Java 17 instead of the downloaded Java 8"
+    );
     let _ = std::fs::remove_dir_all(&root);
 }

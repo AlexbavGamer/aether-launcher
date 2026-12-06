@@ -169,6 +169,8 @@
   "details.java_executable": "Executável Java",
   "details.java_required": "O Minecraft {version} precisa de Java {major} ou mais.",
   "details.java_requires": "(requer {major}+)",
+  "details.java_required_exact": "O Minecraft {version} precisa de Java {major}.",
+  "details.java_requires_exact": "(requer {major})",
   "details.join_server": "Entrar em servidor",
   "details.jvm_args": "Argumentos JVM",
   "details.last_session_label": "Última sessão:",
