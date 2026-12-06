@@ -163,11 +163,27 @@ fn runtime_index_entry(
                 "url": format!("{base}{bin_tool_path}")}}
         }),
     );
+    // The real jre-legacy manifest lists one empty file,
+    // `lib/security/trusted.libraries` (size 0, SHA-1 of zero
+    // bytes). Every fixture runtime carries it so the install
+    // path is proven to create a 0-byte file instead of
+    // rejecting the manifest.
+    files.insert("lib/security".to_string(), json!({"type": "directory"}));
+    files.insert(
+        "lib/security/trusted.libraries".to_string(),
+        json!({
+            "type": "file",
+            "downloads": {"raw": {
+                "sha1": java_runtime::index::EMPTY_CONTENT_SHA1, "size": 0,
+                "url": format!("{base}/trusted-libraries")}}
+        }),
+    );
     let manifest = json!({ "files": files });
     let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
     server.serve(manifest_path, manifest_bytes.clone());
     server.serve(bin_java_path, java_bytes);
     server.serve(bin_tool_path, tool_xz);
+    server.serve("/trusted-libraries", Vec::new());
     json!({
         "availability": {"group": 1, "progress": 100},
         "manifest": {
@@ -233,6 +249,18 @@ async fn install_java_runtime_via_manager() {
     assert_eq!(installed.component, "java-runtime-gamma");
     assert_eq!(installed.version, "17.0.2-test");
     assert!(installed.java_executable.is_file());
+    // The fixture manifest carries the real jre-legacy empty
+    // file (`lib/security/trusted.libraries`, size 0): the
+    // install must create it on disk instead of rejecting the
+    // manifest — this is what broke the Java 8 download on
+    // Windows (build 481ad600).
+    let empty = installed.path.join("lib/security/trusted.libraries");
+    assert!(
+        empty.is_file(),
+        "empty runtime file missing: {}",
+        empty.display()
+    );
+    assert_eq!(std::fs::metadata(&empty).unwrap().len(), 0);
 
     // Listed, and visible to the managed-only Java selection the
     // launcher uses (system Javas never enter this list).

@@ -402,6 +402,14 @@ pub fn link_target_stays_inside(link_path: &str, target: &str) -> bool {
     true
 }
 
+/// SHA-1 of zero bytes. Mojang's jre-legacy manifest legitimately
+/// lists one empty file — `lib/security/trusted.libraries` — with
+/// this hash and `size: 0`. A zero-size download is only accepted
+/// with exactly this hash: an empty file cannot have any other
+/// SHA-1, so `size == 0` with a different hash is still a
+/// malformed manifest.
+pub const EMPTY_CONTENT_SHA1: &str = "da39a3ee5e6b4b0d3255bfef95601890afd80709";
+
 fn validate_download_info(
     info: &DownloadInfo,
     allow_insecure: bool,
@@ -412,7 +420,7 @@ fn validate_download_info(
             info.url, info.sha1
         )));
     }
-    if info.size == 0 {
+    if info.size == 0 && !info.sha1.eq_ignore_ascii_case(EMPTY_CONTENT_SHA1) {
         return Err(JavaRuntimeError::Parse(format!(
             "invalid size for {}: 0",
             info.url
@@ -657,6 +665,56 @@ mod tests {
         }}"#;
         let manifest = RuntimeManifest::parse(text, false).unwrap();
         assert_eq!(manifest.files.len(), 2);
+    }
+
+    #[test]
+    fn empty_file_with_empty_content_hash_is_accepted() {
+        // The real jre-legacy manifest lists `lib/security/
+        // trusted.libraries` as an empty file (size 0, SHA-1 of
+        // zero bytes). Before the fix this failed `parse` and no
+        // Java 8 runtime could ever be downloaded.
+        let empty = DownloadInfo {
+            sha1: EMPTY_CONTENT_SHA1.to_string(),
+            size: 0,
+            url: "https://piston-data.mojang.com/v1/objects/da39a3ee5e6b4b0d3255bfef95601890afd80709/trusted.libraries".to_string(),
+        };
+        assert!(validate_download_info(&empty, false).is_ok());
+        // Same hash in uppercase is the same hash.
+        let upper = DownloadInfo {
+            sha1: EMPTY_CONTENT_SHA1.to_uppercase(),
+            size: 0,
+            url: "https://example.com/empty".to_string(),
+        };
+        assert!(validate_download_info(&upper, false).is_ok());
+        // Size 0 with any other hash is still malformed: an
+        // empty file cannot hash to anything else.
+        let wrong_hash = DownloadInfo {
+            sha1: "a9993e364706816aba3e25717850c26c9cd0d89d".to_string(),
+            size: 0,
+            url: "https://example.com/empty".to_string(),
+        };
+        assert!(validate_download_info(&wrong_hash, false).is_err());
+        // Non-empty files are unchanged.
+        let normal = DownloadInfo {
+            sha1: "a9993e364706816aba3e25717850c26c9cd0d89d".to_string(),
+            size: 3,
+            url: "https://example.com/file".to_string(),
+        };
+        assert!(validate_download_info(&normal, false).is_ok());
+    }
+
+    #[test]
+    fn manifest_with_empty_trusted_libraries_parses() {
+        // The exact shape of the real jre-legacy manifest entry.
+        let text = r#"{"files": {
+            "lib/security": {"type": "directory"},
+            "lib/security/trusted.libraries": {"type": "file",
+                "downloads": {"raw": {"sha1": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+                                      "size": 0, "url": "https://piston-data.mojang.com/v1/objects/da39a3ee5e6b4b0d3255bfef95601890afd80709/trusted.libraries"}}}
+        }}"#;
+        let manifest = RuntimeManifest::parse(text, false).unwrap();
+        assert_eq!(manifest.files.len(), 2);
+        assert_eq!(manifest.total_download_size(), 0);
     }
 
     #[test]
