@@ -11,7 +11,8 @@ import type { InstanceDto, ModpackSummaryDto } from "../../types";
 /** One keyboard-navigable row in the palette. */
 export type PaletteItem =
   | { kind: "instance"; instance: InstanceDto }
-  | { kind: "modpack"; pack: ModpackSummaryDto };
+  | { kind: "modpack"; pack: ModpackSummaryDto }
+  | { kind: "mod"; mod: ModpackSummaryDto };
 
 /**
  * Local instances matching the query — the same rule the
@@ -34,13 +35,16 @@ export function filterInstances(
 
 /**
  * Flatten the palette sections into a single list, in display
- * order: instances first, then modpacks in provider order.
- * Only groups that actually have results contribute items.
+ * order: instances first, then modpacks in provider order,
+ * then mods in provider order. Only groups that actually have
+ * results contribute items.
  */
 export function flattenPaletteItems(
   instances: InstanceDto[],
   modpacksByProvider: Map<string, ModpackSummaryDto[]>,
   providerOrder: string[],
+  modsByProvider: Map<string, ModpackSummaryDto[]> = new Map(),
+  modProviderOrder: string[] = [],
 ): PaletteItem[] {
   const items: PaletteItem[] = instances.map((instance) => ({
     kind: "instance",
@@ -49,6 +53,11 @@ export function flattenPaletteItems(
   for (const provider of providerOrder) {
     for (const pack of modpacksByProvider.get(provider) ?? []) {
       items.push({ kind: "modpack", pack });
+    }
+  }
+  for (const provider of modProviderOrder) {
+    for (const mod of modsByProvider.get(provider) ?? []) {
+      items.push({ kind: "mod", mod });
     }
   }
   return items;

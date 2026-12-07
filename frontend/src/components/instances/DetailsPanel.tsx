@@ -121,6 +121,14 @@ export function DetailsPanel({
     useState<MemoryMeasurementDto | null>(null);
   const [memoryApplying, setMemoryApplying] = useState(false);
   const [memoryMessage, setMemoryMessage] = useState<string | null>(null);
+  // Edição manual de memória (MB): começa com os valores atuais
+  // da instância e é resetada quando o painel troca de instância.
+  const [memoryMinInput, setMemoryMinInput] = useState(
+    String(instance.memory_min_mb),
+  );
+  const [memoryMaxInput, setMemoryMaxInput] = useState(
+    String(instance.memory_max_mb),
+  );
   // Loader picker: a Vanilla instance can gain a loader here,
   // and an instance with a loader can swap it. The kind/version
   // are picked here (not frozen at creation); the install itself
@@ -163,6 +171,8 @@ export function DetailsPanel({
     setMemorySuggestionError(null);
     setMemoryMeasurement(null);
     setMemoryMessage(null);
+    setMemoryMinInput(String(instance.memory_min_mb));
+    setMemoryMaxInput(String(instance.memory_max_mb));
     void api
       .suggestInstanceMemory(instance.id)
       .then((suggestion) => {
@@ -204,6 +214,27 @@ export function DetailsPanel({
     } finally {
       setMemoryApplying(false);
     }
+  }
+
+  // Salva os valores digitados (MB). Validação espelha o backend
+  // (`validate_memory`: mínimo 256–65536, máximo >= mínimo e
+  // <= 65536); o erro do backend, se houver, aparece do mesmo
+  // jeito em `memoryMessage`.
+  async function saveMemory() {
+    const minMb = Number.parseInt(memoryMinInput, 10);
+    const maxMb = Number.parseInt(memoryMaxInput, 10);
+    if (
+      !Number.isInteger(minMb) ||
+      !Number.isInteger(maxMb) ||
+      minMb < 256 ||
+      minMb > 65_536 ||
+      maxMb < minMb ||
+      maxMb > 65_536
+    ) {
+      setMemoryMessage(t("details.memory_invalid"));
+      return;
+    }
+    await applyMemory(minMb, maxMb);
   }
   const { running, exitCode, requiredJavaMajor } = useLaunch(
     instance.id,
@@ -1526,6 +1557,52 @@ export function DetailsPanel({
           ) : (
             <p>{t("details.calculating_suggestion")}</p>
           )}
+          <div className="form-field">
+            <label htmlFor="memory-min-input">
+              {t("details.memory_min_label")}
+            </label>
+            <input
+              id="memory-min-input"
+              type="number"
+              min={256}
+              max={65536}
+              step={256}
+              value={memoryMinInput}
+              onChange={(e) => setMemoryMinInput(e.target.value)}
+              disabled={memoryApplying}
+            />
+          </div>
+          <div className="form-field">
+            <label htmlFor="memory-max-input">
+              {t("details.memory_max_label")}
+            </label>
+            <input
+              id="memory-max-input"
+              type="number"
+              min={256}
+              max={65536}
+              step={256}
+              value={memoryMaxInput}
+              onChange={(e) => setMemoryMaxInput(e.target.value)}
+              disabled={memoryApplying}
+            />
+          </div>
+          <div className="modal-actions">
+            <Button
+              size="small"
+              variant="primary"
+              onClick={() => void saveMemory()}
+              disabled={
+                memoryApplying ||
+                (Number.parseInt(memoryMinInput, 10) ===
+                  instance.memory_min_mb &&
+                  Number.parseInt(memoryMaxInput, 10) ===
+                    instance.memory_max_mb)
+              }
+            >
+              {t("details.memory_save")}
+            </Button>
+          </div>
           {memoryMeasurement ? (
             <>
               <p>

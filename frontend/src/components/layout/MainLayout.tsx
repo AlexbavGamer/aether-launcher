@@ -10,6 +10,7 @@ export function MainLayout({
   onNavigate,
   query,
   onQueryChange,
+  onOpenPalette,
   activeJobCount,
   jobs,
   onJobsChanged,
@@ -26,6 +27,8 @@ export function MainLayout({
   onNavigate: (page: Page) => void;
   query: string;
   onQueryChange: (value: string) => void;
+  /** Clicar no campo de busca do cabeçalho abre a paleta. */
+  onOpenPalette: () => void;
   activeJobCount: number;
   jobs: JobDto[];
   onJobsChanged: () => void;
@@ -59,7 +62,12 @@ export function MainLayout({
         onToggleTheme={onToggleTheme}
       />
       <div className="main">
-        <Header query={query} onQueryChange={onQueryChange} account={account} />
+        <Header
+          query={query}
+          onQueryChange={onQueryChange}
+          onOpenPalette={onOpenPalette}
+          account={account}
+        />
         <main className="content">{children}</main>
         <DownloadBar jobs={jobs} onChanged={onJobsChanged} />
       </div>

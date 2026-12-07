@@ -1033,11 +1033,20 @@ fn open_in_file_manager(path: &std::path::Path) -> CmdResult<()> {
 /// through this command (and `open_url_in_browser`, which avoids
 /// a shell so `&` in URLs survives — the same helper the
 /// loopback login uses).
+///
+/// `www.curseforge.com` is here for the blocked-distribution
+/// fallback: when a CurseForge author blocks direct downloads,
+/// the mod install modal opens the file's page
+/// (`/minecraft/mc-mods/{project}/files/{file}`) so the user
+/// can download it in the browser instead. Only that host is
+/// allowed — the frontend builds the URL from the numeric
+/// project/file ids the provider API returned.
 const OPEN_URL_HOSTS: &[&str] = &[
     "microsoft.com",
     "www.microsoft.com",
     "login.microsoftonline.com",
     "aka.ms",
+    "www.curseforge.com",
 ];
 
 /// Validate a URL for `open_url`: `https` only, host on the
@@ -1928,12 +1937,30 @@ mod tests {
     }
 
     #[test]
+    fn open_url_accepts_curseforge_file_pages() {
+        // Blocked-distribution fallback: the mod install modal
+        // opens the file's page so the user can download it in
+        // the browser. Numeric project/file ids only — the URL
+        // is built by the frontend from the provider API data.
+        for url in [
+            "https://www.curseforge.com/minecraft/mc-mods/123456/files/789",
+            "https://www.curseforge.com/minecraft/mc-mods/238222",
+        ] {
+            assert!(validate_open_url(url).is_ok(), "{url} should be accepted");
+        }
+    }
+
+    #[test]
     fn open_url_rejects_anything_else() {
         for url in [
             "http://www.microsoft.com/link",
             "https://example.com/",
             "https://evil-microsoft.com/link",
             "https://www.microsoft.com.evil.com/",
+            "http://www.curseforge.com/minecraft/mc-mods/123/files/456",
+            "https://www.curseforge.com.evil.com/minecraft/mc-mods/123/files/456",
+            "https://curseforge.com/minecraft/mc-mods/123/files/456",
+            "https://user:pass@www.curseforge.com/minecraft/mc-mods/123/files/456",
             "javascript:alert(1)",
             "https://user:pass@www.microsoft.com/link",
             "",

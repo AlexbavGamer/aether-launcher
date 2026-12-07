@@ -48,10 +48,10 @@ export default function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
 
   // Ctrl+K (ou Cmd+K) abre a paleta de busca global: instâncias
-  // locais e modpacks nos cinco provedores. O input do
-  // cabeçalho (`#global-search`) continua filtrando instâncias
-  // na Biblioteca quando digitado diretamente; o atalho agora
-  // abre a paleta em vez de focá-lo.
+  // locais, modpacks nos cinco provedores e mods no Modrinth e
+  // no CurseForge. Clicar (ou focar) no campo de busca do
+  // cabeçalho abre a mesma paleta; o campo não filtra mais a
+  // Biblioteca ao digitar — a busca acontece dentro da paleta.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
@@ -105,6 +105,7 @@ export default function App() {
       }}
       query={query}
       onQueryChange={setQuery}
+      onOpenPalette={() => setPaletteOpen(true)}
       activeJobCount={activeCount}
       jobs={jobs}
       onJobsChanged={refreshJobs}

@@ -14,10 +14,18 @@ import { useTranslation } from "../../i18n";
 export function Header({
   query,
   onQueryChange,
+  onOpenPalette,
   account,
 }: {
   query: string;
   onQueryChange: (value: string) => void;
+  /**
+   * Clicar (ou focar) no campo de busca abre a paleta de
+   * busca global — a mesma do Ctrl+K — em vez de filtrar a
+   * Biblioteca. O campo mostra o filtro atual, mas não aceita
+   * digitação: a busca acontece dentro da paleta.
+   */
+  onOpenPalette: () => void;
   /** Default Microsoft account, if any. */
   account?: AccountDto | null;
 }) {
@@ -30,6 +38,8 @@ export function Header({
           id="global-search"
           type="search"
           value={query}
+          readOnly
+          onFocus={() => onOpenPalette()}
           onChange={(e) => onQueryChange(e.target.value)}
           placeholder={t("header.search_placeholder")}
           aria-label={t("header.search_label")}

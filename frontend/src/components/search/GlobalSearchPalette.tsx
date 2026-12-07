@@ -7,6 +7,7 @@ import type {
   ProviderStatusDto,
 } from "../../types";
 import { ModpackDetailModal } from "./ModpackDetailModal";
+import { ModDetailModal } from "./ModDetailModal";
 import {
   PROVIDER_LABELS,
   PROVIDER_ORDER,
@@ -25,6 +26,11 @@ type ProviderState = "idle" | "loading" | "ready" | "error" | "empty";
 
 /** How many results each provider contributes to the palette. */
 const RESULTS_PER_PROVIDER = 8;
+/** How many mods each provider contributes (smaller: the mod
+ * section comes after the modpacks). */
+const RESULTS_PER_MOD_PROVIDER = 5;
+/** Mods only exist on Modrinth and CurseForge. */
+const MOD_PROVIDERS: ModpackProvider[] = ["modrinth", "curseforge"];
 /** How many local instances the palette lists at most. */
 const MAX_INSTANCES = 8;
 /** Debounce for the provider searches (typing). */
@@ -32,18 +38,21 @@ const SEARCH_DEBOUNCE_MS = 300;
 
 /**
  * Global search palette (Ctrl+K): one place to find local
- * instances and modpacks on all five providers. Instances are
- * filtered locally (same rule as the Library list); modpacks
- * are searched in parallel, one `search_modpacks` call per
- * provider, and a provider that fails only fails its own
- * group — the others keep working. Selecting a modpack opens
- * the same detail modal as the Modpacks page (same install
- * flow, no second copy of it). Selecting an instance navigates
- * to it in the Library.
+ * instances, modpacks on all five providers and mods on
+ * Modrinth/CurseForge. Instances are filtered locally (same
+ * rule as the Library list); modpacks and mods are searched in
+ * parallel, one call per provider, and a provider that fails
+ * only fails its own group — the others keep working.
+ * Selecting a modpack opens the same detail modal as the
+ * Modpacks page (same install flow, no second copy of it);
+ * selecting a mod opens the mod detail modal (same install
+ * flow as the Mods page, with the browser-download fallback
+ * for CurseForge files the author blocked). Selecting an
+ * instance navigates to it in the Library.
  *
- * The header search (`#global-search`) keeps filtering
- * instances in the Library; Ctrl+K now opens this palette
- * instead of focusing it.
+ * The header search (`#global-search`) opens this palette
+ * when clicked or focused, instead of filtering instances
+ * in the Library; Ctrl+K opens it too.
  */
 export function GlobalSearchPalette({
   open,
@@ -69,8 +78,20 @@ export function GlobalSearchPalette({
   const [providerError, setProviderError] = useState<Map<string, string>>(
     () => new Map(),
   );
+  // Mods (Modrinth / CurseForge) — same per-provider shape as
+  // the modpacks above, searched in the same round.
+  const [modResults, setModResults] = useState<Map<string, ModpackSummaryDto[]>>(
+    () => new Map(),
+  );
+  const [modState, setModState] = useState<Map<string, ProviderState>>(
+    () => new Map(),
+  );
+  const [modError, setModError] = useState<Map<string, string>>(
+    () => new Map(),
+  );
   const [active, setActive] = useState(-1);
   const [detailPack, setDetailPack] = useState<ModpackSummaryDto | null>(null);
+  const [detailMod, setDetailMod] = useState<ModpackSummaryDto | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
@@ -83,8 +104,12 @@ export function GlobalSearchPalette({
     setResults(new Map());
     setProviderState(new Map());
     setProviderError(new Map());
+    setModResults(new Map());
+    setModState(new Map());
+    setModError(new Map());
     setActive(-1);
     setDetailPack(null);
+    setDetailMod(null);
     let cancelled = false;
     void api
       .getProviderStatus()
@@ -181,14 +206,77 @@ export function GlobalSearchPalette({
     // `providerStatus` only changes once per open.
   }, [debouncedQuery, open, providerStatus]);
 
+  // Same round, for mods: one `search_mods` call per
+  // provider that has mods (Modrinth / CurseForge), no
+  // game-version or loader filter — the palette has no
+  // instance picked yet; the detail modal narrows the
+  // versions to the chosen instance afterwards.
+  useEffect(() => {
+    if (!open) return;
+    const q = debouncedQuery.trim();
+    if (!q) {
+      setModResults(new Map());
+      setModState(new Map());
+      setModError(new Map());
+      return;
+    }
+    let cancelled = false;
+    const nextState = new Map<string, ProviderState>();
+    const nextResults = new Map<string, ModpackSummaryDto[]>();
+    const nextErrors = new Map<string, string>();
+    for (const kind of MOD_PROVIDERS) {
+      if (kind === "curseforge" && !configured(kind)) {
+        nextState.set(kind, "empty");
+        continue;
+      }
+      nextState.set(kind, "loading");
+    }
+    setModState(new Map(nextState));
+    setModError(new Map());
+    setModResults(new Map());
+    void Promise.all(
+      MOD_PROVIDERS.map(async (kind) => {
+        if (kind === "curseforge" && !configured(kind)) return;
+        try {
+          const data = await api.searchMods(kind, {
+            query: q,
+            limit: RESULTS_PER_MOD_PROVIDER,
+          });
+          if (cancelled) return;
+          nextResults.set(kind, data);
+          nextState.set(kind, data.length === 0 ? "empty" : "ready");
+        } catch (err) {
+          if (cancelled) return;
+          nextErrors.set(kind, invokeErrorMessage(err));
+          nextState.set(kind, "error");
+        }
+      }),
+    ).then(() => {
+      if (cancelled) return;
+      setModResults(new Map(nextResults));
+      setModState(new Map(nextState));
+      setModError(new Map(nextErrors));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [debouncedQuery, open, providerStatus]);
+
   const matchedInstances = useMemo(
     () => filterInstances(instances, query).slice(0, MAX_INSTANCES),
     [instances, query],
   );
 
   const items: PaletteItem[] = useMemo(
-    () => flattenPaletteItems(matchedInstances, results, PROVIDER_ORDER),
-    [matchedInstances, results],
+    () =>
+      flattenPaletteItems(
+        matchedInstances,
+        results,
+        PROVIDER_ORDER,
+        modResults,
+        MOD_PROVIDERS,
+      ),
+    [matchedInstances, results, modResults],
   );
 
   // Highlight the first result when a round lands; the list
@@ -209,6 +297,10 @@ export function GlobalSearchPalette({
     if (item.kind === "instance") {
       onSelectInstance(item.instance);
       onClose();
+      return;
+    }
+    if (item.kind === "mod") {
+      setDetailMod(item.mod);
       return;
     }
     setDetailPack(item.pack);
@@ -245,13 +337,18 @@ export function GlobalSearchPalette({
   const anyProviderLoading = PROVIDER_ORDER.some(
     (kind) => providerState.get(kind) === "loading",
   );
+  const anyModLoading = MOD_PROVIDERS.some(
+    (kind) => modState.get(kind) === "loading",
+  );
   const allEmpty =
     searching &&
     !anyProviderLoading &&
+    !anyModLoading &&
     matchedInstances.length === 0 &&
     PROVIDER_ORDER.every(
       (kind) => providerState.get(kind) !== "ready",
-    );
+    ) &&
+    MOD_PROVIDERS.every((kind) => modState.get(kind) !== "ready");
 
   return (
     <>
@@ -391,6 +488,78 @@ export function GlobalSearchPalette({
               );
             })}
 
+            {MOD_PROVIDERS.map((kind) => {
+              const state = modState.get(kind) ?? "idle";
+              const mods = modResults.get(kind) ?? [];
+              const error = modError.get(kind);
+              const blocked =
+                kind === "curseforge" && !configured(kind);
+              // Hide providers with nothing to show (and no
+              // search running) once a query was typed.
+              if (!searching) return null;
+              if (state === "idle") return null;
+              return (
+                <div key={`mod:${kind}`}>
+                  <div className="palette-section">
+                    {PROVIDER_LABELS[kind]} · {t("search.mods_section")}
+                    {state === "loading" && (
+                      <span className="palette-row-meta">
+                        {" "}
+                        · {t("search.searching")}
+                      </span>
+                    )}
+                  </div>
+                  {blocked && (
+                    <div className="palette-note">
+                      {t("modpacks.curseforge_blocked_title")}{" "}
+                      {notConfiguredReason(kind) ??
+                        t("modpacks.curseforge_needs_key")}{" "}
+                      {t("search.curseforge_configure_hint")}
+                    </div>
+                  )}
+                  {!blocked && state === "error" && (
+                    <div className="palette-note error">
+                      {t("search.search_failed", { error: error ?? "" })}
+                    </div>
+                  )}
+                  {!blocked && state === "empty" && (
+                    <div className="palette-note">
+                      {t("search.no_mod_in_provider")}
+                    </div>
+                  )}
+                  {mods.map((mod) => {
+                    const index = items.findIndex(
+                      (item) =>
+                        item.kind === "mod" &&
+                        item.mod.provider === mod.provider &&
+                        item.mod.project_id === mod.project_id,
+                    );
+                    return (
+                      <button
+                        key={`mod:${mod.provider}:${mod.project_id}`}
+                        type="button"
+                        role="option"
+                        aria-selected={index === active}
+                        data-palette-index={index}
+                        className={`palette-row${index === active ? " active" : ""}`}
+                        onMouseEnter={() => setActive(index)}
+                        onClick={() => activate({ kind: "mod", mod })}
+                      >
+                        <span className="palette-row-title">{mod.name}</span>
+                        <span className="palette-row-meta">
+                          {mod.downloads != null &&
+                            `${t("common.downloads", { count: mod.downloads.toLocaleString("pt-BR") })} · `}
+                          {mod.game_versions.length > 0
+                            ? `Minecraft ${mod.game_versions.slice(0, 3).join(", ")}`
+                            : (mod.summary ?? t("common.no_description"))}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              );
+            })}
+
             {allEmpty && (
               <div className="palette-note">
                 {t("search.no_results", { query: debouncedQuery.trim() })}
@@ -408,6 +577,14 @@ export function GlobalSearchPalette({
         <ModpackDetailModal
           pack={detailPack}
           onClose={() => setDetailPack(null)}
+        />
+      )}
+
+      {detailMod && (
+        <ModDetailModal
+          mod={detailMod}
+          instances={instances}
+          onClose={() => setDetailMod(null)}
         />
       )}
     </>

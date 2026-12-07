@@ -9,6 +9,8 @@ import { PackIcon } from "../components/common/PackIcon";
 import { api, invokeErrorMessage } from "../services/tauri";
 import { useTranslation } from "../i18n";
 import type { TranslationVars } from "../i18n";
+import { BlockedDownloadFallback } from "../components/common/BlockedDownloadFallback";
+import { curseforgeFileUrl } from "../components/common/providerLinks";
 import type {
   ModSearchResultDto,
   ModVersionDto,
@@ -253,6 +255,20 @@ export function Mods() {
   const curseforgeBlocked = provider === "curseforge" && !configured("curseforge");
   const instanceHasNoLoader = selected != null && selected.loader_type == null;
 
+  // Download bloqueado: a versão escolhida não tem URL de
+  // download direto (o autor bloqueou a distribuição no
+  // CurseForge). O modal mostra o fallback para baixar pelo
+  // navegador em vez de falhar na instalação.
+  const selectedModVersion =
+    modVersions.find((v) => v.version_id === selectedModVersionId) ?? null;
+  const blockedDownloadUrl =
+    selectedMod != null &&
+    selectedModVersion != null &&
+    selectedMod.provider === "curseforge" &&
+    (selectedModVersion.files[0]?.url ?? null) == null
+      ? curseforgeFileUrl(selectedMod.project_id, selectedModVersion.version_id)
+      : null;
+
   return (
     <div>
       <p>{t("mods.title")}</p>
@@ -474,16 +490,24 @@ export function Mods() {
                   ))}
                 </select>
               </div>
+              {blockedDownloadUrl && (
+                <BlockedDownloadFallback url={blockedDownloadUrl} />
+              )}
               <div className="modal-actions">
                 <Button onClick={handleCloseMod}>{t("mods.close")}</Button>
                 <Button
                   variant="primary"
-                  disabled={installing || !selectedModVersionId || instanceHasNoLoader}
+                  disabled={
+                    installing || !selectedModVersionId || instanceHasNoLoader ||
+                    blockedDownloadUrl != null
+                  }
                   onClick={() => void handleInstallMod()}
                   title={
-                    instanceHasNoLoader
-                      ? t("mods.install_no_loader_title")
-                      : undefined
+                    blockedDownloadUrl != null
+                      ? t("mods.install_blocked_title")
+                      : instanceHasNoLoader
+                        ? t("mods.install_no_loader_title")
+                        : undefined
                   }
                 >
                   <Download size={15} />{" "}
