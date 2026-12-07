@@ -1036,11 +1036,13 @@ fn open_in_file_manager(path: &std::path::Path) -> CmdResult<()> {
 ///
 /// `www.curseforge.com` is here for the blocked-distribution
 /// fallback: when a CurseForge author blocks direct downloads,
-/// the mod install modal opens the file's page
-/// (`/minecraft/mc-mods/{project}/files/{file}`) so the user
+/// the mod install modal opens the file's download link
+/// (`/minecraft/mc-mods/{slug}/download/{file}`) so the user
 /// can download it in the browser instead. Only that host is
-/// allowed — the frontend builds the URL from the numeric
-/// project/file ids the provider API returned.
+/// allowed — the frontend builds the URL from the project slug
+/// and the numeric file id the provider API returned. (A URL
+/// with the numeric project id 404s on CurseForge, so the slug
+/// is required, not the id.)
 const OPEN_URL_HOSTS: &[&str] = &[
     "microsoft.com",
     "www.microsoft.com",
@@ -1939,12 +1941,13 @@ mod tests {
     #[test]
     fn open_url_accepts_curseforge_file_pages() {
         // Blocked-distribution fallback: the mod install modal
-        // opens the file's page so the user can download it in
-        // the browser. Numeric project/file ids only — the URL
-        // is built by the frontend from the provider API data.
+        // opens the file's download link so the user can
+        // download it in the browser. Slug + numeric file id —
+        // the URL the frontend builds from the provider API
+        // data (a numeric project id 404s on CurseForge).
         for url in [
-            "https://www.curseforge.com/minecraft/mc-mods/123456/files/789",
-            "https://www.curseforge.com/minecraft/mc-mods/238222",
+            "https://www.curseforge.com/minecraft/mc-mods/hold-my-beer/download/5487174",
+            "https://www.curseforge.com/minecraft/mc-mods/jei/download/123456",
         ] {
             assert!(validate_open_url(url).is_ok(), "{url} should be accepted");
         }

@@ -10,7 +10,7 @@ import { Button } from "../common/Button";
 import { Modal } from "../common/Modal";
 import { PackIcon } from "../common/PackIcon";
 import { BlockedDownloadFallback } from "../common/BlockedDownloadFallback";
-import { curseforgeFileUrl } from "../common/providerLinks";
+import { curseforgeDownloadUrl } from "../common/providerLinks";
 import { useTranslation } from "../../i18n";
 import type { TranslationVars } from "../../i18n";
 
@@ -175,7 +175,7 @@ export function ModDetailModal({
     selectedVersion != null &&
     selected.provider === "curseforge" &&
     (selectedVersion.files[0]?.url ?? null) == null
-      ? curseforgeFileUrl(selected.project_id, selectedVersion.version_id)
+      ? curseforgeDownloadUrl(selected.slug, selectedVersion.version_id)
       : null;
 
   async function handleInstall() {

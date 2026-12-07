@@ -10,7 +10,7 @@ import { api, invokeErrorMessage } from "../services/tauri";
 import { useTranslation } from "../i18n";
 import type { TranslationVars } from "../i18n";
 import { BlockedDownloadFallback } from "../components/common/BlockedDownloadFallback";
-import { curseforgeFileUrl } from "../components/common/providerLinks";
+import { curseforgeDownloadUrl } from "../components/common/providerLinks";
 import type {
   ModSearchResultDto,
   ModVersionDto,
@@ -266,7 +266,7 @@ export function Mods() {
     selectedModVersion != null &&
     selectedMod.provider === "curseforge" &&
     (selectedModVersion.files[0]?.url ?? null) == null
-      ? curseforgeFileUrl(selectedMod.project_id, selectedModVersion.version_id)
+      ? curseforgeDownloadUrl(selectedMod.slug, selectedModVersion.version_id)
       : null;
 
   return (
