@@ -49,16 +49,16 @@
 pub mod dto;
 
 use dto::{
-    AccountDto, AppConfigDto, CreateInstanceRequest, DeviceCodeStartDto, GameLogDto,
-    GameVersionDto, InstanceDto, JavaRuntimeDto, JobDto, LaunchStatusDto, LoaderVersionDto,
-    LoginStartDto, MemoryMeasurementDto, MemorySuggestionDto, RenameInstanceRequest, ServerDto,
-    ServerStatusDto, UpdateAppConfigRequest,
+    AccountDto, AppConfigDto, CreateInstanceRequest, DataRootChangeDto, DataRootInfoDto,
+    DataRootInspectionDto, DeviceCodeStartDto, GameLogDto, GameVersionDto, InstanceDto,
+    JavaRuntimeDto, JobDto, LaunchStatusDto, LoaderVersionDto, LoginStartDto, MemoryMeasurementDto,
+    MemorySuggestionDto, RenameInstanceRequest, ServerDto, ServerStatusDto, UpdateAppConfigRequest,
 };
 use instance_manager::{CreateInstanceInput, RenameInstanceInput};
 use launcher_config::AppConfig;
 use launcher_core::{Job, LauncherError, LoaderType, ServerAddress};
 use serde::Serialize;
-use tauri::State;
+use tauri::{AppHandle, State};
 use tracing::error;
 use uuid::Uuid;
 
@@ -216,8 +216,12 @@ pub async fn update_config(
     drop(current);
     input.apply_to(&mut config);
     config.validate().map_err(map_err)?;
-    let path = AppConfig::default_path(&config.effective_data_root());
-    config.save_to(&path).map_err(map_err)?;
+    // Save the canonical config AND sync the data-root pointer,
+    // so a settings save never loses a custom data root (the
+    // pointer is what makes the choice survive a restart).
+    config
+        .save_with_pointer(pointer_sync_allowed())
+        .map_err(map_err)?;
     let mut guard = state
         .config
         .write()
@@ -226,6 +230,213 @@ pub async fn update_config(
     drop(guard);
     state.instances.refresh_config(config.clone());
     Ok(AppConfigDto::from_config(&config))
+}
+
+/// Whether a settings save may sync the data-root pointer: never
+/// when the env override is active (that session must not disturb
+/// it) and never when the resolution fell back with a warning (a
+/// missing drive must not erase the choice).
+fn pointer_sync_allowed() -> bool {
+    if std::env::var("AETHER_DATA_DIR").is_ok() {
+        return false;
+    }
+    launcher_config::data_root::resolve_data_root(None)
+        .warning
+        .is_none()
+}
+
+/// Data-root state for the Settings page: the root this session
+/// actually uses, the root configured for the next restart, and
+/// whether the env override disables the picker.
+#[tauri::command]
+pub async fn get_data_root_info(state: State<'_, AppState>) -> CmdResult<DataRootInfoDto> {
+    let config = state
+        .config
+        .read()
+        .map_err(|_| CommandError::new("internal", "configuration lock is poisoned"))?;
+    let resolution = launcher_config::data_root::resolve_data_root(
+        std::env::var("AETHER_DATA_DIR")
+            .ok()
+            .map(std::path::PathBuf::from),
+    );
+    Ok(DataRootInfoDto {
+        api_version: dto::API_VERSION,
+        current_root: state.startup_data_root.to_string_lossy().to_string(),
+        configured_root: config
+            .data_root
+            .as_ref()
+            .map(|p| p.to_string_lossy().to_string()),
+        default_root: AppConfig::default_data_root().to_string_lossy().to_string(),
+        env_override: std::env::var("AETHER_DATA_DIR").is_ok(),
+        warning: resolution.warning,
+        instances_root: config
+            .instances_root
+            .as_ref()
+            .map(|p| p.to_string_lossy().to_string()),
+    })
+}
+
+/// Validate and classify a candidate data root. No changes are
+/// made: the Settings page shows the outcome in a confirmation
+/// modal before calling `change_data_root`.
+#[tauri::command]
+pub async fn inspect_data_root(
+    state: State<'_, AppState>,
+    path: String,
+) -> CmdResult<DataRootInspectionDto> {
+    let config = state
+        .config
+        .read()
+        .map_err(|_| CommandError::new("internal", "configuration lock is poisoned"))?;
+    let inspection = launcher_config::data_root::inspect_data_root_candidate(
+        &state.startup_data_root,
+        std::path::Path::new(&path),
+        config.instances_root.as_deref(),
+    )
+    .map_err(map_err)?;
+    Ok(DataRootInspectionDto::from_inspection(&inspection))
+}
+
+/// Change the data root. Validates the destination again
+/// server-side, refuses while a game runs or jobs are active,
+/// then migrates according to `mode`:
+/// - `move`: copy the whole tree (source untouched), verify the
+///   copy, then switch the pointer; the old folder is kept.
+/// - `fresh`: start empty in the new folder (current data stays
+///   where it is).
+/// - `adopt`: the destination already holds Aether data — only
+///   the pointer moves, the destination's own config is kept.
+/// The new root only takes effect after a restart.
+#[tauri::command]
+pub async fn change_data_root(
+    state: State<'_, AppState>,
+    new_root: String,
+    mode: String,
+) -> CmdResult<DataRootChangeDto> {
+    use launcher_config::data_root::{
+        DataRootTargetKind, copy_data_root_tree, inspect_data_root_candidate, sync_pointer,
+        verify_data_root_copy,
+    };
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum ChangeMode {
+        Move,
+        Fresh,
+        Adopt,
+    }
+    let mode = match mode.as_str() {
+        "move" => ChangeMode::Move,
+        "fresh" => ChangeMode::Fresh,
+        "adopt" => ChangeMode::Adopt,
+        other => {
+            return Err(CommandError::validation(format!(
+                "unknown data root mode: {other}"
+            )));
+        }
+    };
+    if std::env::var("AETHER_DATA_DIR").is_ok() {
+        return Err(CommandError::validation(
+            "a pasta de dados está fixada pela variável de ambiente AETHER_DATA_DIR; remova-a para trocar pela interface",
+        ));
+    }
+    let new_root = std::path::PathBuf::from(new_root);
+    let current = state.startup_data_root.clone();
+    let instances_root = {
+        let config = state
+            .config
+            .read()
+            .map_err(|_| CommandError::new("internal", "configuration lock is poisoned"))?;
+        config.instances_root.clone()
+    };
+    let inspection = inspect_data_root_candidate(&current, &new_root, instances_root.as_deref())
+        .map_err(map_err)?;
+    let mode_matches = match (mode, inspection.kind) {
+        (ChangeMode::Adopt, DataRootTargetKind::Adopt) => true,
+        (ChangeMode::Move | ChangeMode::Fresh, DataRootTargetKind::Empty) => true,
+        _ => false,
+    };
+    if !mode_matches {
+        return Err(CommandError::validation(inspection.reason.unwrap_or_else(
+            || "o modo escolhido não combina com a pasta de destino".to_string(),
+        )));
+    }
+    if state.instances.any_game_running().await {
+        return Err(CommandError::validation(
+            "feche o jogo antes de trocar a pasta de dados",
+        ));
+    }
+    if state
+        .jobs
+        .list()
+        .await
+        .iter()
+        .any(|job| !job.state.is_terminal())
+    {
+        return Err(CommandError::validation(
+            "aguarde os downloads e instalações terminarem antes de trocar a pasta de dados",
+        ));
+    }
+    // The copy can move gigabytes: run it off the async runtime
+    // so other commands keep answering while it works.
+    let (files_copied, bytes_copied, skipped_symlinks) = match mode {
+        ChangeMode::Move => {
+            let (src, dst) = (current.clone(), new_root.clone());
+            let report = tokio::task::spawn_blocking(move || {
+                let report = copy_data_root_tree(&src, &dst)?;
+                verify_data_root_copy(&src, &dst, &report)?;
+                Ok::<_, LauncherError>(report)
+            })
+            .await
+            .map_err(|_| CommandError::new("internal", "a migração foi interrompida"))?
+            .map_err(map_err)?;
+            (report.files, report.bytes, report.skipped_symlinks)
+        }
+        ChangeMode::Fresh => {
+            std::fs::create_dir_all(new_root.join("config"))
+                .map_err(|e| map_err(LauncherError::from(e)))?;
+            (0, 0, 0)
+        }
+        ChangeMode::Adopt => (0, 0, 0),
+    };
+    let mut config = state
+        .config
+        .write()
+        .map_err(|_| CommandError::new("internal", "configuration lock is poisoned"))?;
+    config.data_root = Some(new_root.clone());
+    match mode {
+        // Adopt keeps the destination's own config: only the
+        // pointer moves. Move/fresh write the current session's
+        // config as the new canonical one (and sync the pointer).
+        ChangeMode::Adopt => sync_pointer(&new_root).map_err(map_err)?,
+        _ => config.save_with_pointer(true).map_err(map_err)?,
+    }
+    let dto = DataRootChangeDto {
+        api_version: dto::API_VERSION,
+        new_root: new_root.to_string_lossy().to_string(),
+        old_root: current.to_string_lossy().to_string(),
+        mode: match mode {
+            ChangeMode::Move => "move",
+            ChangeMode::Fresh => "fresh",
+            ChangeMode::Adopt => "adopt",
+        }
+        .to_string(),
+        files_copied,
+        bytes_copied,
+        skipped_symlinks,
+        needs_restart: true,
+    };
+    state.instances.refresh_config(config.clone());
+    drop(config);
+    Ok(dto)
+}
+
+/// Restart the launcher process now. A data-root change only
+/// takes effect after a restart, so the Settings page offers
+/// this right after `change_data_root` succeeds. The restart is
+/// requested on the event loop (not forced here), so the command
+/// returns normally and the frontend can show "restarting".
+#[tauri::command]
+pub fn restart_app(app: AppHandle) {
+    app.request_restart();
 }
 
 /// Game versions from the Mojang manifest (releases + snapshots,

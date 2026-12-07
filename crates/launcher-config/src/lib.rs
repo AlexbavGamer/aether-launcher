@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 use launcher_core::{CONFIG_SCHEMA_VERSION, LauncherError, Result};
 use serde::{Deserialize, Serialize};
 
+pub mod data_root;
+
 /// Global settings. Only Phase 1 fields are present; later phases
 /// add their own sections behind the same `schema_version`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -228,6 +230,32 @@ impl AppConfig {
         launcher_core::atomic_write(path, text.as_bytes())
     }
 
+    /// Save the canonical config at the effective data root and,
+    /// unless `sync_pointer_file` is false, sync the pointer at
+    /// the default root (see `data_root`): the pointer is what
+    /// makes a custom data root survive a restart. Pass false
+    /// when the env override is active or the resolution fell
+    /// back with a warning — those sessions must not disturb the
+    /// pointer.
+    pub fn save_with_pointer(&self, sync_pointer_file: bool) -> Result<()> {
+        self.save_with_pointer_at(&Self::default_data_root(), sync_pointer_file)
+    }
+
+    fn save_with_pointer_at(&self, default_root: &Path, sync_pointer_file: bool) -> Result<()> {
+        // The effective root is `data_root`, or the (possibly
+        // stubbed) default root — never the process-global one,
+        // so tests can scope the whole save to a temp dir.
+        let effective = self
+            .data_root
+            .clone()
+            .unwrap_or_else(|| default_root.to_path_buf());
+        self.save_to(&AppConfig::default_path(&effective))?;
+        if sync_pointer_file {
+            data_root::sync_pointer_at(&effective, default_root)?;
+        }
+        Ok(())
+    }
+
     /// Default config file location for a data root.
     pub fn default_path(data_root: &Path) -> PathBuf {
         data_root.join("config").join("config.json")
@@ -296,5 +324,36 @@ mod tests {
         let loaded =
             AppConfig::load_from(Path::new("/tmp/aether-does-not-exist-xyz/config.json")).unwrap();
         assert_eq!(loaded, AppConfig::default());
+    }
+
+    #[test]
+    fn save_with_pointer_survives_reload() {
+        // `update_config` saves through `save_with_pointer`: a
+        // config saved with a custom data root must still resolve
+        // to that root afterwards, and clearing the root must
+        // remove the pointer again.
+        let base = std::env::temp_dir().join("aether-config-pointer-test");
+        let _ = fs::remove_dir_all(&base);
+        let default = base.join("default");
+        let custom = base.join("custom");
+        fs::create_dir_all(&custom).unwrap();
+        let cfg = AppConfig {
+            data_root: Some(custom.clone()),
+            ..Default::default()
+        };
+        cfg.save_with_pointer_at(&default, true).unwrap();
+        let resolution = data_root::resolve_data_root_at(None, &default);
+        assert_eq!(resolution.effective, custom);
+        let loaded = AppConfig::load_from(&AppConfig::default_path(&custom)).unwrap();
+        assert_eq!(loaded.data_root, Some(custom.clone()));
+        // Saving again with the default root clears the pointer.
+        let back = AppConfig::default();
+        back.save_with_pointer_at(&default, true).unwrap();
+        assert_eq!(data_root::read_data_root_pointer(&default), None);
+        assert_eq!(
+            data_root::resolve_data_root_at(None, &default).effective,
+            default
+        );
+        let _ = fs::remove_dir_all(&base);
     }
 }

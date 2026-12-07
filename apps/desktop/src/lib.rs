@@ -24,11 +24,13 @@ pub fn run() {
     // `load_config`) so the panic hook and the log file exist
     // from the very start. Logging used to go only to
     // stdout/stderr, which do not exist for the installed `.exe`
-    // on Windows — a crash left no trace at all.
-    let data_root = std::env::var("AETHER_DATA_DIR")
+    // on Windows — a crash left no trace at all. The root is the
+    // RESOLVED one (env override > pointer > default), so the
+    // logs live next to the data they describe.
+    let env_override = std::env::var("AETHER_DATA_DIR")
         .ok()
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(AppConfig::default_data_root);
+        .map(std::path::PathBuf::from);
+    let data_root = launcher_config::data_root::resolve_data_root(env_override).effective;
     let logs_dir = launcher_core::crash_log::ensure_logs_dir(&data_root)
         .unwrap_or_else(|_| launcher_core::crash_log::logs_dir(&data_root));
     launcher_core::install_panic_hook(&logs_dir);
@@ -246,6 +248,10 @@ pub fn run() {
             commands::export_diagnostics,
             commands::get_config,
             commands::update_config,
+            commands::get_data_root_info,
+            commands::inspect_data_root,
+            commands::change_data_root,
+            commands::restart_app,
             commands::list_java_runtimes,
             commands::install_java_runtime,
             commands::install_java_runtime_for_instance,
@@ -336,10 +342,15 @@ impl std::io::Write for FileWriterGuard<'_> {
 }
 
 fn load_config() -> AppConfig {
-    let data_root = std::env::var("AETHER_DATA_DIR")
+    let env_override = std::env::var("AETHER_DATA_DIR")
         .ok()
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(AppConfig::default_data_root);
+        .map(std::path::PathBuf::from);
+    let env_active = env_override.is_some();
+    let resolution = launcher_config::data_root::resolve_data_root(env_override);
+    if let Some(warning) = &resolution.warning {
+        tracing::warn!("{warning}");
+    }
+    let data_root = resolution.effective;
     let path = AppConfig::default_path(&data_root);
     let mut config = match AppConfig::load_from(&path) {
         Ok(config) => config,
@@ -373,15 +384,24 @@ fn load_config() -> AppConfig {
             AppConfig::default()
         }
     };
-    // The override wins over the file, so a dev run never touches
-    // the user's real data directory by accident.
-    if std::env::var("AETHER_DATA_DIR").is_ok() {
-        config.data_root = Some(data_root);
-    }
+    // The pointer (or the env override) decides where the data
+    // lives; the field inside the file is kept in sync so a
+    // hand-edited config cannot silently point elsewhere.
+    let default_root = AppConfig::default_data_root();
+    config.data_root = if launcher_config::data_root::paths_equal(&data_root, &default_root) {
+        None
+    } else {
+        Some(data_root.clone())
+    };
     // P-12: only rewrite the file when something actually
     // changed (a migration stamped a new schema version, the
     // data-root override, or a corrupt file was replaced by
-    // defaults). A plain startup must not re-stamp it.
+    // defaults). A plain startup must not re-stamp it. The
+    // pointer is synced by the same rule — except when the env
+    // override is active or the resolution fell back with a
+    // warning, in which case the pointer is left untouched (an
+    // env session must not disturb it, and a missing drive must
+    // not erase the choice).
     let save_path = AppConfig::default_path(&config.effective_data_root());
     let changed = match std::fs::read_to_string(&save_path) {
         Ok(text) => {
@@ -393,8 +413,17 @@ fn load_config() -> AppConfig {
         }
         Err(_) => true, // No file yet: write the defaults.
     };
-    if changed {
-        if let Err(err) = config.save_to(&save_path) {
+    let pointer_ok = match (
+        launcher_config::data_root::read_data_root_pointer(&default_root),
+        &config.data_root,
+    ) {
+        (Some(pointer), Some(want)) => launcher_config::data_root::paths_equal(&pointer, want),
+        (None, None) => true,
+        _ => false,
+    };
+    if changed || !pointer_ok {
+        let sync_pointer_file = !env_active && resolution.warning.is_none();
+        if let Err(err) = config.save_with_pointer(sync_pointer_file) {
             tracing::warn!("could not persist config: {err}");
         }
     }

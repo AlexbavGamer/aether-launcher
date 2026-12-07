@@ -332,12 +332,13 @@ impl JavaRuntimeDto {
 }
 
 /// Global launcher configuration (P-13), as the Settings page
-/// reads and edits it. `data_root` / `instances_root` are
-/// read-only here: the managers are built from them at startup,
-/// so changing them only takes effect after a restart (and is
-/// deliberately not offered in the UI). The same restart caveat
-/// applies to `microsoft_client_id` and `curseforge_api_key`,
-/// which are baked into the auth / provider clients at startup.
+/// reads and edits it. `data_root` / `instances_root` only take
+/// effect after a restart: `data_root` changes through the
+/// dedicated `change_data_root` command (which migrates the data
+/// and switches the pointer), not through `update_config`. The
+/// same restart caveat applies to `microsoft_client_id` and
+/// `curseforge_api_key`, which are baked into the auth / provider
+/// clients at startup.
 #[derive(Debug, Clone, Serialize)]
 pub struct AppConfigDto {
     pub api_version: u32,
@@ -460,6 +461,97 @@ impl UpdateAppConfigRequest {
             };
         }
     }
+}
+
+/// Data-root state for the Settings page (see
+/// `get_data_root_info`).
+#[derive(Debug, Clone, Serialize)]
+pub struct DataRootInfoDto {
+    pub api_version: u32,
+    /// The root this running session actually uses (the startup
+    /// root). A data-root change only takes effect after a
+    /// restart, so this can differ from `configured_root`.
+    pub current_root: String,
+    /// The root configured for the next restart (`None` = system
+    /// default). After a `change_data_root` in this session this
+    /// is the new root, while `current_root` is still the old
+    /// one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub configured_root: Option<String>,
+    /// The OS default root (what "back to default" means).
+    pub default_root: String,
+    /// True when `AETHER_DATA_DIR` is set: the env wins and the
+    /// picker must stay disabled.
+    pub env_override: bool,
+    /// Set when the configured root could not be used this
+    /// session (pointer target missing): the launcher fell back
+    /// to the default root.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+    /// The instances root when set separately (instances live
+    /// outside the data root and are not moved with it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instances_root: Option<String>,
+}
+
+/// Result of validating a candidate data root (see
+/// `inspect_data_root`): no changes are made.
+#[derive(Debug, Clone, Serialize)]
+pub struct DataRootInspectionDto {
+    pub api_version: u32,
+    /// `empty` | `adopt` | `refused`.
+    pub kind: String,
+    /// Why the destination was refused (`refused`), or a note
+    /// for adopt.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Instances found at the destination (adopt only).
+    pub instance_count: usize,
+    /// Files / bytes at the destination (adopt only).
+    pub files: u64,
+    pub bytes: u64,
+    /// The instances root when set separately (not moved with the
+    /// data root).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instances_root_separate: Option<String>,
+}
+
+impl DataRootInspectionDto {
+    pub fn from_inspection(inspection: &launcher_config::data_root::DataRootInspection) -> Self {
+        use launcher_config::data_root::DataRootTargetKind;
+        Self {
+            api_version: API_VERSION,
+            kind: match inspection.kind {
+                DataRootTargetKind::Empty => "empty",
+                DataRootTargetKind::Adopt => "adopt",
+                DataRootTargetKind::Refused => "refused",
+            }
+            .to_string(),
+            reason: inspection.reason.clone(),
+            instance_count: inspection.instance_count,
+            files: inspection.files,
+            bytes: inspection.bytes,
+            instances_root_separate: inspection
+                .instances_root_separate
+                .as_ref()
+                .map(|p| p.to_string_lossy().to_string()),
+        }
+    }
+}
+
+/// Result of `change_data_root`: the switch is done, the old root
+/// is kept, and the new root takes effect after a restart.
+#[derive(Debug, Clone, Serialize)]
+pub struct DataRootChangeDto {
+    pub api_version: u32,
+    pub new_root: String,
+    pub old_root: String,
+    /// `move` | `fresh` | `adopt`.
+    pub mode: String,
+    pub files_copied: u64,
+    pub bytes_copied: u64,
+    pub skipped_symlinks: u64,
+    pub needs_restart: bool,
 }
 
 /// Launch state of an instance (see `get_launch_status`).

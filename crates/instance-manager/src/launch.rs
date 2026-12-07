@@ -199,6 +199,20 @@ impl InstanceManager {
         Ok(instance)
     }
 
+    /// Whether any game is running in this session (attached
+    /// `GameHandle`s). The data-root change refuses to migrate
+    /// while a game runs: the game holds files under the current
+    /// root, and copying them mid-game would corrupt the copy.
+    pub async fn any_game_running(&self) -> bool {
+        let launches = self.launches.read().await;
+        for handle in launches.values() {
+            if handle.is_running().await {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Launch state of an instance: whether a game is running now,
     /// the last exit code, and the Java major the installed version
     /// requires (when the installed version JSON is readable).

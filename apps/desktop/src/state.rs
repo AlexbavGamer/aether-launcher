@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
 use auth_manager::AccountManager;
@@ -17,6 +18,12 @@ pub struct AppState {
     /// Fase 4: Microsoft accounts (metadata in
     /// `<data-root>/accounts/`, refresh tokens in the OS keyring).
     pub accounts: Arc<AccountManager>,
+    /// The data root this process was started with. The in-memory
+    /// config's `data_root` can point at a new root after
+    /// `change_data_root`, but the managers keep using this one
+    /// until the restart — so it is the migration source, and the
+    /// root the Settings page shows as "current".
+    pub startup_data_root: PathBuf,
 }
 
 impl AppState {
@@ -27,6 +34,7 @@ impl AppState {
         accounts: Arc<AccountManager>,
     ) -> Self {
         Self {
+            startup_data_root: config.effective_data_root(),
             config: RwLock::new(config),
             jobs: Arc::new(jobs),
             instances,

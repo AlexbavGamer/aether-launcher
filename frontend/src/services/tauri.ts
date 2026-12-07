@@ -6,6 +6,9 @@ import type {
   AppConfigDto,
   BackupSelection,
   CreateInstanceRequest,
+  DataRootChangeDto,
+  DataRootInfoDto,
+  DataRootInspectionDto,
   DeviceCodeStartDto,
   ExportModpackDto,
   FileOutputDto,
@@ -58,6 +61,15 @@ export const api = {
   getConfig: () => invoke<AppConfigDto>("get_config"),
   updateConfig: (input: UpdateAppConfigRequest) =>
     invoke<AppConfigDto>("update_config", { input }),
+  getDataRootInfo: () => invoke<DataRootInfoDto>("get_data_root_info"),
+  inspectDataRoot: (path: string) =>
+    invoke<DataRootInspectionDto>("inspect_data_root", { path }),
+  changeDataRoot: (newRoot: string, mode: string) =>
+    invoke<DataRootChangeDto>("change_data_root", {
+      newRoot,
+      mode,
+    }),
+  restartApp: () => invoke<void>("restart_app"),
   getGameVersions: () => invoke<GameVersionDto[]>("get_game_versions"),
   installVanilla: (id: string) => invoke<JobDto>("install_vanilla", { id }),
   getLoaderVersions: (loaderType: string, gameVersion: string) =>

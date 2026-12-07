@@ -1,8 +1,30 @@
 import { useEffect, useState } from "react";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { api, invokeErrorMessage } from "../services/tauri";
-import type { AppConfigDto, JavaRuntimeDto } from "../types";
+import type {
+  AppConfigDto,
+  DataRootChangeDto,
+  DataRootInfoDto,
+  DataRootInspectionDto,
+  JavaRuntimeDto,
+} from "../types";
 import { Button } from "../components/common/Button";
+import { Modal } from "../components/common/Modal";
 import { applyLanguage, SUPPORTED_LANGUAGES, useTranslation } from "../i18n";
+
+/** Human-readable byte size (same shape as the one in
+ * ContentManager/ModList, kept local to this page). */
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let value = bytes / 1024;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${value.toFixed(value >= 100 ? 0 : 1)} ${units[unit]}`;
+}
 
 /** Mojang runtime components offered for download (D-8):
  * the component for the Java major the user picks. */
@@ -44,6 +66,21 @@ export function Settings() {
   const [diagPath, setDiagPath] = useState<string | null>(null);
   const [diagError, setDiagError] = useState<string | null>(null);
 
+  // Data root (Directories card): the session root, the
+  // configured root, and the change flow (pick -> inspect ->
+  // confirm -> change -> restart).
+  const [dataRootInfo, setDataRootInfo] = useState<DataRootInfoDto | null>(null);
+  const [dataRootInfoError, setDataRootInfoError] = useState<string | null>(null);
+  const [dataRootBusy, setDataRootBusy] = useState(false);
+  const [dataRootError, setDataRootError] = useState<string | null>(null);
+  const [dataRootConfirm, setDataRootConfirm] = useState<{
+    path: string;
+    inspection: DataRootInspectionDto;
+  } | null>(null);
+  const [dataRootMode, setDataRootMode] = useState<"move" | "fresh" | "adopt">("move");
+  const [dataRootDone, setDataRootDone] = useState<DataRootChangeDto | null>(null);
+  const [restarting, setRestarting] = useState(false);
+
   useEffect(() => {
     let cancelled = false;
     api
@@ -72,6 +109,14 @@ export function Settings() {
       })
       .catch((err) => {
         if (!cancelled) setRuntimesError(invokeErrorMessage(err));
+      });
+    api
+      .getDataRootInfo()
+      .then((info) => {
+        if (!cancelled) setDataRootInfo(info);
+      })
+      .catch((err) => {
+        if (!cancelled) setDataRootInfoError(invokeErrorMessage(err));
       });
     return () => {
       cancelled = true;
@@ -198,6 +243,92 @@ export function Settings() {
     } finally {
       setDiagBusy(false);
     }
+  }
+
+  async function refreshDataRootInfo() {
+    try {
+      setDataRootInfo(await api.getDataRootInfo());
+    } catch (err) {
+      setDataRootInfoError(invokeErrorMessage(err));
+    }
+  }
+
+  async function inspectDataRootPath(path: string) {
+    setDataRootBusy(true);
+    setDataRootError(null);
+    try {
+      const inspection = await api.inspectDataRoot(path);
+      if (inspection.kind === "refused") {
+        setDataRootError(
+          inspection.reason ?? t("settings.data_root_refused"),
+        );
+        return;
+      }
+      setDataRootMode(inspection.kind === "adopt" ? "adopt" : "move");
+      setDataRootConfirm({ path, inspection });
+    } catch (err) {
+      setDataRootError(
+        t("settings.data_root_inspect_error", {
+          error: invokeErrorMessage(err),
+        }),
+      );
+    } finally {
+      setDataRootBusy(false);
+    }
+  }
+
+  async function handleChooseDataRoot() {
+    setDataRootError(null);
+    setDataRootDone(null);
+    try {
+      const picked = await openDialog({ directory: true, multiple: false });
+      if (typeof picked === "string" && picked.length > 0) {
+        await inspectDataRootPath(picked);
+      }
+    } catch (err) {
+      setDataRootError(
+        t("settings.data_root_choose_error", {
+          error: invokeErrorMessage(err),
+        }),
+      );
+    }
+  }
+
+  async function handleResetDataRoot() {
+    if (!dataRootInfo) return;
+    setDataRootError(null);
+    setDataRootDone(null);
+    await inspectDataRootPath(dataRootInfo.default_root);
+  }
+
+  async function handleConfirmDataRootChange() {
+    if (!dataRootConfirm) return;
+    setDataRootBusy(true);
+    setDataRootError(null);
+    try {
+      const done = await api.changeDataRoot(
+        dataRootConfirm.path,
+        dataRootMode,
+      );
+      setDataRootDone(done);
+      setDataRootConfirm(null);
+      await refreshDataRootInfo();
+    } catch (err) {
+      setDataRootError(
+        t("settings.data_root_change_error", {
+          error: invokeErrorMessage(err),
+        }),
+      );
+    } finally {
+      setDataRootBusy(false);
+    }
+  }
+
+  function handleRestartNow() {
+    // `restart_app` never resolves (the process restarts), so
+    // do not await it: show "restarting" and let the app go.
+    setRestarting(true);
+    void api.restartApp();
   }
 
   return (
@@ -364,9 +495,80 @@ export function Settings() {
           <div className="form-field">
             <label>{t("settings.data_root_label")}</label>
             <code className="details-args">
-              {config.data_root ?? t("settings.system_default")}
+              {dataRootInfo?.current_root ??
+                config.data_root ??
+                t("settings.system_default")}
             </code>
           </div>
+          {dataRootInfo?.configured_root &&
+            dataRootInfo.configured_root !== dataRootInfo.current_root && (
+              <p>
+                {t("settings.data_root_pending", {
+                  path: dataRootInfo.configured_root,
+                })}
+              </p>
+            )}
+          {dataRootInfo?.env_override && (
+            <p>{t("settings.data_root_env_note")}</p>
+          )}
+          {dataRootInfo?.warning && (
+            <p style={{ color: "var(--error)" }}>{dataRootInfo.warning}</p>
+          )}
+          <div className="modal-actions">
+            <Button
+              onClick={() => void handleChooseDataRoot()}
+              disabled={!!dataRootInfo?.env_override || dataRootBusy}
+            >
+              {t("settings.data_root_choose")}
+            </Button>{" "}
+            {dataRootInfo?.configured_root && (
+              <Button
+                onClick={() => void handleResetDataRoot()}
+                disabled={!!dataRootInfo?.env_override || dataRootBusy}
+              >
+                {t("settings.data_root_reset")}
+              </Button>
+            )}
+          </div>
+          {dataRootInfoError && (
+            <p style={{ color: "var(--error)" }}>
+              {t("settings.data_root_info_error", {
+                error: dataRootInfoError,
+              })}
+            </p>
+          )}
+          {dataRootError && (
+            <p style={{ color: "var(--error)" }}>{dataRootError}</p>
+          )}
+          {dataRootDone && (
+            <div>
+              <p>
+                {t("settings.data_root_done", {
+                  path: dataRootDone.new_root,
+                })}
+              </p>
+              {dataRootDone.files_copied > 0 && (
+                <p>
+                  {t("settings.data_root_copied", {
+                    files: dataRootDone.files_copied,
+                    size: formatBytes(dataRootDone.bytes_copied),
+                  })}
+                </p>
+              )}
+              <p>{t("settings.data_root_restart_note")}</p>
+              <div className="modal-actions">
+                <Button
+                  variant="primary"
+                  onClick={handleRestartNow}
+                  disabled={restarting}
+                >
+                  {restarting
+                    ? t("settings.data_root_restarting")
+                    : t("settings.data_root_restart_now")}
+                </Button>
+              </div>
+            </div>
+          )}
           <div className="form-field">
             <label>{t("settings.instances_root_label")}</label>
             <code className="details-args">
@@ -454,6 +656,90 @@ export function Settings() {
           </p>
         )}
       </div>
+
+      {dataRootConfirm && (
+        <Modal
+          title={
+            dataRootConfirm.inspection.kind === "adopt"
+              ? t("settings.data_root_adopt_title")
+              : t("settings.data_root_confirm_title")
+          }
+          onClose={() => {
+            if (!dataRootBusy) setDataRootConfirm(null);
+          }}
+        >
+          <p>
+            {t("settings.data_root_from", {
+              path: dataRootInfo?.current_root ?? "",
+            })}
+          </p>
+          <p>
+            {t("settings.data_root_to", { path: dataRootConfirm.path })}
+          </p>
+          {dataRootConfirm.inspection.kind === "adopt" ? (
+            <p>
+              {t("settings.data_root_adopt_desc", {
+                instances: dataRootConfirm.inspection.instance_count,
+                files: dataRootConfirm.inspection.files,
+                size: formatBytes(dataRootConfirm.inspection.bytes),
+              })}
+            </p>
+          ) : (
+            <div className="form-field">
+              <label>
+                <input
+                  type="radio"
+                  name="data-root-mode"
+                  checked={dataRootMode === "move"}
+                  onChange={() => setDataRootMode("move")}
+                  disabled={dataRootBusy}
+                />{" "}
+                {t("settings.data_root_mode_move")}
+              </label>
+              <p style={{ fontSize: 12 }}>
+                {t("settings.data_root_mode_move_desc")}
+              </p>
+              <label>
+                <input
+                  type="radio"
+                  name="data-root-mode"
+                  checked={dataRootMode === "fresh"}
+                  onChange={() => setDataRootMode("fresh")}
+                  disabled={dataRootBusy}
+                />{" "}
+                {t("settings.data_root_mode_fresh")}
+              </label>
+              <p style={{ fontSize: 12 }}>
+                {t("settings.data_root_mode_fresh_desc")}
+              </p>
+            </div>
+          )}
+          {dataRootConfirm.inspection.instances_root_separate && (
+            <p style={{ color: "var(--error)" }}>
+              {t("settings.data_root_instances_separate")}
+            </p>
+          )}
+          <p>{t("settings.data_root_old_kept")}</p>
+          <p>{t("settings.data_root_restart_note")}</p>
+          <div className="modal-actions">
+            <Button
+              variant="primary"
+              onClick={() => void handleConfirmDataRootChange()}
+              disabled={dataRootBusy}
+            >
+              {dataRootBusy
+                ? t("settings.data_root_changing")
+                : t("settings.data_root_confirm")}
+            </Button>{" "}
+            <Button
+              onClick={() => setDataRootConfirm(null)}
+              disabled={dataRootBusy}
+            >
+              {t("common.cancel")}
+            </Button>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }

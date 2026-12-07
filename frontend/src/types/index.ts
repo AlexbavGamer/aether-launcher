@@ -494,6 +494,49 @@ export interface AppConfigDto {
   curseforge_api_key?: string | null;
 }
 
+/** Data-root state for the Settings page (see `get_data_root_info`). */
+export interface DataRootInfoDto {
+  api_version: number;
+  /** The root this running session actually uses. */
+  current_root: string;
+  /** The root configured for the next restart (null = system default). */
+  configured_root?: string | null;
+  /** The OS default root (what "back to default" means). */
+  default_root: string;
+  /** True when `AETHER_DATA_DIR` is set: the env wins, picker disabled. */
+  env_override: boolean;
+  /** Set when the configured root could not be used this session. */
+  warning?: string | null;
+  /** The instances root when set separately. */
+  instances_root?: string | null;
+}
+
+/** Result of validating a candidate data root (no changes made). */
+export interface DataRootInspectionDto {
+  api_version: number;
+  /** `empty` | `adopt` | `refused`. */
+  kind: string;
+  reason?: string | null;
+  /** Instances found at the destination (adopt only). */
+  instance_count: number;
+  files: number;
+  bytes: number;
+  instances_root_separate?: string | null;
+}
+
+/** Result of `change_data_root`. */
+export interface DataRootChangeDto {
+  api_version: number;
+  new_root: string;
+  old_root: string;
+  /** `move` | `fresh` | `adopt`. */
+  mode: string;
+  files_copied: number;
+  bytes_copied: number;
+  skipped_symlinks: number;
+  needs_restart: boolean;
+}
+
 /** Partial update for `update_config`: only the fields present
  * change. `speed_limit_kbps: null` clears the limit; empty
  * strings clear `microsoft_client_id`, `curseforge_api_key`
