@@ -72,6 +72,8 @@ export const api = {
   restartApp: () => invoke<void>("restart_app"),
   getGameVersions: () => invoke<GameVersionDto[]>("get_game_versions"),
   installVanilla: (id: string) => invoke<JobDto>("install_vanilla", { id }),
+  changeGameVersion: (id: string, gameVersion: string) =>
+    invoke<JobDto>("change_game_version", { id, gameVersion }),
   getLoaderVersions: (loaderType: string, gameVersion: string) =>
     invoke<LoaderVersionDto[]>("get_loader_versions", {
       loaderType,

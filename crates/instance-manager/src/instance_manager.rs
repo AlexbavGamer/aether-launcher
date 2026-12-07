@@ -286,6 +286,94 @@ impl InstanceManager {
         Ok(job)
     }
 
+    /// Change an instance's Minecraft version and reinstall the
+    /// game for the new version. Returns the `InstallGame` job
+    /// immediately; the install runs in the background exactly
+    /// like a fresh `install_vanilla` (it keys everything off
+    /// the instance's `game_version`, which is updated first).
+    ///
+    /// The old version's installed-file rows are deleted first
+    /// (the shared files themselves stay — other instances may
+    /// share them, and the new install re-records its own rows).
+    /// The loader is version-specific, so it is cleared: the
+    /// user adds the loader again for the new version from the
+    /// Loader section. Mods, worlds, servers and configs inside
+    /// `minecraft/` are untouched user content — they may stop
+    /// working on the new version, and the UI warns about that.
+    /// Refuses while the game is running or an install/loader
+    /// job for the instance is active.
+    pub async fn change_game_version(
+        &self,
+        id: Uuid,
+        new_version: &str,
+    ) -> Result<launcher_core::Job> {
+        let new_version = new_version.trim();
+        if !is_valid_game_version(new_version) {
+            return Err(LauncherError::validation(format!(
+                "game_version '{new_version}' is not a valid Minecraft version (e.g. 1.21.1, 26.3, 26.4-rc-1)"
+            )));
+        }
+        let mut instance = self.get_instance(id)?;
+        if instance.game_version == new_version {
+            return Err(LauncherError::validation(format!(
+                "this instance is already on Minecraft {new_version}"
+            )));
+        }
+        {
+            let launches = self.launches.read().await;
+            if let Some(handle) = launches.get(&id) {
+                if handle.is_running().await {
+                    return Err(LauncherError::validation(
+                        "stop the game before changing the Minecraft version",
+                    ));
+                }
+            }
+        }
+        let active_install = self.jobs.list().await.iter().any(|j| {
+            matches!(
+                j.kind,
+                JobType::InstallGame | JobType::InstallLoader | JobType::InstallModpack
+            ) && j.instance_id == Some(id)
+                && !j.state.is_terminal()
+        });
+        if active_install {
+            return Err(LauncherError::validation(
+                "wait for the running install to finish before changing the Minecraft version",
+            ));
+        }
+        // The new version must exist in the Mojang manifest —
+        // checked up front so a typo fails fast instead of
+        // failing the install job later.
+        let known = self
+            .installer
+            .get_game_versions()
+            .await?
+            .iter()
+            .any(|v| v.id == new_version);
+        if !known {
+            return Err(LauncherError::validation(format!(
+                "Minecraft {new_version} was not found in the version list — check the version and try again"
+            )));
+        }
+        let old_version = std::mem::replace(&mut instance.game_version, new_version.to_string());
+        instance.loader = None;
+        instance.loader_install_status = InstallStatus::NotInstalled;
+        instance.loader_install_error = None;
+        instance.install_status = InstallStatus::NotInstalled;
+        instance.install_error = None;
+        instance.installed_at = None;
+        instance.touch();
+        {
+            let conn = self.connect()?;
+            installed_files::delete_for_instance(&conn, &id)?;
+        }
+        self.persist_instance(&instance)?;
+        info!(instance_id = %id, from = %old_version, to = %new_version, "game version changed; loader cleared, reinstalling");
+        let (event, payload) = EventPayload::instance_changed(id, InstanceChange::Updated);
+        self.sink.emit(event, payload);
+        self.install_vanilla(id).await
+    }
+
     /// Persist an instance record (`instance.json` + SQLite row).
     /// Shared by rename/delete-adjacent updates and the launch
     /// module's Java selection. Delegates to the single shared

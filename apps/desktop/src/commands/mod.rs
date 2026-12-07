@@ -459,6 +459,26 @@ pub async fn install_vanilla(state: State<'_, AppState>, id: String) -> CmdResul
     Ok(JobDto::from_job(&job))
 }
 
+/// Change an instance's Minecraft version and reinstall the game
+/// for it. Returns the `InstallGame` job immediately. The loader
+/// is cleared (it belongs to the old version) and the user adds
+/// it again afterwards from the Loader section; mods, worlds and
+/// configs inside `minecraft/` are untouched.
+#[tauri::command]
+pub async fn change_game_version(
+    state: State<'_, AppState>,
+    id: String,
+    game_version: String,
+) -> CmdResult<JobDto> {
+    let id = parse_id(&id)?;
+    let job = state
+        .instances
+        .change_game_version(id, &game_version)
+        .await
+        .map_err(map_err)?;
+    Ok(JobDto::from_job(&job))
+}
+
 #[tauri::command]
 pub async fn cancel_job(state: State<'_, AppState>, id: String) -> CmdResult<JobDto> {
     let id = parse_id(&id)?;

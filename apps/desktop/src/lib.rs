@@ -178,6 +178,7 @@ pub fn run() {
             commands::cancel_job,
             commands::get_game_versions,
             commands::install_vanilla,
+            commands::change_game_version,
             commands::get_loader_versions,
             commands::install_loader,
             commands::verify_loader_install,

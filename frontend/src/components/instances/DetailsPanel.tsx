@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
   AlertTriangle,
@@ -29,6 +29,7 @@ import type {
   InstanceDto,
   JavaRuntimeDto,
   JobDto,
+  LoaderVersionDto,
   MemoryMeasurementDto,
   MemorySuggestionDto,
   ModpackRecordDto,
@@ -36,6 +37,7 @@ import type {
   ServerStatusDto,
 } from "../../types";
 import { useLaunch } from "../../hooks/useLaunch";
+import { useGameVersions } from "../../hooks/useGameVersions";
 import { Button } from "../common/Button";
 import { ProgressBar } from "../common/ProgressBar";
 import { instanceCoverGradient, InstanceIcon } from "./InstanceIcon";
@@ -52,10 +54,10 @@ import { ContentManager, type ContentCounts } from "./ContentManager";
  *   install shows the backend error and a retry button.
  * - Jogar: the big purple button really launches the game (Phase
  *   3) for installed Vanilla instances, when a suitable Java is
- *   available. While the game runs it becomes Parar; the live
- *   game log is shown below. The session uses the default
- *   Microsoft account (Phase 4) when one is selected, and is
- *   offline otherwise — the note under the button says which.
+ *   available. While the game runs it becomes Parar. The live
+ *   game log lives on the Logs page, not here. The session uses
+ *   the default Microsoft account (Phase 4) when one is selected,
+ *   and is offline otherwise — the note under the button says which.
  * - Java: only runtimes the launcher itself downloaded
  *   (`<data-root>/java/`) can be picked per instance (or left on
  *   Automático); the requirement comes from the installed
@@ -119,6 +121,41 @@ export function DetailsPanel({
     useState<MemoryMeasurementDto | null>(null);
   const [memoryApplying, setMemoryApplying] = useState(false);
   const [memoryMessage, setMemoryMessage] = useState<string | null>(null);
+  // Loader picker: a Vanilla instance can gain a loader here,
+  // and an instance with a loader can swap it. The kind/version
+  // are picked here (not frozen at creation); the install itself
+  // reuses the `install_loader` job. No version limit is imposed
+  // in the UI — the backend decides what a game version
+  // supports (1.6.4 and older stay `Unsupported`).
+  const [loaderKind, setLoaderKind] = useState(
+    instance.loader_type ?? "fabric",
+  );
+  const [loaderVersion, setLoaderVersion] = useState(
+    instance.loader_version ?? "",
+  );
+  const [loaderVersions, setLoaderVersions] = useState<LoaderVersionDto[]>(
+    [],
+  );
+  const [loaderVersionsStatus, setLoaderVersionsStatus] = useState<
+    "idle" | "loading" | "ready" | "error"
+  >("idle");
+  const [loaderVersionsError, setLoaderVersionsError] = useState<
+    string | null
+  >(null);
+  const [showLoaderChange, setShowLoaderChange] = useState(false);
+  // Minecraft version change: the game is reinstalled for the
+  // new version and the loader is cleared (it belongs to the old
+  // version). Versions come from the shared `useGameVersions`
+  // hook (same list as the create form).
+  const {
+    releases: gameReleases,
+    snapshots: gameSnapshots,
+    status: gameVersionsStatus,
+    error: gameVersionsError,
+    refresh: refreshGameVersions,
+  } = useGameVersions();
+  const [newGameVersion, setNewGameVersion] = useState(instance.game_version);
+  const [showVersionChange, setShowVersionChange] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -168,10 +205,9 @@ export function DetailsPanel({
       setMemoryApplying(false);
     }
   }
-  const { lines, running, exitCode, requiredJavaMajor } = useLaunch(
+  const { running, exitCode, requiredJavaMajor } = useLaunch(
     instance.id,
   );
-  const logRef = useRef<HTMLDivElement>(null);
 
   // Default Microsoft account, for the session note under Jogar.
   useEffect(() => {
@@ -275,12 +311,6 @@ export function DetailsPanel({
     };
   }, [instance.id]);
 
-  // Keep the log view pinned to the newest line.
-  useEffect(() => {
-    const el = logRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [lines]);
-
   const installJob = jobs.find(
     (j) =>
       j.job_type === "install_game" &&
@@ -306,6 +336,87 @@ export function DetailsPanel({
   // loader error stays on the instance). The banner below the
   // Jogar button and the Loader section both surface it, so
   // the instance never looks "fully installed" by mistake.
+
+  // Reset the picker when another instance is selected.
+  useEffect(() => {
+    setLoaderKind(instance.loader_type ?? "fabric");
+    setLoaderVersion(instance.loader_version ?? "");
+    setLoaderVersions([]);
+    setLoaderVersionsStatus("idle");
+    setLoaderVersionsError(null);
+    setShowLoaderChange(false);
+    setNewGameVersion(instance.game_version);
+    setShowVersionChange(false);
+    // Only the identity matters here: the values come from the
+    // instance record, and the fetch effect below refetches.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [instance.id]);
+
+  // Loader versions for the picked kind + this instance's game
+  // version, from the loader's official API (same as the create
+  // form). When the fresh list arrives, the picked version is
+  // kept when it is still valid, otherwise the recommended
+  // version (or the first) is selected.
+  useEffect(() => {
+    if (!loaderKind) {
+      setLoaderVersions([]);
+      setLoaderVersionsStatus("idle");
+      setLoaderVersionsError(null);
+      return;
+    }
+    let cancelled = false;
+    setLoaderVersionsStatus("loading");
+    setLoaderVersionsError(null);
+    void api
+      .getLoaderVersions(loaderKind, instance.game_version)
+      .then((data) => {
+        if (cancelled) return;
+        setLoaderVersions(data);
+        setLoaderVersionsStatus("ready");
+        setLoaderVersion((current) => {
+          if (current && data.some((v) => v.version === current)) {
+            return current;
+          }
+          const recommended =
+            data.find((v) => v.recommended) ?? data[0];
+          return recommended ? recommended.version : "";
+        });
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setLoaderVersions([]);
+        setLoaderVersionsStatus("error");
+        setLoaderVersionsError(invokeErrorMessage(err));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [loaderKind, instance.game_version, instance.id]);
+
+  function refreshLoaderVersions() {
+    if (!loaderKind) return;
+    setLoaderVersionsStatus("loading");
+    setLoaderVersionsError(null);
+    void api
+      .getLoaderVersions(loaderKind, instance.game_version)
+      .then((data) => {
+        setLoaderVersions(data);
+        setLoaderVersionsStatus("ready");
+        setLoaderVersion((current) => {
+          if (current && data.some((v) => v.version === current)) {
+            return current;
+          }
+          const recommended =
+            data.find((v) => v.recommended) ?? data[0];
+          return recommended ? recommended.version : "";
+        });
+      })
+      .catch((err: unknown) => {
+        setLoaderVersions([]);
+        setLoaderVersionsStatus("error");
+        setLoaderVersionsError(invokeErrorMessage(err));
+      });
+  }
 
   async function handleExportModpack() {
     setBusy(true);
@@ -406,16 +517,51 @@ export function DetailsPanel({
     }
   }
 
-  async function handleInstallLoader() {
-    if (!instance.loader_type || !instance.loader_version) return;
+  // Install the loader picked in the Loader section (kind +
+  // version chosen here, not frozen at creation).
+  async function handleInstallLoaderPicked() {
+    if (!loaderKind || !loaderVersion) return;
     setBusy(true);
     setError(null);
     try {
-      await api.installLoader(
-        instance.id,
-        instance.loader_type,
-        instance.loader_version,
-      );
+      await api.installLoader(instance.id, loaderKind, loaderVersion);
+      setShowLoaderChange(false);
+      onChanged();
+    } catch (err) {
+      setError(invokeErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // Swap the loader: the backend refuses to install over an
+  // installed loader, so this is remove-then-install, in order.
+  // The old loader is gone even if the install fails afterwards
+  // — the intro text above the form says so.
+  async function handleChangeLoader() {
+    if (!loaderKind || !loaderVersion) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.removeLoader(instance.id);
+      await api.installLoader(instance.id, loaderKind, loaderVersion);
+      setShowLoaderChange(false);
+      onChanged();
+    } catch (err) {
+      setError(invokeErrorMessage(err));
+      onChanged();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleChangeGameVersion() {
+    if (!newGameVersion || newGameVersion === instance.game_version) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.changeGameVersion(instance.id, newGameVersion);
+      setShowVersionChange(false);
       onChanged();
     } catch (err) {
       setError(invokeErrorMessage(err));
@@ -456,6 +602,9 @@ export function DetailsPanel({
     setError(null);
     try {
       await api.removeLoader(instance.id);
+      setLoaderKind("fabric");
+      setLoaderVersion("");
+      setShowLoaderChange(false);
       onChanged();
     } catch (err) {
       setError(invokeErrorMessage(err));
@@ -604,6 +753,94 @@ export function DetailsPanel({
       : running
         ? t("details.play_disabled_running")
         : undefined;
+
+  // Loader picker, shared by the add flow (Vanilla instance) and
+  // the swap flow (installed loader + "Trocar loader"). Only one
+  // of the two forms is on screen at a time, so the ids below
+  // never collide.
+  const loaderPicker = (
+    <>
+      <div className="form-field">
+        <label htmlFor="loader-kind">{t("details.loader_type_label")}</label>
+        <select
+          id="loader-kind"
+          value={loaderKind}
+          onChange={(e) => {
+            setLoaderKind(e.target.value);
+            setLoaderVersion("");
+          }}
+          disabled={busy || running}
+        >
+          <option value="fabric">Fabric</option>
+          <option value="quilt">Quilt</option>
+          <option value="forge">Forge</option>
+          <option value="neoforge">NeoForge</option>
+        </select>
+      </div>
+      <div className="form-field">
+        <label htmlFor="loader-version">
+          {t("details.loader_version_label")}
+        </label>
+        <select
+          id="loader-version"
+          value={loaderVersion}
+          disabled={
+            !loaderKind ||
+            loaderVersionsStatus === "loading" ||
+            loaderVersionsStatus === "idle" ||
+            busy ||
+            running
+          }
+          onChange={(e) => setLoaderVersion(e.target.value)}
+        >
+          {(loaderVersionsStatus === "loading" ||
+            loaderVersionsStatus === "idle") && (
+            <option value="">{t("library.loading_versions")}</option>
+          )}
+          {loaderVersionsStatus === "error" && (
+            <option value="">{t("library.loader_load_failed")}</option>
+          )}
+          {loaderVersionsStatus === "ready" &&
+            loaderVersions.length === 0 && (
+              <option value="">
+                {t("library.no_loader_versions", {
+                  version: instance.game_version,
+                })}
+              </option>
+            )}
+          {loaderVersions.map((v) => (
+            <option key={v.version} value={v.version}>
+              {v.version}
+              {v.recommended ? t("library.recommended_suffix") : ""}
+              {!v.stable ? t("library.unstable_suffix") : ""}
+            </option>
+          ))}
+        </select>
+        {loaderVersionsStatus === "error" && (
+          <p style={{ color: "var(--error)" }}>
+            {t("library.load_loader_versions_error", {
+              error: loaderVersionsError ?? "",
+            })}{" "}
+            <button
+              type="button"
+              className="link-button"
+              onClick={() => void refreshLoaderVersions()}
+            >
+              {t("library.retry")}
+            </button>
+          </p>
+        )}
+        {loaderVersionsStatus === "ready" && (
+          <p style={{ fontSize: 12 }}>
+            {loaderKind === "forge" || loaderKind === "neoforge"
+              ? t("library.forge_note")
+              : t("library.loader_versions_note")}
+          </p>
+        )}
+      </div>
+    </>
+  );
+
   return (
     <aside className="details-panel-wrap" aria-label={t("details.panel_aria_label")}>
       <div
@@ -790,25 +1027,6 @@ export function DetailsPanel({
         </p>
       )}
 
-      {(running || lines.length > 0) && (
-        <div className="details-section">
-          <h3>{t("details.game_logs")}</h3>
-          <div className="game-log" ref={logRef} aria-live="polite">
-            {lines.length === 0 && (
-              <div className="log-line">{t("details.waiting_game_output")}</div>
-            )}
-            {lines.map((line, i) => (
-              <div
-                key={`${line.timestamp}-${i}`}
-                className={`log-line${line.stream === "stderr" ? " log-stderr" : ""}`}
-              >
-                {line.line}
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
       <div className="details-section">
         <h3>{t("details.installation")}</h3>
         {instance.install_status === "installed" && (
@@ -902,89 +1120,147 @@ export function DetailsPanel({
         )}
       </div>
 
-      {!isVanilla && (
-        <div className="details-section">
-          <h3>
-            {t("details.loader_title", { loader: instance.loader_label })}
-          </h3>
-          {loaderInstalled && (
-            <div>
-              <p>
-                <span className="badge success">
-                  <CheckCircle2 size={13} /> {t("details.loader_installed")}
-                </span>{" "}
-                {t("details.loader_installed_note", {
-                  loader: instance.loader_label,
-                })}
-              </p>
-              <div className="modal-actions">
-                <Button
-                  size="small"
-                  onClick={handleRemoveLoader}
-                  disabled={busy || running}
-                >
-                  <Trash2 size={14} /> {t("details.remove_loader")}
-                </Button>
-              </div>
+      <div className="details-section">
+        <h3>
+          {instance.loader_type
+            ? t("details.loader_title", { loader: instance.loader_label })
+            : t("details.loader")}
+        </h3>
+        {loaderInstalled && !showLoaderChange && (
+          <div>
+            <p>
+              <span className="badge success">
+                <CheckCircle2 size={13} /> {t("details.loader_installed")}
+              </span>{" "}
+              {t("details.loader_installed_note", {
+                loader: instance.loader_label,
+              })}
+            </p>
+            <div className="modal-actions">
+              <Button
+                size="small"
+                onClick={handleRemoveLoader}
+                disabled={busy || running}
+              >
+                <Trash2 size={14} /> {t("details.remove_loader")}
+              </Button>
+              <Button
+                size="small"
+                onClick={() => setShowLoaderChange(true)}
+                disabled={busy || running || installing}
+              >
+                {t("details.loader_change_button")}
+              </Button>
             </div>
-          )}
-          {loaderInstalling && (
-            <div>
-              <p>
-                <span className="badge warning">
-                  {t("details.installing_loader")}
-                </span>{" "}
-                {loaderJob?.stage ?? t("details.preparing_install")}
-              </p>
-              <ProgressBar percent={loaderJob?.progress_percent ?? null} />
-              {loaderJob?.progress_percent !== undefined &&
-                loaderJob?.progress_percent !== null && (
-                  <p style={{ fontSize: 12 }}>
-                    {t("details.percent_done", {
-                      percent: Math.round(loaderJob.progress_percent),
-                    })}
-                  </p>
-                )}
-              <div className="modal-actions">
-                <Button
-                  size="small"
-                  onClick={handleCancelLoaderInstall}
-                  disabled={busy || !loaderJob}
-                >
-                  <X size={14} /> {t("details.cancel_loader_install")}
-                </Button>
-              </div>
+          </div>
+        )}
+        {loaderInstalling && (
+          <div>
+            <p>
+              <span className="badge warning">
+                {t("details.installing_loader")}
+              </span>{" "}
+              {loaderJob?.stage ?? t("details.preparing_install")}
+            </p>
+            <ProgressBar percent={loaderJob?.progress_percent ?? null} />
+            {loaderJob?.progress_percent !== undefined &&
+              loaderJob?.progress_percent !== null && (
+                <p style={{ fontSize: 12 }}>
+                  {t("details.percent_done", {
+                    percent: Math.round(loaderJob.progress_percent),
+                  })}
+                </p>
+              )}
+            <div className="modal-actions">
+              <Button
+                size="small"
+                onClick={handleCancelLoaderInstall}
+                disabled={busy || !loaderJob}
+              >
+                <X size={14} /> {t("details.cancel_loader_install")}
+              </Button>
             </div>
-          )}
-          {!loaderInstalling && !loaderInstalled && (
-            <div>
-              {instance.loader_install_status === "failed" &&
-                instance.loader_install_error && (
-                  <p
-                    style={{ color: "var(--error)", whiteSpace: "pre-wrap" }}
-                  >
-                    <AlertTriangle size={14} />{" "}
-                    {instance.loader_install_error}
-                  </p>
-                )}
+          </div>
+        )}
+        {loaderInstalled && showLoaderChange && !loaderInstalling && (
+          <div>
+            <p>
+              {t("details.loader_change_intro", {
+                loader: instance.loader_label,
+              })}
+            </p>
+            {loaderPicker}
+            <div className="modal-actions">
+              <Button
+                size="small"
+                variant="primary"
+                onClick={handleChangeLoader}
+                disabled={
+                  busy ||
+                  running ||
+                  !loaderKind ||
+                  !loaderVersion ||
+                  loaderVersionsStatus !== "ready"
+                }
+              >
+                {t("details.loader_change_button")}
+              </Button>
+              <Button
+                size="small"
+                onClick={() => setShowLoaderChange(false)}
+                disabled={busy}
+              >
+                {t("common.cancel")}
+              </Button>
+            </div>
+          </div>
+        )}
+        {!loaderInstalled && !loaderInstalling && (
+          <div>
+            {instance.loader_install_status === "failed" &&
+              instance.loader_install_error && (
+                <p
+                  style={{ color: "var(--error)", whiteSpace: "pre-wrap" }}
+                >
+                  <AlertTriangle size={14} />{" "}
+                  {instance.loader_install_error}
+                </p>
+              )}
+            {isVanilla ? (
+              <p>{t("details.loader_none")}</p>
+            ) : (
               <p>
                 {t("details.loader_not_installed_intro", {
                   loader: instance.loader_label,
                 })}
               </p>
-              {!installed && (
-                <p style={{ fontSize: 12 }}>
-                  {t("details.install_base_first")}
-                </p>
-              )}
-              <div className="modal-actions">
-                <Button
-                  variant="primary"
-                  onClick={handleInstallLoader}
-                  disabled={busy || !installed}
-                >
-                  <Download size={16} /> {t("details.install_loader")}
-                </Button>
+            )}
+            {isVanilla && (
+              <p style={{ fontSize: 12 }}>
+                {t("details.loader_add_intro")}
+              </p>
+            )}
+            {!installed && (
+              <p style={{ fontSize: 12 }}>
+                {t("details.install_base_first")}
+              </p>
+            )}
+            {loaderPicker}
+            <div className="modal-actions">
+              <Button
+                variant="primary"
+                onClick={handleInstallLoaderPicked}
+                disabled={
+                  busy ||
+                  !installed ||
+                  !loaderKind ||
+                  !loaderVersion ||
+                  loaderVersionsStatus !== "ready"
+                }
+              >
+                <Download size={16} /> {t("details.install_loader")}
+              </Button>
+              {!isVanilla && (
                 <Button
                   onClick={handleVerifyLoader}
                   disabled={busy || !installed}
@@ -992,11 +1268,113 @@ export function DetailsPanel({
                 >
                   {t("details.verify_loader")}
                 </Button>
-              </div>
+              )}
             </div>
-          )}
+          </div>
+        )}
+      </div>
+
+      <div className="details-section">
+        <h3>{t("details.game_version_section")}</h3>
+        <div className="details-row">
+          <span>
+            <Gamepad2 size={15} /> {t("details.game_version")}
+          </span>
+          <span>{instance.game_version}</span>
         </div>
-      )}
+        {!showVersionChange ? (
+          <div className="modal-actions">
+            <Button
+              size="small"
+              onClick={() => setShowVersionChange(true)}
+              disabled={busy || running || installing || loaderInstalling}
+            >
+              {t("details.game_version_change")}
+            </Button>
+          </div>
+        ) : (
+          <div>
+            <div className="form-field">
+              <label htmlFor="new-game-version">
+                {t("details.game_version_new_label")}
+              </label>
+              <select
+                id="new-game-version"
+                value={newGameVersion}
+                disabled={gameVersionsStatus !== "ready"}
+                onChange={(e) => setNewGameVersion(e.target.value)}
+              >
+                {gameVersionsStatus === "loading" && (
+                  <option value={newGameVersion}>
+                    {t("library.loading_versions")}
+                  </option>
+                )}
+                {gameVersionsStatus === "ready" && (
+                  <>
+                    <optgroup label={t("library.releases")}>
+                      {gameReleases.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.id}
+                        </option>
+                      ))}
+                    </optgroup>
+                    <optgroup label={t("library.snapshots")}>
+                      {gameSnapshots.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.id}
+                        </option>
+                      ))}
+                    </optgroup>
+                  </>
+                )}
+              </select>
+              {gameVersionsStatus === "error" && (
+                <p style={{ color: "var(--error)" }}>
+                  {t("library.load_versions_error", {
+                    error: gameVersionsError ?? "",
+                  })}{" "}
+                  <button
+                    type="button"
+                    className="link-button"
+                    onClick={() => void refreshGameVersions()}
+                  >
+                    {t("library.retry")}
+                  </button>
+                </p>
+              )}
+            </div>
+            <p style={{ fontSize: 12 }}>
+              {t("details.game_version_warning")}
+            </p>
+            {newGameVersion === instance.game_version && (
+              <p style={{ fontSize: 12 }}>
+                {t("details.game_version_same")}
+              </p>
+            )}
+            <div className="modal-actions">
+              <Button
+                size="small"
+                variant="primary"
+                onClick={handleChangeGameVersion}
+                disabled={
+                  busy ||
+                  !newGameVersion ||
+                  newGameVersion === instance.game_version
+                }
+              >
+                {t("details.game_version_confirm")}
+              </Button>
+              <Button
+                size="small"
+                onClick={() => setShowVersionChange(false)}
+                disabled={busy}
+              >
+                {t("common.cancel")}
+              </Button>
+            </div>
+          </div>
+        )}
+      </div>
 
       <div className="details-section">
         <h3>{t("details.java")}</h3>
