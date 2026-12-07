@@ -61,10 +61,19 @@ function setJsonVersion(relPath, version) {
 
 // Cargo.toml: só a linha `version` dentro de [workspace.package]
 // (o arquivo tem dezenas de `version = ...` de dependências).
+//
+// O checkout no Windows usa CRLF (sem .gitattributes, o git do
+// runner converte LF -> CRLF): partir só em "\n" deixaria um "\r"
+// no fim de cada linha e o regex da linha `version` (com `$` no
+// fim) não casaria — foi o que quebrou o build do Windows na
+// release (o do Linux, com LF, passava). Por isso o split aceita
+// "\r\n" e a escrita preserva o estilo de quebra original.
 function setCargoVersion(version) {
   const relPath = "Cargo.toml";
   const path = join(ROOT, relPath);
-  const lines = readFileSync(path, "utf8").split("\n");
+  const text = readFileSync(path, "utf8");
+  const newline = text.includes("\r\n") ? "\r\n" : "\n";
+  const lines = text.split(/\r?\n/);
   let section = "";
   let old = null;
   let changed = false;
@@ -84,7 +93,7 @@ function setCargoVersion(version) {
     }
   }
   if (!changed) fail("não achei `version` em [workspace.package] no Cargo.toml");
-  if (writeIfChanged(path, lines.join("\n"))) {
+  if (writeIfChanged(path, lines.join(newline))) {
     console.log(`${relPath}: ${old} -> ${version}`);
   } else {
     console.log(`${relPath}: já está em ${version}`);
