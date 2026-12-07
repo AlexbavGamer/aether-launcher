@@ -58,6 +58,7 @@ export const api = {
     invoke<void>("open_instance_folder", { id }),
   getDownloadJobs: () => invoke<JobDto[]>("get_download_jobs"),
   cancelJob: (id: string) => invoke<JobDto>("cancel_job", { id }),
+  clearFinishedJobs: () => invoke<number>("clear_finished_jobs"),
   getConfig: () => invoke<AppConfigDto>("get_config"),
   updateConfig: (input: UpdateAppConfigRequest) =>
     invoke<AppConfigDto>("update_config", { input }),

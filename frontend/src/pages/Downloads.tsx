@@ -11,6 +11,8 @@ export function Downloads() {
   const [status, setStatus] = useState<"loading" | "ready" | "error" | "empty">("loading");
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<"all" | "active" | "done">("all");
+  const [clearError, setClearError] = useState<string | null>(null);
+  const [clearBusy, setClearBusy] = useState(false);
 
   const counts = {
     all: jobs.length,
@@ -62,6 +64,22 @@ export function Downloads() {
     return () => unlistens.forEach((fn) => fn());
   }, [refresh]);
 
+  // Limpeza: remove os jobs terminados (concluídos, com falha
+  // ou cancelados) do histórico. Jobs ativos nunca são tocados.
+  async function handleClearFinished() {
+    if (counts.done === 0 || clearBusy) return;
+    setClearBusy(true);
+    setClearError(null);
+    try {
+      await api.clearFinishedJobs();
+      await refresh();
+    } catch (err) {
+      setClearError(invokeErrorMessage(err));
+    } finally {
+      setClearBusy(false);
+    }
+  }
+
   return (
     <div>
       <p>{t("downloads.title")}</p>
@@ -90,7 +108,19 @@ export function Downloads() {
           ))}
         </div>
         <Button onClick={refresh}>{t("downloads.refresh")}</Button>
+        <Button
+          onClick={() => void handleClearFinished()}
+          disabled={counts.done === 0 || clearBusy}
+          title={t("downloads.clear_finished_title")}
+        >
+          {t("downloads.clear_finished")} ({counts.done})
+        </Button>
       </div>
+      {clearError && (
+        <div className="card state-box error" role="alert">
+          {t("downloads.clear_error", { error: clearError })}
+        </div>
+      )}
       {status === "loading" && (
         <div className="grid" aria-label={t("downloads.loading_jobs_label")}>
           {Array.from({ length: 3 }).map((_, i) => (

@@ -490,6 +490,15 @@ pub async fn cancel_job(state: State<'_, AppState>, id: String) -> CmdResult<Job
     Ok(JobDto::from_job(&job))
 }
 
+/// Remove finished download jobs (completed, failed, cancelled)
+/// from the history. Active jobs are never touched. Returns how
+/// many jobs were removed.
+#[tauri::command]
+pub async fn clear_finished_jobs(state: State<'_, AppState>) -> CmdResult<u64> {
+    let removed = state.jobs.clear_finished().await.map_err(map_err)?;
+    Ok(removed as u64)
+}
+
 // ----------------------------------------------------------------
 // Fase 5 — Loaders (loader-manager).
 //

@@ -186,6 +186,7 @@ pub fn run() {
             commands::open_instance_folder,
             commands::get_download_jobs,
             commands::cancel_job,
+            commands::clear_finished_jobs,
             commands::get_game_versions,
             commands::install_vanilla,
             commands::change_game_version,

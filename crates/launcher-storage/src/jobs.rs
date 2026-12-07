@@ -179,6 +179,25 @@ fn state_str(state: JobState) -> &'static str {
     }
 }
 
+/// Delete every job in a terminal state (completed, failed,
+/// cancelled). Active jobs are never touched — the Downloads
+/// page's "clear finished" button uses this so the history can
+/// be tidied without cancelling anything in flight.
+/// Returns how many rows were removed.
+pub fn delete_finished(conn: &Connection) -> Result<usize> {
+    let deleted = conn
+        .execute(
+            "DELETE FROM download_jobs WHERE state IN (?1, ?2, ?3)",
+            params![
+                state_str(JobState::Completed),
+                state_str(JobState::Failed),
+                state_str(JobState::Cancelled),
+            ],
+        )
+        .map_err(|e| LauncherError::Storage(e.to_string()))?;
+    Ok(deleted)
+}
+
 /// Delete every job recorded for an instance, except the one
 /// doing the deleting (P-4: deleting an instance drops its
 /// history; the in-flight `DeleteInstance` job itself must
@@ -244,6 +263,29 @@ mod tests {
         )
         .unwrap();
         assert!(get(&conn, &job.id.to_string()).is_err());
+    }
+
+    #[test]
+    fn delete_finished_removes_only_terminal_jobs() {
+        let conn = crate::open_in_memory().unwrap();
+        let mut done = Job::new(JobType::Download, None, None);
+        done.state = JobState::Completed;
+        let mut failed = Job::new(JobType::Download, None, None);
+        failed.state = JobState::Failed;
+        let mut cancelled = Job::new(JobType::Download, None, None);
+        cancelled.state = JobState::Cancelled;
+        let mut running = Job::new(JobType::Download, None, None);
+        running.state = JobState::Running;
+        let queued = Job::new(JobType::Download, None, None);
+        for job in [&done, &failed, &cancelled, &running, &queued] {
+            insert(&conn, job).unwrap();
+        }
+        assert_eq!(delete_finished(&conn).unwrap(), 3);
+        let listed = list(&conn).unwrap();
+        assert_eq!(listed.len(), 2);
+        assert!(listed.iter().all(|j| !j.state.is_terminal()));
+        // Nothing left to delete the second time.
+        assert_eq!(delete_finished(&conn).unwrap(), 0);
     }
 
     #[test]

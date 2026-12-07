@@ -137,6 +137,15 @@ function LogViewer({
   // the list changes underneath.
   const selectedRef = useRef<string | null>(null);
 
+  // O visualizador do log (o <pre> rolável) e quantas linhas
+  // visíveis ele mostrava na última renderização — o efeito de
+  // auto-scroll abaixo compara os dois.
+  const viewerRef = useRef<HTMLPreElement>(null);
+  const shownRef = useRef<{ key: string | null; count: number }>({
+    key: null,
+    count: 0,
+  });
+
   // Callbacks em refs: os efeitos abaixo só dependem da lista
   // de arquivos, não da identidade das funções do pai.
   const loadContentRef = useRef(loadContent);
@@ -232,6 +241,25 @@ function LogViewer({
     [lines, query],
   );
   const visibleText = visibleLines.join("\n");
+
+  // Auto-scroll: quando chegam linhas novas no mesmo arquivo,
+  // o visualizador desce até o final para a linha mais recente
+  // ficar visível sem o usuário precisar rolar. Trocar de
+  // arquivo não rola (a leitura começa do topo) e com uma busca
+  // ativa o scroll não é forçado, para não atrapalhar quem está
+  // procurando algo no meio do log.
+  useEffect(() => {
+    const prev = shownRef.current;
+    if (prev.key !== selected) {
+      shownRef.current = { key: selected, count: visibleLines.length };
+      return;
+    }
+    if (visibleLines.length > prev.count && !query) {
+      const el = viewerRef.current;
+      if (el) el.scrollTop = el.scrollHeight;
+    }
+    shownRef.current = { key: selected, count: visibleLines.length };
+  }, [visibleLines.length, selected, query]);
 
   const selectedFile = files.find((f) => f.key === selected) ?? null;
 
@@ -405,7 +433,7 @@ function LogViewer({
                     {t("logs.truncated_note")}
                   </p>
                 )}
-                <pre className="game-log logs-viewer">
+                <pre ref={viewerRef} className="game-log logs-viewer">
                   {visibleText.length > 0
                     ? visibleText
                     : t("logs.no_lines_match")}

@@ -120,7 +120,7 @@ confirmação do CSP da skin no WebView real.
   `job-completed`, `job-failed`, `job-cancelled`, `instance-changed`.
 - Comandos Tauri (Fase 1): `get_instances`, `create_instance`,
   `rename_instance`, `delete_instance`, `get_download_jobs`,
-  `cancel_job` — com DTOs versionados (`api_version = 1`).
+  `cancel_job`, `clear_finished_jobs` — com DTOs versionados (`api_version = 1`).
 - Frontend seguindo o mockup oficial do usuário (ver
   `docs/14-ui-design-specification.md` no planejamento e a preview
   em `preview/preview-1672x941.png`): sidebar em português, hero,

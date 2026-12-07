@@ -174,6 +174,19 @@ impl JobManager {
         jobs
     }
 
+    /// Remove every finished job (completed, failed, cancelled)
+    /// from the registry and the database. Active jobs are
+    /// untouched. Returns how many were removed.
+    pub async fn clear_finished(&self) -> Result<usize> {
+        let conn = self.connect()?;
+        let removed = job_store::delete_finished(&conn)?;
+        if removed > 0 {
+            let mut jobs = self.jobs.write().await;
+            jobs.retain(|_, job| !job.state.is_terminal());
+        }
+        Ok(removed)
+    }
+
     pub async fn update_progress(&self, id: Uuid, progress: JobProgress) -> Result<Job> {
         let mut job = self.get(id).await?;
         if job.state.is_terminal() {
@@ -396,6 +409,52 @@ mod tests {
         assert_eq!(job.state, JobState::Queued);
         let job = manager.cancel(job.id).await.unwrap();
         assert_eq!(job.state, JobState::Cancelled);
+    }
+
+    #[tokio::test]
+    async fn clear_finished_removes_only_terminal_jobs() {
+        let db = tmp_db("clear-finished");
+        let manager = JobManager::with_noop_sink(db.clone()).unwrap();
+        let done = manager.create(JobType::Download, None, None).await.unwrap();
+        manager.complete(done.id).await.unwrap();
+        let failed = manager.create(JobType::Download, None, None).await.unwrap();
+        manager
+            .fail(
+                failed.id,
+                JobError {
+                    code: "boom".to_string(),
+                    message: "test failure".to_string(),
+                },
+            )
+            .await
+            .unwrap();
+        let running = manager.create(JobType::Download, None, None).await.unwrap();
+        manager
+            .update_progress(
+                running.id,
+                JobProgress {
+                    current: 1,
+                    total: None,
+                    unit: None,
+                    stage: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(manager.clear_finished().await.unwrap(), 2);
+        let listed = manager.list().await;
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, running.id);
+        assert_eq!(listed[0].state, JobState::Running);
+        // A reload from the database agrees: the finished jobs
+        // are gone for good, not just from memory. (The running
+        // job comes back as failed — it was interrupted by the
+        // restart — but it is still there.)
+        drop(manager);
+        let reloaded = JobManager::with_noop_sink(db).unwrap();
+        let listed = reloaded.list().await;
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, running.id);
     }
 
     #[tokio::test]
