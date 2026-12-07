@@ -1,0 +1,201 @@
+# Release do Aether Launcher: publica uma GitHub Release com os
+# binários (Windows + Linux) quando uma tag v0.1.* é criada, ou
+# manualmente (workflow_dispatch) como rascunho para revisão.
+#
+# A versão da release vem da TAG (v0.1.123 -> 0.1.123). Os arquivos
+# de versão commitados podem estar defasados (o script de auto-versão
+# muda os arquivos no disco sem commitar), então o workflow grava a
+# versão da tag com scripts/set-version.mjs antes de buildar.
+#
+# Cortar uma release: docs/RELEASING.md (ou release.bat no Windows).
+# Não há auto-updater: a release é só download manual dos binários.
+#
+# O workflow NÃO dispara em push comum na main — só tag e dispatch.
+
+name: Release
+
+on:
+  push:
+    tags:
+      - "v0.1.*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Versão da release (ex.: 0.1.123, sem o 'v')"
+        required: true
+        type: string
+      draft:
+        description: "Criar como rascunho (revisar antes de publicar)"
+        required: false
+        default: true
+        type: boolean
+      prerelease:
+        description: "Marcar como pré-release"
+        required: false
+        default: false
+        type: boolean
+
+# Leitura por padrão; só o job de release ganha escrita.
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Preparar versão
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      draft: ${{ steps.version.outputs.draft }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - name: Calcular versão e tag
+        id: version
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VERSION="${{ inputs.version }}"
+            DRAFT="${{ inputs.draft }}"
+            PRERELEASE="${{ inputs.prerelease }}"
+          else
+            VERSION="${GITHUB_REF_NAME#v}"
+            DRAFT="false"
+            PRERELEASE="false"
+          fi
+          if ! printf '%s' "$VERSION" | grep -Eq '^0\.1\.[0-9]+$'; then
+            echo "::error::Versão inválida: '$VERSION' (esperado 0.1.N)"
+            exit 1
+          fi
+          {
+            echo "version=$VERSION"
+            echo "tag=v$VERSION"
+            echo "draft=$DRAFT"
+            echo "prerelease=$PRERELEASE"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build (${{ matrix.os }})
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04]
+        include:
+          - os: windows-latest
+            artifact: aether-launcher-windows
+            bundles: nsis,msi
+            files: |
+              target/release/aether-launcher.exe
+              target/release/bundle/msi/*.msi
+              target/release/bundle/nsis/*-setup.exe
+          - os: ubuntu-24.04
+            artifact: aether-launcher-linux
+            bundles: deb,appimage
+            files: |
+              target/release/bundle/deb/*.deb
+              target/release/bundle/appimage/*.AppImage
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      # Mesmo passo do build.yml: sem as libs do sistema o
+      # `cargo tauri build` no Linux falha (webkitgtk etc.).
+      - name: Install Tauri system dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libgtk-3-dev libsoup-3.0-dev pkg-config patchelf
+
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --version "^2" --locked
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      # A tag manda: grava a versão da release nos arquivos de
+      # versão antes de buildar (o frontend injeta a versão do
+      # package.json no build e o Tauri grava a do tauri.conf.json
+      # no exe/instaladores).
+      - name: Set version from tag
+        run: node scripts/set-version.mjs "${{ needs.prepare.outputs.version }}"
+
+      - name: Build frontend
+        working-directory: frontend
+        run: npm run build
+
+      - name: Build Tauri app
+        working-directory: apps/desktop
+        # APPIMAGE_EXTRACT_AND_RUN=1: o linuxdeploy (que gera o
+        # AppImage) é ele próprio um AppImage e precisa montar via
+        # FUSE (/dev/fuse); em runners sem FUSE ele falha. Com a
+        # variável ele extrai e roda do disco em vez de montar.
+        # No Windows a variável não faz nada.
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: cargo tauri build --bundles ${{ matrix.bundles }}
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          if-no-files-found: error
+          path: ${{ matrix.files }}
+
+  release:
+    name: Publicar release
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download Windows artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: aether-launcher-windows
+          path: artifacts/windows
+
+      - name: Download Linux artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: aether-launcher-linux
+          path: artifacts/linux
+
+      # Cria a release na tag (se a tag ainda não existir — caso do
+      # dispatch manual — a API do GitHub a cria no commit atual).
+      # As notas são geradas pelo GitHub a partir dos commits
+      # (generate_release_notes); nada de changelog inventado.
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: Aether Launcher ${{ needs.prepare.outputs.tag }}
+          draft: ${{ needs.prepare.outputs.draft }}
+          prerelease: ${{ needs.prepare.outputs.prerelease }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            artifacts/windows/**/aether-launcher.exe
+            artifacts/windows/**/*.msi
+            artifacts/windows/**/*-setup.exe
+            artifacts/linux/**/*.deb
+            artifacts/linux/**/*.AppImage
