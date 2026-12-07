@@ -3,7 +3,7 @@
 //! The Prism Meta is a public, free metadata service that
 //! publishes ready-made version data for Forge (`net.minecraftforge`)
 //! and NeoForge (`net.neoforged`): a version index per package and
-//! one version JSON per loader version. Aether installs from it
+//! one version JSON per loader version. Stratus installs from it
 //! the same way it installs Fabric/Quilt from their meta APIs:
 //! download the version JSON, download each library it lists
 //! (SHA-1/size verified), write the profile, validate, promote.
@@ -12,7 +12,7 @@
 //! `forgewrapper` for the full protocol. In short: its
 //! `mainClass` is ForgeWrapper's launch class, its `libraries`
 //! are the install classpath, and its `mavenFiles` are the
-//! installer jar plus the installer tooling. Aether downloads
+//! installer jar plus the installer tooling. Stratus downloads
 //! both lists (hash/size verified) and launches the game
 //! *through* the ForgeWrapper, which runs the Forge installer's
 //! own code at first launch. The official standalone installer
@@ -122,7 +122,7 @@
 //! install fails honestly (`Network` / `NotFound`); there is no
 //! installer fallback and no data is invented.
 //!
-//! The Prism Meta is a third-party dependency: Aether trusts it
+//! The Prism Meta is a third-party dependency: Stratus trusts it
 //! for version data, but every library is still verified by
 //! SHA-1/size against what the Meta itself publishes before it
 //! is promoted.
@@ -218,7 +218,7 @@ struct MetaUid {
     uid: String,
 }
 
-/// A Prism Meta version document. Only the fields Aether maps.
+/// A Prism Meta version document. Only the fields Stratus maps.
 /// Unknown fields are ignored.
 #[derive(Debug, Deserialize)]
 struct MetaVersion {

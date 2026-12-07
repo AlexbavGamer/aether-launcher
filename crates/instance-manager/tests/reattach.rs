@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 fn setup(name: &str) -> (PathBuf, InstanceManager) {
     let root =
-        std::env::temp_dir().join(format!("aether-reattach-it-{name}-{}", std::process::id()));
+        std::env::temp_dir().join(format!("stratus-reattach-it-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let config = AppConfig {
@@ -163,7 +163,7 @@ async fn reattach_drops_stale_records() {
         "instance_id": instance.id,
         "pid": u32::MAX,
         "java_executable": "/usr/bin/java",
-        "game_dir": "/tmp/aether-no-such-game",
+        "game_dir": "/tmp/stratus-no-such-game",
         "started_at_unix": 1,
     });
     std::fs::write(
@@ -177,7 +177,7 @@ async fn reattach_drops_stale_records() {
         "instance_id": ghost,
         "pid": 1234,
         "java_executable": "/usr/bin/java",
-        "game_dir": "/tmp/aether-no-such-game",
+        "game_dir": "/tmp/stratus-no-such-game",
         "started_at_unix": 1,
     });
     std::fs::write(

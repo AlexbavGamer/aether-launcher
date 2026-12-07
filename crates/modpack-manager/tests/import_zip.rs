@@ -46,7 +46,7 @@ async fn inspect_extract_and_resolve_a_mrpack() {
     assert_eq!(inspected.manifest.game_version, "1.21.1");
     assert_eq!(inspected.manifest.files.len(), 1);
 
-    let dir = std::env::temp_dir().join("aether-modpack-integration-test");
+    let dir = std::env::temp_dir().join("stratus-modpack-integration-test");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let extracted =

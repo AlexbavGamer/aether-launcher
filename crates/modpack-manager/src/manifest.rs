@@ -579,7 +579,7 @@ fn is_md5(value: &str) -> bool {
 
 /// Map a loader name (`forge`, `neoforge`, `fabric`,
 /// `quilt`) + version to a `Loader`; anything else (or an
-/// empty version) is not a loader Aether can install.
+/// empty version) is not a loader Stratus can install.
 fn loader_from_name(name: &str, version: &str) -> Option<Loader> {
     let kind = match name.trim().to_ascii_lowercase().as_str() {
         "forge" => LoaderType::Forge,
@@ -932,7 +932,7 @@ struct TechnicMod {
 /// The loader comes from the build's `forge` field when
 /// present, otherwise from the version of the mod named
 /// exactly `forge`; that mod is never installed as a file
-/// (it *is* the loader, installed through Aether's Forge
+/// (it *is* the loader, installed through Stratus's Forge
 /// installer). Each remaining mod is a ZIP downloaded to
 /// `mods/` and extracted into the game directory at install
 /// time. Hashes are MD5 only.

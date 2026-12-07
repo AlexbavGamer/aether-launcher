@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, onAetherEvent } from "../services/tauri";
+import { api, onStratusEvent } from "../services/tauri";
 import type {
   GameExitedEvent,
   GameLogDto,
@@ -60,7 +60,7 @@ export function useLaunch(instanceId: string | null) {
       });
     void refreshStatus();
     const unlistens: Array<() => void> = [];
-    void onAetherEvent("game-log", (payload) => {
+    void onStratusEvent("game-log", (payload) => {
       const event = payload as GameLogEvent;
       if (event.instance_id !== instanceIdRef.current) return;
       setLines((prev) => [
@@ -73,7 +73,7 @@ export function useLaunch(instanceId: string | null) {
         },
       ]);
     }).then((fn) => unlistens.push(fn));
-    void onAetherEvent("game-exited", (payload) => {
+    void onStratusEvent("game-exited", (payload) => {
       const event = payload as GameExitedEvent;
       if (event.instance_id !== instanceIdRef.current) return;
       setRunning(false);
@@ -82,7 +82,7 @@ export function useLaunch(instanceId: string | null) {
     }).then((fn) => unlistens.push(fn));
     // A launch job completing/failing also settles the state.
     for (const name of ["job-completed", "job-failed", "job-cancelled"]) {
-      void onAetherEvent(name, () => void refreshStatus()).then((fn) =>
+      void onStratusEvent(name, () => void refreshStatus()).then((fn) =>
         unlistens.push(fn),
       );
     }

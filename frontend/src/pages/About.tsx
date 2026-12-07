@@ -18,7 +18,7 @@ export function About() {
     <div>
       <p>{t("about.title")}</p>
       <div className="card" style={{ marginTop: 20 }}>
-        <h2>Aether Launcher</h2>
+        <h2>Stratus Launcher</h2>
         <p>{t("about.version", { version: APP_VERSION })}</p>
         {APP_COMMIT !== "unknown" && commitDate !== null && (
           <p>{t("about.build_info", { commit: APP_COMMIT, date: commitDate })}</p>

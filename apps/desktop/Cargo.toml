@@ -1,17 +1,17 @@
 [package]
-name = "aether-launcher-desktop"
+name = "stratus-launcher-desktop"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Aether Launcher desktop app (Tauri 2)"
+description = "Stratus Launcher desktop app (Tauri 2)"
 
 [lib]
-name = "aether_launcher_desktop_lib"
+name = "stratus_launcher_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [[bin]]
-name = "aether-launcher"
+name = "stratus-launcher"
 path = "src/main.rs"
 
 [build-dependencies]

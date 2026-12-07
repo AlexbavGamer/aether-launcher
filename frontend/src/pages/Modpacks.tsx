@@ -30,7 +30,7 @@ import { useTranslation } from "../i18n";
 type Provider = ModpackProvider;
 /// Export is only supported in the Modrinth (.mrpack) and
 /// CurseForge formats — ATLauncher, FTB and Technic publish
-/// no export format Aether can write.
+/// no export format Stratus can write.
 type ExportProvider = "modrinth" | "curseforge";
 type ListStatus = "loading" | "ready" | "error" | "empty";
 
@@ -76,7 +76,7 @@ export function Modpacks() {
   const [exportMessage, setExportMessage] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
 
-  // Importar por código ou link aether://.
+  // Importar por código ou link stratus://.
   const [shareCode, setShareCode] = useState("");
   const [shareCodeName, setShareCodeName] = useState("");
   const [shareCodeMessage, setShareCodeMessage] = useState<string | null>(null);
@@ -447,7 +447,7 @@ export function Modpacks() {
         <h2>{t("modpacks.share_title")}</h2>
         <p>
           {t("modpacks.share_before")}
-          <code>aether://modpack?code=…</code>
+          <code>stratus://modpack?code=…</code>
           {t("modpacks.share_middle")}
           <strong>{t("modpacks.share_strong")}</strong>
           {t("modpacks.share_after")}
@@ -559,9 +559,9 @@ export function Modpacks() {
         <h2>{t("modpacks.import_code_title")}</h2>
         <p>
           {t("modpacks.import_code_before")}
-          <code>AETHER1-…</code>
+          <code>STRATUS1-…</code>
           {t("modpacks.import_code_middle")}
-          <code>aether://modpack?code=…</code>
+          <code>stratus://modpack?code=…</code>
           {t("modpacks.import_code_after")}
         </p>
         <form onSubmit={handleImportShareCode}>

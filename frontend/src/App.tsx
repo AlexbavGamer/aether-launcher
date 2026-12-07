@@ -18,7 +18,7 @@ type Theme = "dark" | "light";
 
 function initialTheme(): Theme {
   try {
-    return window.localStorage.getItem("aether-theme") === "light"
+    return window.localStorage.getItem("stratus-theme") === "light"
       ? "light"
       : "dark";
   } catch {
@@ -66,7 +66,7 @@ export default function App() {
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     try {
-      window.localStorage.setItem("aether-theme", theme);
+      window.localStorage.setItem("stratus-theme", theme);
     } catch {
       // Theme preference is best-effort.
     }
@@ -77,9 +77,9 @@ export default function App() {
   // the state above, which this effect persists.
   useEffect(() => {
     const onThemeChanged = () => setTheme(initialTheme());
-    window.addEventListener("aether-theme-changed", onThemeChanged);
+    window.addEventListener("stratus-theme-changed", onThemeChanged);
     return () =>
-      window.removeEventListener("aether-theme-changed", onThemeChanged);
+      window.removeEventListener("stratus-theme-changed", onThemeChanged);
   }, []);
 
   // Keep the selected instance in sync when the list reloads.

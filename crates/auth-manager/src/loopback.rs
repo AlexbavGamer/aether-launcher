@@ -388,21 +388,21 @@ fn html_escape(text: &str) -> String {
     out
 }
 
-const SUCCESS_PAGE: &str = "<!DOCTYPE html><html lang=\"pt-BR\"><head><meta charset=\"utf-8\"><title>Login concluído — Aether Launcher</title></head><body style=\"font-family: sans-serif; max-width: 560px; margin: 4em auto; padding: 0 1em; color: #222;\"><h1>Login concluído</h1><p>A sua conta Microsoft foi autorizada. Você já pode voltar ao Aether Launcher — a conta aparece na tela de Contas.</p><p>Pode fechar esta aba.</p></body></html>";
+const SUCCESS_PAGE: &str = "<!DOCTYPE html><html lang=\"pt-BR\"><head><meta charset=\"utf-8\"><title>Login concluído — Stratus Launcher</title></head><body style=\"font-family: sans-serif; max-width: 560px; margin: 4em auto; padding: 0 1em; color: #222;\"><h1>Login concluído</h1><p>A sua conta Microsoft foi autorizada. Você já pode voltar ao Stratus Launcher — a conta aparece na tela de Contas.</p><p>Pode fechar esta aba.</p></body></html>";
 
-const ERROR_PAGE_GENERIC: &str = "<!DOCTYPE html><html lang=\"pt-BR\"><head><meta charset=\"utf-8\"><title>Login não concluído — Aether Launcher</title></head><body style=\"font-family: sans-serif; max-width: 560px; margin: 4em auto; padding: 0 1em; color: #222;\"><h1>Não foi possível concluir o login</h1><p>Volte ao Aether Launcher e tente de novo.</p></body></html>";
+const ERROR_PAGE_GENERIC: &str = "<!DOCTYPE html><html lang=\"pt-BR\"><head><meta charset=\"utf-8\"><title>Login não concluído — Stratus Launcher</title></head><body style=\"font-family: sans-serif; max-width: 560px; margin: 4em auto; padding: 0 1em; color: #222;\"><h1>Não foi possível concluir o login</h1><p>Volte ao Stratus Launcher e tente de novo.</p></body></html>";
 
-const ERROR_PAGE_NOT_CALLBACK: &str = "<!DOCTYPE html><html lang=\"pt-BR\"><head><meta charset=\"utf-8\"><title>Login não concluído — Aether Launcher</title></head><body style=\"font-family: sans-serif; max-width: 560px; margin: 4em auto; padding: 0 1em; color: #222;\"><h1>Não foi possível concluir o login</h1><p>Este endereço não trouxe o retorno esperado do login. Volte ao Aether Launcher e tente de novo.</p></body></html>";
+const ERROR_PAGE_NOT_CALLBACK: &str = "<!DOCTYPE html><html lang=\"pt-BR\"><head><meta charset=\"utf-8\"><title>Login não concluído — Stratus Launcher</title></head><body style=\"font-family: sans-serif; max-width: 560px; margin: 4em auto; padding: 0 1em; color: #222;\"><h1>Não foi possível concluir o login</h1><p>Este endereço não trouxe o retorno esperado do login. Volte ao Stratus Launcher e tente de novo.</p></body></html>";
 
-const ERROR_PAGE_WRONG_STATE: &str = "<!DOCTYPE html><html lang=\"pt-BR\"><head><meta charset=\"utf-8\"><title>Login não concluído — Aether Launcher</title></head><body style=\"font-family: sans-serif; max-width: 560px; margin: 4em auto; padding: 0 1em; color: #222;\"><h1>Não foi possível concluir o login</h1><p>Este retorno não pertence ao login em andamento. Volte ao Aether Launcher e tente de novo.</p></body></html>";
+const ERROR_PAGE_WRONG_STATE: &str = "<!DOCTYPE html><html lang=\"pt-BR\"><head><meta charset=\"utf-8\"><title>Login não concluído — Stratus Launcher</title></head><body style=\"font-family: sans-serif; max-width: 560px; margin: 4em auto; padding: 0 1em; color: #222;\"><h1>Não foi possível concluir o login</h1><p>Este retorno não pertence ao login em andamento. Volte ao Stratus Launcher e tente de novo.</p></body></html>";
 
-const ERROR_PAGE_NOT_LOCAL: &str = "<!DOCTYPE html><html lang=\"pt-BR\"><head><meta charset=\"utf-8\"><title>Login não concluído — Aether Launcher</title></head><body style=\"font-family: sans-serif; max-width: 560px; margin: 4em auto; padding: 0 1em; color: #222;\"><h1>Não foi possível concluir o login</h1><p>Este login só aceita retornos do próprio computador.</p></body></html>";
+const ERROR_PAGE_NOT_LOCAL: &str = "<!DOCTYPE html><html lang=\"pt-BR\"><head><meta charset=\"utf-8\"><title>Login não concluído — Stratus Launcher</title></head><body style=\"font-family: sans-serif; max-width: 560px; margin: 4em auto; padding: 0 1em; color: #222;\"><h1>Não foi possível concluir o login</h1><p>Este login só aceita retornos do próprio computador.</p></body></html>";
 
 /// Error page for an OAuth error redirect. Shows only the error
 /// code Microsoft returned — never a token or a code.
 fn error_page(error: &str) -> String {
     format!(
-        "<!DOCTYPE html><html lang=\"pt-BR\"><head><meta charset=\"utf-8\"><title>Login não concluído — Aether Launcher</title></head><body style=\"font-family: sans-serif; max-width: 560px; margin: 4em auto; padding: 0 1em; color: #222;\"><h1>Não foi possível concluir o login</h1><p>A Microsoft recusou a autorização ({}). Volte ao Aether Launcher e tente de novo.</p></body></html>",
+        "<!DOCTYPE html><html lang=\"pt-BR\"><head><meta charset=\"utf-8\"><title>Login não concluído — Stratus Launcher</title></head><body style=\"font-family: sans-serif; max-width: 560px; margin: 4em auto; padding: 0 1em; color: #222;\"><h1>Não foi possível concluir o login</h1><p>A Microsoft recusou a autorização ({}). Volte ao Stratus Launcher e tente de novo.</p></body></html>",
         html_escape(error)
     )
 }

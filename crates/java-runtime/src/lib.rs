@@ -6,7 +6,7 @@
 //! `https://launchermeta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json`
 //! (verified against the live index; the per-release manifests
 //! live on `piston-meta.mojang.com` and the files on
-//! `piston-data.mojang.com`). Aether downloads the runtime a
+//! `piston-data.mojang.com`). Stratus downloads the runtime a
 //! Minecraft version asks for (`javaVersion.component`, e.g.
 //! `java-runtime-gamma` for Java 17) instead of requiring the
 //! user to install a JDK by hand.

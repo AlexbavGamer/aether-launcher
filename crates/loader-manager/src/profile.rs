@@ -13,7 +13,7 @@
 //! - Forge/NeoForge Prism Meta documents: the `mavenFiles`
 //!   (installer jar + installer tooling) are parsed by `meta.rs`
 //!   into `LoaderProfile::maven_files` — and read back here
-//!   from a profile Aether itself persisted, so
+//!   from a profile Stratus itself persisted, so
 //!   `verify_loader_install` can check them from disk. Classic
 //!   (pre-1.13) Meta documents carry `+tweakers` instead — the
 //!   LaunchWrapper tweak classes, carried into
@@ -37,7 +37,7 @@ use crate::maven::{maven_path, maven_url};
 use crate::model::LoaderProfile;
 
 /// Raw profile JSON, as served by a loader. Only the fields
-/// Aether needs; unknown fields are ignored.
+/// Stratus needs; unknown fields are ignored.
 #[derive(Debug, Deserialize)]
 struct RawProfile {
     #[serde(default)]
@@ -54,7 +54,7 @@ struct RawProfile {
     /// pre-1.13). Absent in every other profile shape.
     #[serde(rename = "+tweakers", default)]
     tweakers: Vec<String>,
-    /// Installer files of a profile Aether itself persisted
+    /// Installer files of a profile Stratus itself persisted
     /// (`mavenFiles` — Forge/NeoForge only). Absent in profiles
     /// from the loaders themselves (Fabric/Quilt, the official
     /// installer), which never carry it.
@@ -117,7 +117,7 @@ pub fn parse_loader_profile(text: &str, allow_insecure: bool) -> Result<LoaderPr
     for raw_library in &raw.libraries {
         libraries.push(normalize_library(raw_library, allow_insecure)?);
     }
-    // Installer files of a profile Aether itself persisted
+    // Installer files of a profile Stratus itself persisted
     // (Forge/NeoForge only): normalized the same way as the
     // libraries, so a persisted profile round-trips with its
     // `mavenFiles` intact and `verify_loader_install` can check
@@ -406,7 +406,7 @@ mod tests {
 
     #[test]
     fn persisted_maven_files_round_trip() {
-        // A profile Aether itself persisted carries `mavenFiles`
+        // A profile Stratus itself persisted carries `mavenFiles`
         // (installer jar + the `@zip` processor input); parsing
         // it back must keep them, so `verify_loader_install`
         // can check them from disk.

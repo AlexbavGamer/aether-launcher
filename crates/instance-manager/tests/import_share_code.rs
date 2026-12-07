@@ -4,7 +4,7 @@
 //! pack's own files served locally — no Mojang, no Modrinth,
 //! no CurseForge, no full game download).
 //!
-//! Covers: import from a raw code and from an `aether://` link,
+//! Covers: import from a raw code and from an `stratus://` link,
 //! an invalid code creating no instance, the export ->
 //! generate-code -> import round-trip preserving game version,
 //! loader and files (and proving the code carries no
@@ -192,7 +192,7 @@ fn build_vanilla_fixtures(server: &FixtureServer) {
 }
 
 async fn setup(name: &str, server: &FixtureServer) -> (std::path::PathBuf, InstanceManager) {
-    let root = std::env::temp_dir().join(format!("aether-share-code-it-{name}"));
+    let root = std::env::temp_dir().join(format!("stratus-share-code-it-{name}"));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let config = AppConfig {
@@ -314,7 +314,7 @@ async fn import_from_share_code_happy_path() {
     assert_eq!(record.files.len(), 1);
     assert!(record.unavailable.is_empty());
 
-    // The same code also imports from its aether:// link form.
+    // The same code also imports from its stratus:// link form.
     let link = modpack_manager::share_link(&code);
     let job = manager
         .import_modpack_from_code(&link, Some("Shared Pack 2".to_string()))
@@ -339,9 +339,9 @@ async fn invalid_share_code_creates_no_instance() {
     let truncated = &code[..code.len() / 2];
     for bad in [
         truncated.to_string(),
-        "AETHER2-AAAA".to_string(),
+        "STRATUS2-AAAA".to_string(),
         "not-a-code".to_string(),
-        "aether://modpack?code=".to_string(),
+        "stratus://modpack?code=".to_string(),
     ] {
         let result = manager.import_modpack_from_code(&bad, None).await;
         assert!(result.is_err(), "code {bad:?} must be rejected");

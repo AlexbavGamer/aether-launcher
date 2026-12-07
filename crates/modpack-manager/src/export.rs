@@ -134,7 +134,7 @@ pub fn build_curseforge_export(
         "manifestVersion": 1,
         "name": name,
         "version": version,
-        "author": "Aether Launcher",
+        "author": "Stratus Launcher",
         "files": files_json,
         "overrides": "overrides",
     });
@@ -370,7 +370,7 @@ mod tests {
 
     #[test]
     fn modrinth_export_references_files_and_skips_unresolvable() {
-        let dir = std::env::temp_dir().join("aether-modpack-export-test");
+        let dir = std::env::temp_dir().join("stratus-modpack-export-test");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("config")).unwrap();
         std::fs::write(dir.join("config/test.cfg"), b"key=value").unwrap();
@@ -398,7 +398,7 @@ mod tests {
 
     #[test]
     fn curseforge_export_round_trips() {
-        let dir = std::env::temp_dir().join("aether-modpack-export-cf-test");
+        let dir = std::env::temp_dir().join("stratus-modpack-export-cf-test");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let outcome = build_curseforge_export(&dir, &record(), "Test Pack", "1.0.0").unwrap();

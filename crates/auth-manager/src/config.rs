@@ -10,7 +10,7 @@
 //! Mobile and desktop applications, and Entra accepts any
 //! ephemeral port for a `http://localhost` loopback redirect.
 
-/// Application (client) ID of the Aether Launcher app registered
+/// Application (client) ID of the Stratus Launcher app registered
 /// in Microsoft Entra (personal accounts only). Public identifier,
 /// not a secret. Configurable per-installation through
 /// `AppConfig.auth.microsoft_client_id` if the app is ever
@@ -79,7 +79,7 @@ pub const SCOPE: &str = "XboxLive.signin offline_access";
 pub const MINECRAFT_API_APPROVAL_URL: &str = "https://aka.ms/mce-reviewappid";
 
 /// Service name used for the OS secure storage entries.
-pub const KEYRING_SERVICE: &str = "aether-launcher";
+pub const KEYRING_SERVICE: &str = "stratus-launcher";
 
 /// Endpoints + client identity for one auth flow. Everything has a
 /// fixed default; tests point the URLs at a local fixture server.

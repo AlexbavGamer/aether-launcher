@@ -62,7 +62,7 @@ fn fake_java(dir: &Path) -> PathBuf {
 /// orphan is still alive, so fixed `/tmp` paths would collide.
 fn fresh_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
-        "aether-launch-it-{name}-{}-{}",
+        "stratus-launch-it-{name}-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

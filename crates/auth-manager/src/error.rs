@@ -23,7 +23,7 @@ pub enum AuthError {
     Xbox(String),
 
     #[error(
-        "minecraft_not_approved: o app Aether Launcher ainda não foi aprovado pela Microsoft/Mojang para a API do Minecraft, então api.minecraftservices.com respondeu 403. Isso não é um erro do launcher: solicite a aprovação em {MINECRAFT_API_APPROVAL_URL} e tente de novo depois que ela for concedida."
+        "minecraft_not_approved: o app Stratus Launcher ainda não foi aprovado pela Microsoft/Mojang para a API do Minecraft, então api.minecraftservices.com respondeu 403. Isso não é um erro do launcher: solicite a aprovação em {MINECRAFT_API_APPROVAL_URL} e tente de novo depois que ela for concedida."
     )]
     MinecraftNotApproved,
 

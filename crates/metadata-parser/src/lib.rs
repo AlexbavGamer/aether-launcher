@@ -148,7 +148,7 @@ pub enum RuleAction {
 }
 
 /// OS condition of a rule. `version` is a regex over the OS version
-/// string; Aether does not evaluate it (see `rule_applies`).
+/// string; Stratus does not evaluate it (see `rule_applies`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OsRule {
     #[serde(default)]
@@ -260,18 +260,18 @@ pub struct VersionJson {
 /// a real version JSON (1.21.1, 26.3 and 26.4-rc-1 all carry
 /// 21; 1.8.9 carries 14 — verified live 2026-12-06). The
 /// number is the official launcher's own versioning: a version
-/// JSON asks for the launcher features it needs. Aether has no
+/// JSON asks for the launcher features it needs. Stratus has no
 /// equivalent number, so this is a warning threshold, never a
-/// gate: when a version asks for more than Aether is known to
+/// gate: when a version asks for more than Stratus is known to
 /// support, the launch still proceeds (older launchers usually
 /// still work — Prism declares 18 and launches versions that
 /// ask for 21), but the user gets a clear warning in the log
-/// instead of a mysterious failure. Bump this when Aether
+/// instead of a mysterious failure. Bump this when Stratus
 /// gains support for the newer launcher features.
 pub const MAX_SUPPORTED_MINIMUM_LAUNCHER_VERSION: u32 = 21;
 
 /// Warn (never block) when a version JSON asks for a launcher
-/// newer than Aether is known to support. Returns `None` when
+/// newer than Stratus is known to support. Returns `None` when
 /// the field is absent or within the supported range.
 pub fn minimum_launcher_version_warning(version: &VersionJson) -> Option<String> {
     let required = version.minimum_launcher_version?;
@@ -279,7 +279,7 @@ pub fn minimum_launcher_version_warning(version: &VersionJson) -> Option<String>
         return None;
     }
     Some(format!(
-        "a versão {} pede um launcher mais novo (minimumLauncherVersion {required}; o Aether suporta até {MAX_SUPPORTED_MINIMUM_LAUNCHER_VERSION}) — tentando abrir mesmo assim, mas pode falhar; atualize o Aether",
+        "a versão {} pede um launcher mais novo (minimumLauncherVersion {required}; o Stratus suporta até {MAX_SUPPORTED_MINIMUM_LAUNCHER_VERSION}) — tentando abrir mesmo assim, mas pode falhar; atualize o Stratus",
         version.id
     ))
 }
@@ -464,10 +464,10 @@ pub fn parse_library_name(name: &str) -> Option<(String, String, String)> {
 
 /// Does this rule apply to the platform? An OS condition that names
 /// an unknown OS never matches. An `os.version` regex is not
-/// evaluated — Aether has no reliable OS-version string on every
+/// evaluated — Stratus has no reliable OS-version string on every
 /// platform — so a rule that *only* constrains by version is treated
 /// as not applying, and the evaluation falls through to the next
-/// rule. Feature conditions are never satisfied (Aether has no demo
+/// rule. Feature conditions are never satisfied (Stratus has no demo
 /// user / custom resolution features), so a rule guarded by features
 /// does not apply.
 pub fn rule_applies(rule: &Rule, platform: Platform) -> bool {

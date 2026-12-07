@@ -274,7 +274,7 @@ impl InstanceManager {
     }
 
     /// Import a modpack from a share code (or an
-    /// `aether://modpack?code=...` link) into a new instance.
+    /// `stratus://modpack?code=...` link) into a new instance.
     /// The code is fully validated before any instance is
     /// created, so an invalid code leaves no orphan instance
     /// behind. The import then follows the same
@@ -603,7 +603,7 @@ impl InstanceManager {
                     .map_err(modpack_err)?
             }
             // ATLauncher, FTB and Technic publish no export
-            // format Aether can write (their packs are defined
+            // format Stratus can write (their packs are defined
             // by a server-side manifest, not by a ZIP the
             // launcher assembles). Say so honestly instead of
             // writing a file another launcher cannot read.

@@ -217,7 +217,7 @@ fn build_fixtures(
 }
 
 async fn setup(name: &str, server: &FixtureServer) -> (std::path::PathBuf, InstanceManager) {
-    let root = std::env::temp_dir().join(format!("aether-install-it-{name}"));
+    let root = std::env::temp_dir().join(format!("stratus-install-it-{name}"));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let config = AppConfig {
@@ -488,7 +488,7 @@ async fn install_vanilla_allows_loader_instances() {
 #[tokio::test]
 #[ignore]
 async fn install_real_1_21_1() {
-    let root = std::env::temp_dir().join("aether-install-real-1-21-1");
+    let root = std::env::temp_dir().join("stratus-install-real-1-21-1");
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let config = AppConfig {

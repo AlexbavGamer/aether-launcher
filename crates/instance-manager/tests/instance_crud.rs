@@ -15,7 +15,7 @@ use uuid::Uuid;
 fn test_setup(name: &str) -> (std::path::PathBuf, InstanceManager) {
     // Use a plain temp path under the OS temp dir; each test
     // removes it at the end.
-    let root = std::env::temp_dir().join(format!("aether-it-{name}"));
+    let root = std::env::temp_dir().join(format!("stratus-it-{name}"));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let config = AppConfig {
@@ -153,7 +153,7 @@ async fn validation_rejects_bad_input() {
 async fn create_instance_uses_live_config_memory_defaults() {
     // Custom setup: the config carries 1024/2048 instead of the
     // 512/4096 defaults.
-    let root = std::env::temp_dir().join("aether-it-memory-defaults");
+    let root = std::env::temp_dir().join("stratus-it-memory-defaults");
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let mut config = AppConfig {

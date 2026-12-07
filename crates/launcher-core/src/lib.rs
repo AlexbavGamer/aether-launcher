@@ -1,4 +1,4 @@
-//! Common domain types for Aether Launcher.
+//! Common domain types for Stratus Launcher.
 //!
 //! This crate has no dependency on Tauri, the frontend, the filesystem
 //! layout of a platform, or any external provider. It only defines the
@@ -18,7 +18,7 @@ pub mod server;
 pub use atomic::atomic_write;
 pub use crash_log::{MAX_LOG_FILE_BYTES, RotatingFileWriter, install_panic_hook, logs_dir};
 pub use error::{LauncherError, Result};
-pub use events::{AetherEvent, EventPayload, InstanceChange};
+pub use events::{EventPayload, InstanceChange, StratusEvent};
 pub use instance::{
     InstallStatus, Instance, Loader, LoaderType, ModpackInfo, Resolution, is_valid_game_version,
 };

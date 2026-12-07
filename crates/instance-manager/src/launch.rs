@@ -72,7 +72,7 @@ pub fn new_launch_registry() -> LaunchRegistry {
 }
 
 impl InstanceManager {
-    /// Runtimes Aether downloaded from Mojang into
+    /// Runtimes Stratus downloaded from Mojang into
     /// `<data-root>/java/<component>/<version>/`. Never fails: no
     /// downloaded runtime is an empty list.
     pub fn list_java_runtimes(&self) -> Vec<InstalledRuntime> {
@@ -333,7 +333,7 @@ impl InstanceManager {
             }
         }
         // G7: warn (never block) when the version asks for a
-        // launcher newer than Aether is known to support.
+        // launcher newer than Stratus is known to support.
         if let Some(warning) = minimum_launcher_version_warning(version) {
             warn!(instance_id = %id, "{warning}");
         }
@@ -779,7 +779,7 @@ impl InstanceManager {
         }
         let Some(component) = runtime_component_for_version(version, required_major) else {
             return Err(LauncherError::validation(format!(
-                "o Aether não conhece um runtime Java da Mojang para o Java {required_major} \
+                "o Stratus não conhece um runtime Java da Mojang para o Java {required_major} \
                  exigido por esta versão"
             )));
         };
@@ -905,7 +905,7 @@ mod tests {
     /// real Java). Mirrors the integration-test setup in
     /// `tests/install_java_runtime.rs`.
     fn test_manager(name: &str) -> (PathBuf, InstanceManager) {
-        let root = std::env::temp_dir().join(format!("aether-launch-java-test-{name}"));
+        let root = std::env::temp_dir().join(format!("stratus-launch-java-test-{name}"));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let config = launcher_config::AppConfig {
@@ -955,7 +955,7 @@ mod tests {
             "amd64",
         );
         std::fs::write(
-            bin.join("..").join(".aether-runtime.json"),
+            bin.join("..").join(".stratus-runtime.json"),
             format!(
                 r#"{{"component":"{component}","version":"{version}","released":"2024-01-01T00:00:00+00:00","manifest_sha1":"a9993e364706816aba3e25717850c26c9cd0d89d"}}"#
             ),
@@ -1166,7 +1166,7 @@ mod tests {
         std::fs::create_dir_all(runtime_dir.join("bin")).unwrap();
         std::fs::write(runtime_dir.join("bin").join("java"), b"fake").unwrap();
         std::fs::write(
-            runtime_dir.join(".aether-runtime.json"),
+            runtime_dir.join(".stratus-runtime.json"),
             r#"{"component":"java-runtime-gamma","version":"17.0.2","released":"","manifest_sha1":"a9993e364706816aba3e25717850c26c9cd0d89d"}"#,
         )
         .unwrap();

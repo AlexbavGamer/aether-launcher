@@ -170,8 +170,8 @@ export function Settings() {
               ? "light"
               : "dark"
             : theme;
-        window.localStorage.setItem("aether-theme", resolvedTheme);
-        window.dispatchEvent(new Event("aether-theme-changed"));
+        window.localStorage.setItem("stratus-theme", resolvedTheme);
+        window.dispatchEvent(new Event("stratus-theme-changed"));
       } catch {
         // Theme application is best-effort; the config is saved.
       }

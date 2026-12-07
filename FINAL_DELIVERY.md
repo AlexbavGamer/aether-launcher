@@ -6,8 +6,8 @@ do frontend passando. Não gerar zip intermediário — ficaria desatualizado.
 
 ## Zip a criar
 
-- Destino: `~/workspace/your_files/aether-launcher.zip`
-- Origem: todo o conteúdo de `~/workspace/aether-launcher/`
+- Destino: `~/workspace/your_files/stratus-launcher.zip`
+- Origem: todo o conteúdo de `~/workspace/stratus-launcher/`
   (código Rust, frontend, docs, README, AUTH_MICROSOFT.md,
   SHARE_CODE_SPEC.md, preview)
 

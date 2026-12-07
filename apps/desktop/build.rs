@@ -4,7 +4,7 @@ fn main() {
 }
 
 /// Exposes the git commit this build came from as the
-/// `AETHER_COMMIT` env var (read in `src/lib.rs` for the startup
+/// `STRATUS_COMMIT` env var (read in `src/lib.rs` for the startup
 /// log line): the short hash, suffixed with `+dirty` when the
 /// working tree has uncommitted changes, or `"unknown"` when git
 /// is unavailable. Never fails the build — a launcher built from
@@ -30,7 +30,7 @@ fn set_build_info() {
     } else {
         commit
     };
-    println!("cargo:rustc-env=AETHER_COMMIT={commit}");
+    println!("cargo:rustc-env=STRATUS_COMMIT={commit}");
 }
 
 fn run_git(root: &std::path::Path, args: &[&str]) -> Option<String> {

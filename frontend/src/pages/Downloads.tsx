@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, invokeErrorMessage, onAetherEvent } from "../services/tauri";
+import { api, invokeErrorMessage, onStratusEvent } from "../services/tauri";
 import { useTranslation } from "../i18n";
 import type { JobDto } from "../types";
 import { Button } from "../components/common/Button";
@@ -59,7 +59,7 @@ export function Downloads() {
     const events = ["job-created", "job-progress", "job-stage-changed", "job-completed", "job-failed", "job-cancelled"];
     const unlistens: Array<() => void> = [];
     for (const event of events) {
-      void onAetherEvent(event, () => void refresh()).then((fn) => unlistens.push(fn));
+      void onStratusEvent(event, () => void refresh()).then((fn) => unlistens.push(fn));
     }
     return () => unlistens.forEach((fn) => fn());
   }, [refresh]);

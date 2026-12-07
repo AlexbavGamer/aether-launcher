@@ -305,7 +305,7 @@ mod tests {
 
     fn jar_with(entries: &[(&str, &str)]) -> std::path::PathBuf {
         let dir =
-            std::env::temp_dir().join(format!("aether-modmeta-test-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("stratus-modmeta-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("test.jar");
         let file = std::fs::File::create(&path).unwrap();
@@ -366,7 +366,7 @@ mod tests {
     #[test]
     fn unreadable_jar_reports_none_source() {
         let dir =
-            std::env::temp_dir().join(format!("aether-modmeta-test-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("stratus-modmeta-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("plain.jar");
         std::fs::write(&path, b"not a zip at all").unwrap();

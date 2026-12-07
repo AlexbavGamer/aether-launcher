@@ -1,4 +1,4 @@
-# Aether Launcher — Registro do app Microsoft/Entra (Fase 4)
+# Stratus Launcher — Registro do app Microsoft/Entra (Fase 4)
 
 Decisão fixada em 2026-12-05, antes da implementação do `auth-manager`.
 **Não mude o redirect URI sem avisar o usuário: ele já está criando o app com estes valores.**
@@ -15,7 +15,7 @@ URI) e não mudou o client ID.
 
 ## Valores exatos para preencher no portal (Microsoft Entra admin center)
 
-- **Nome (Name):** `Aether Launcher`
+- **Nome (Name):** `Stratus Launcher`
 - **Tipos de conta suportados (Supported account types):** `Personal Microsoft accounts only`
   (Contas pessoais Microsoft — é o que o Minecraft exige; contas corporativas/escolares não funcionam para o Minecraft.)
 - **Plataforma (Platform configurations > Add a platform):** `Mobile and desktop applications`

@@ -549,7 +549,7 @@ mod tests {
             ("manifest.json", MANIFEST.as_bytes()),
             ("overrides/config/test.cfg", b"key=value"),
         ]);
-        let dir = std::env::temp_dir().join("aether-modpack-test-inspect-file");
+        let dir = std::env::temp_dir().join("stratus-modpack-test-inspect-file");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("pack.mrpack");
@@ -566,7 +566,7 @@ mod tests {
             ("manifest.json", MANIFEST.as_bytes()),
             ("overrides/config/test.cfg", b"key=value"),
         ]);
-        let dir = std::env::temp_dir().join("aether-modpack-test-extract-file");
+        let dir = std::env::temp_dir().join("stratus-modpack-test-extract-file");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("pack.mrpack");
@@ -592,7 +592,7 @@ mod tests {
             max_entry_uncompressed_bytes: 5,
             ..Default::default()
         };
-        let dir = std::env::temp_dir().join("aether-modpack-test-extract-limits");
+        let dir = std::env::temp_dir().join("stratus-modpack-test-extract-limits");
         let _ = std::fs::remove_dir_all(&dir);
         assert!(matches!(
             extract_overrides_inner(archive, "overrides", &dir, &limits),
@@ -607,7 +607,7 @@ mod tests {
             ("manifest.json", MANIFEST.as_bytes()),
             ("profileImage/dragonminez.png", b"fake-png-bytes"),
         ]);
-        let dir = std::env::temp_dir().join("aether-modpack-test-profile-image");
+        let dir = std::env::temp_dir().join("stratus-modpack-test-profile-image");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("pack.zip");
@@ -631,7 +631,7 @@ mod tests {
             ("manifest.json", MANIFEST.as_bytes()),
             ("overrides/config/test.cfg", b"key=value"),
         ]);
-        let dir = std::env::temp_dir().join("aether-modpack-test-profile-absent");
+        let dir = std::env::temp_dir().join("stratus-modpack-test-profile-absent");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("pack.zip");
@@ -648,7 +648,7 @@ mod tests {
             ("manifest.json", MANIFEST.as_bytes()),
             ("profileImage/readme.txt", b"not an image"),
         ]);
-        let dir = std::env::temp_dir().join("aether-modpack-test-profile-nonimage");
+        let dir = std::env::temp_dir().join("stratus-modpack-test-profile-nonimage");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("pack.zip");
@@ -665,7 +665,7 @@ mod tests {
             ("profileImage/b.png", b"b"),
             ("profileImage/a.jpg", b"a"),
         ]);
-        let dir = std::env::temp_dir().join("aether-modpack-test-profile-first");
+        let dir = std::env::temp_dir().join("stratus-modpack-test-profile-first");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("pack.zip");
@@ -688,7 +688,7 @@ mod tests {
             ("profileImage/big.png", b"0123456789"),
         ]);
         let archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
-        let dir = std::env::temp_dir().join("aether-modpack-test-profile-big");
+        let dir = std::env::temp_dir().join("stratus-modpack-test-profile-big");
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(extract_profile_image_inner(archive, &dir, 5).unwrap(), None);
         // Traversal and nested paths are not the pack's artwork.
@@ -715,9 +715,9 @@ mod tests {
             ("scripts/startup.zs", b"zs"),
             ("mods/mod.jar", b"jar"),
         ]);
-        let path = std::env::temp_dir().join("aether-modpack-test-extract-all.zip");
+        let path = std::env::temp_dir().join("stratus-modpack-test-extract-all.zip");
         std::fs::write(&path, &bytes).unwrap();
-        let dir = std::env::temp_dir().join("aether-modpack-test-extract-all");
+        let dir = std::env::temp_dir().join("stratus-modpack-test-extract-all");
         let _ = std::fs::remove_dir_all(&dir);
         let extracted = extract_archive_file(&path, &dir).unwrap();
         assert_eq!(extracted.len(), 3);
@@ -730,9 +730,9 @@ mod tests {
     #[test]
     fn extract_all_rejects_traversal_entry() {
         let bytes = build_zip(&[("../evil.txt", b"evil"), ("mods/mod.jar", b"jar")]);
-        let path = std::env::temp_dir().join("aether-modpack-test-extract-all-evil.zip");
+        let path = std::env::temp_dir().join("stratus-modpack-test-extract-all-evil.zip");
         std::fs::write(&path, &bytes).unwrap();
-        let dir = std::env::temp_dir().join("aether-modpack-test-extract-all-evil");
+        let dir = std::env::temp_dir().join("stratus-modpack-test-extract-all-evil");
         let _ = std::fs::remove_dir_all(&dir);
         assert!(extract_archive_file(&path, &dir).is_err());
         assert!(!dir.join("evil.txt").exists());
@@ -758,7 +758,7 @@ mod tests {
                 inspect_archive(sample).is_err(),
                 "inspect must reject garbage"
             );
-            let dir = std::env::temp_dir().join("aether-modpack-test-garbage");
+            let dir = std::env::temp_dir().join("stratus-modpack-test-garbage");
             let _ = std::fs::remove_dir_all(&dir);
             assert!(
                 extract_overrides(sample, "overrides", &dir).is_err(),

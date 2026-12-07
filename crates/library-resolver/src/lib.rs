@@ -457,7 +457,7 @@ mod tests {
 
     #[test]
     fn extract_natives_honours_exclusions_and_blocks_escape() {
-        let dir = std::env::temp_dir().join("aether-natives-test");
+        let dir = std::env::temp_dir().join("stratus-natives-test");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let jar_path = dir.join("natives.jar");
@@ -506,7 +506,7 @@ mod tests {
 
     #[test]
     fn extract_natives_skips_symlinks() {
-        let dir = std::env::temp_dir().join("aether-natives-test-symlink");
+        let dir = std::env::temp_dir().join("stratus-natives-test-symlink");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let jar_path = dir.join("natives.jar");
@@ -533,7 +533,7 @@ mod tests {
 
     #[test]
     fn clear_natives_dir_empties_and_tolerates_missing() {
-        let dir = std::env::temp_dir().join("aether-natives-test-clear");
+        let dir = std::env::temp_dir().join("stratus-natives-test-clear");
         let _ = std::fs::remove_dir_all(&dir);
         // Missing is fine.
         assert!(clear_natives_dir(&dir).is_ok());
@@ -556,7 +556,7 @@ mod tests {
     fn clear_then_extract_removes_stale_natives() {
         // G5: extract, plant a stale file, extract again — the
         // stale file must be gone and the fresh natives there.
-        let dir = std::env::temp_dir().join("aether-natives-test-clear-extract");
+        let dir = std::env::temp_dir().join("stratus-natives-test-clear-extract");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let jar_path = dir.join("natives.jar");
@@ -588,7 +588,7 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn clear_natives_dir_does_not_follow_symlink() {
-        let dir = std::env::temp_dir().join("aether-natives-test-clear-link");
+        let dir = std::env::temp_dir().join("stratus-natives-test-clear-link");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let target = dir.join("target");

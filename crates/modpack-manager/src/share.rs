@@ -6,14 +6,14 @@
 //! Wire format (versioned, `format_version: 1`):
 //!
 //! ```text
-//! AETHER1-<base64url(deflate(JSON compacto))>
+//! STRATUS1-<base64url(deflate(JSON compacto))>
 //! ```
 //!
 //! The JSON is compressed with raw DEFLATE (`flate2`, already a
 //! transitive dependency through `zip`) so a pack with many files
 //! stays copy-pasteable; the version prefix lets the format evolve
 //! (a future version may change the compression or the payload).
-//! The link form is `aether://modpack?code=<código>`; import
+//! The link form is `stratus://modpack?code=<código>`; import
 //! accepts the raw code or the link. The code itself only uses
 //! URL-safe characters, so no percent-encoding is needed, but a
 //! percent-encoded `code` parameter is accepted too. No `https`
@@ -48,10 +48,10 @@ use crate::model::ProviderKind;
 use crate::record::ImportedModpack;
 
 /// Version prefix of every share code.
-pub const SHARE_CODE_PREFIX: &str = "AETHER1-";
+pub const SHARE_CODE_PREFIX: &str = "STRATUS1-";
 /// Prefix of the share link; the code follows as the `code`
 /// query parameter.
-pub const SHARE_LINK_PREFIX: &str = "aether://modpack?code=";
+pub const SHARE_LINK_PREFIX: &str = "stratus://modpack?code=";
 /// Current payload version (`format_version` inside the JSON).
 pub const SHARE_FORMAT_VERSION: u32 = 1;
 /// Maximum decompressed JSON size (256 KiB, per spec).
@@ -113,9 +113,9 @@ pub struct ShareCodePayload {
 /// What `encode_share_code_for_record` produced.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShareCodeOutcome {
-    /// The share code (`AETHER1-...`).
+    /// The share code (`STRATUS1-...`).
     pub code: String,
-    /// The share link (`aether://modpack?code=...`).
+    /// The share link (`stratus://modpack?code=...`).
     pub link: String,
     /// Files carried by the code.
     pub file_count: usize,
@@ -138,7 +138,7 @@ pub fn share_link(code: &str) -> String {
 }
 
 /// Encode a validated payload as a share code
-/// (`AETHER1-<base64url(deflate(JSON compacto))>`).
+/// (`STRATUS1-<base64url(deflate(JSON compacto))>`).
 pub fn encode_share_code(payload: &ShareCodePayload) -> Result<String> {
     validate_payload(payload)?;
     let json = serde_json::to_vec(payload)
@@ -162,7 +162,7 @@ pub fn encode_share_code(payload: &ShareCodePayload) -> Result<String> {
     ))
 }
 
-/// Decode a share code — or an `aether://modpack?code=...`
+/// Decode a share code — or an `stratus://modpack?code=...`
 /// link — into its payload. Validates everything (prefix,
 /// base64url, DEFLATE, JSON size, file count, paths, SHA-1,
 /// provider, loader) before returning; on any failure no
@@ -207,16 +207,16 @@ pub fn decode_share_code(input: &str) -> Result<ShareCodePayload> {
 }
 
 /// Extract the raw code from a bare code or an
-/// `aether://modpack?code=...` link (percent-decoding the
+/// `stratus://modpack?code=...` link (percent-decoding the
 /// `code` parameter when needed).
 fn extract_code(input: &str) -> Result<String> {
-    if !input.to_ascii_lowercase().starts_with("aether://") {
+    if !input.to_ascii_lowercase().starts_with("stratus://") {
         return Ok(input.to_string());
     }
-    let after_scheme = &input["aether://".len()..];
+    let after_scheme = &input["stratus://".len()..];
     let Some((host, query)) = after_scheme.split_once('?') else {
         return Err(share_err(
-            "not a valid share link: expected aether://modpack?code=...",
+            "not a valid share link: expected stratus://modpack?code=...",
         ));
     };
     if !host.eq_ignore_ascii_case("modpack") {
@@ -235,7 +235,7 @@ fn extract_code(input: &str) -> Result<String> {
         }
     }
     Err(share_err(
-        "not a valid share link: expected aether://modpack?code=...",
+        "not a valid share link: expected stratus://modpack?code=...",
     ))
 }
 
@@ -639,7 +639,7 @@ mod tests {
     fn round_trip_link() {
         let code = encode_share_code(&payload()).expect("encode");
         let link = share_link(&code);
-        assert_eq!(link, format!("aether://modpack?code={code}"));
+        assert_eq!(link, format!("stratus://modpack?code={code}"));
         assert_eq!(decode_share_code(&link).expect("decode link"), payload());
     }
 
@@ -649,14 +649,14 @@ mod tests {
         // Percent-encode one character of the code: the link
         // form must still decode.
         let encoded = code.replacen('A', "%41", 1);
-        let link = format!("aether://modpack?code={encoded}");
+        let link = format!("stratus://modpack?code={encoded}");
         assert_eq!(decode_share_code(&link).expect("decode"), payload());
     }
 
     #[test]
     fn rejects_wrong_prefix() {
         let code = encode_share_code(&payload()).expect("encode");
-        let wrong = code.replacen("AETHER1-", "AETHER2-", 1);
+        let wrong = code.replacen("STRATUS1-", "STRATUS2-", 1);
         assert!(decode_share_code(&wrong).is_err());
         assert!(decode_share_code("not-a-code").is_err());
         assert!(decode_share_code("").is_err());
@@ -676,16 +676,16 @@ mod tests {
         let tampered: String = tampered.into_iter().collect();
         assert!(decode_share_code(&tampered).is_err());
         // Not base64url at all.
-        assert!(decode_share_code("AETHER1-!!!").is_err());
+        assert!(decode_share_code("STRATUS1-!!!").is_err());
     }
 
     #[test]
     fn rejects_bad_link() {
-        assert!(decode_share_code("aether://modpack").is_err());
-        assert!(decode_share_code("aether://other?code=AETHER1-AAAA").is_err());
-        assert!(decode_share_code("aether://modpack?other=1").is_err());
-        assert!(decode_share_code("aether://modpack?code=").is_err());
-        assert!(decode_share_code("https://example.com/?code=AETHER1-AAAA").is_err());
+        assert!(decode_share_code("stratus://modpack").is_err());
+        assert!(decode_share_code("stratus://other?code=STRATUS1-AAAA").is_err());
+        assert!(decode_share_code("stratus://modpack?other=1").is_err());
+        assert!(decode_share_code("stratus://modpack?code=").is_err());
+        assert!(decode_share_code("https://example.com/?code=STRATUS1-AAAA").is_err());
     }
 
     #[test]

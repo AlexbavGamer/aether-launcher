@@ -341,7 +341,7 @@ export const api = {
   exportDiagnostics: () => invoke<FileOutputDto>("export_diagnostics"),
 };
 
-export function onAetherEvent(
+export function onStratusEvent(
   event: string,
   handler: (payload: unknown) => void,
 ): Promise<UnlistenFn> {

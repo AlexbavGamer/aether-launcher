@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Download and management of Mojang Java runtimes for Aether Launcher"
+description = "Download and management of Mojang Java runtimes for Stratus Launcher"
 
 [dependencies]
 download-manager = { workspace = true }

@@ -3,7 +3,7 @@
 //! Layout (fixed by `java-manager::runtimes_dir`, same directory):
 //! `<data-root>/java/<component>/<version>/`, e.g.
 //! `<data-root>/java/java-runtime-gamma/17.0.2/`, with a
-//! `.aether-runtime.json` marker recording the component, version,
+//! `.stratus-runtime.json` marker recording the component, version,
 //! release date and manifest SHA-1. A directory only counts as an
 //! installed runtime when the marker is valid and `bin/java`
 //! exists, so an interrupted install is never mistaken for a
@@ -57,7 +57,7 @@ const MAX_DECOMPRESSED_FILE_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_DECOMPRESSED_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 /// Marker written into every installed runtime directory.
-const MARKER_FILE: &str = ".aether-runtime.json";
+const MARKER_FILE: &str = ".stratus-runtime.json";
 
 /// A downloaded, ready-to-use Mojang Java runtime.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,7 +145,7 @@ impl JavaRuntimeManager {
         downloads: DownloadManager,
     ) -> Self {
         let client = reqwest::Client::builder()
-            .user_agent("AetherLauncher/0.1.0")
+            .user_agent("StratusLauncher/0.1.0")
             .timeout(Duration::from_secs(30))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
@@ -822,7 +822,7 @@ mod tests {
 
     #[test]
     fn list_runtimes_on_empty_dir() {
-        let dir = std::env::temp_dir().join("aether-java-runtime-test-empty");
+        let dir = std::env::temp_dir().join("stratus-java-runtime-test-empty");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let manager = JavaRuntimeManager::new(dir.clone());
@@ -834,7 +834,7 @@ mod tests {
 
     #[test]
     fn list_runtimes_reads_markers() {
-        let dir = std::env::temp_dir().join("aether-java-runtime-test-list");
+        let dir = std::env::temp_dir().join("stratus-java-runtime-test-list");
         let _ = std::fs::remove_dir_all(&dir);
         let runtime = dir.join("java").join("java-runtime-gamma").join("17.0.2");
         std::fs::create_dir_all(runtime.join("bin")).unwrap();
@@ -874,7 +874,7 @@ mod tests {
 
     #[test]
     fn remove_runtime_deletes_component_dir() {
-        let dir = std::env::temp_dir().join("aether-java-runtime-test-remove");
+        let dir = std::env::temp_dir().join("stratus-java-runtime-test-remove");
         let _ = std::fs::remove_dir_all(&dir);
         let runtime = dir.join("java").join("java-runtime-gamma").join("17.0.2");
         std::fs::create_dir_all(runtime.join("bin")).unwrap();
@@ -909,7 +909,7 @@ mod tests {
     fn decompress_lzma_round_trip() {
         use liblzma::write::XzEncoder;
         use std::io::Write;
-        let dir = std::env::temp_dir().join("aether-java-runtime-test-lzma");
+        let dir = std::env::temp_dir().join("stratus-java-runtime-test-lzma");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let payload = b"hello lzma world, hello lzma world";

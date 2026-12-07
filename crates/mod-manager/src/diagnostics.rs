@@ -210,8 +210,8 @@ mod tests {
     #[test]
     fn redacts_home_dir() {
         let home = Path::new("/home/someone");
-        let out = redact_text("/home/someone/.local/share/aether", Some(home));
-        assert_eq!(out, "~/.local/share/aether");
+        let out = redact_text("/home/someone/.local/share/stratus", Some(home));
+        assert_eq!(out, "~/.local/share/stratus");
     }
 
     #[test]

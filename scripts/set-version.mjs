@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// set-version.mjs — grava uma versão nos arquivos de versão do Aether.
+// set-version.mjs — grava uma versão nos arquivos de versão do Stratus.
 //
 // Uso: node scripts/set-version.mjs 0.1.123
 //      (aceita também "v0.1.123" — o "v" da tag é descartado)

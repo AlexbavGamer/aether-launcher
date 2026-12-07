@@ -14,7 +14,8 @@ use launcher_config::AppConfig;
 use launcher_core::Instance;
 
 fn setup(name: &str) -> (PathBuf, PathBuf, InstanceManager) {
-    let root = std::env::temp_dir().join(format!("aether-memory-it-{name}-{}", std::process::id()));
+    let root =
+        std::env::temp_dir().join(format!("stratus-memory-it-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let config = AppConfig {

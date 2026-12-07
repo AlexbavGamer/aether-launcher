@@ -352,7 +352,7 @@ export interface ExportModpackDto {
 }
 
 /** What `generate_modpack_share_code` produced: the code, the
- * `aether://` link, how many files the code carries, files that
+ * `stratus://` link, how many files the code carries, files that
  * could not be represented in a code, and the warnings the UI
  * must show (the code never includes overrides). */
 export interface ShareCodeDto {
@@ -503,7 +503,7 @@ export interface DataRootInfoDto {
   configured_root?: string | null;
   /** The OS default root (what "back to default" means). */
   default_root: string;
-  /** True when `AETHER_DATA_DIR` is set: the env wins, picker disabled. */
+  /** True when `STRATUS_DATA_DIR` is set: the env wins, picker disabled. */
   env_override: boolean;
   /** Set when the configured root could not be used this session. */
   warning?: string | null;
@@ -553,7 +553,7 @@ export interface UpdateAppConfigRequest {
   curseforge_api_key?: string | null;
 }
 
-/** One Mojang Java runtime downloaded by Aether into
+/** One Mojang Java runtime downloaded by Stratus into
  * `<data-root>/java/<component>/<version>/`. */
 export interface JavaRuntimeDto {
   api_version: number;

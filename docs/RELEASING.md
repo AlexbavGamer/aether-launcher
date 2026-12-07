@@ -1,4 +1,4 @@
-# Publicando uma release do Aether Launcher
+# Publicando uma release do Stratus Launcher
 
 Como cortar uma release no GitHub com os binários (Windows + Linux).
 Tudo aqui foi escrito a partir dos arquivos atuais — cada caminho,
@@ -16,7 +16,7 @@ Docs relacionados (não duplicados aqui):
 ## 1. O que uma release é (e o que não é)
 
 Uma release é uma **GitHub Release** no repositório
-`AlexbavGamer/aether-launcher` com os binários anexados para
+`AlexbavGamer/stratus-launcher` com os binários anexados para
 download manual. O usuário baixa o instalador (ou o `.exe` direto)
 na página da release e roda.
 
@@ -117,11 +117,11 @@ Permissão mínima: o workflow roda com `contents: read`; só o job
 
 | SO | Arquivos |
 | --- | --- |
-| Windows | `aether-launcher.exe` (o exe direto, que é como se roda hoje), `*.msi` (instalador MSI), `*-setup.exe` (instalador NSIS) |
+| Windows | `stratus-launcher.exe` (o exe direto, que é como se roda hoje), `*.msi` (instalador MSI), `*-setup.exe` (instalador NSIS) |
 | Linux | `*.deb`, `*.AppImage` |
 
 Os nomes dos arquivos trazem a versão (ex.:
-`aether-launcher_0.1.123_amd64.deb`). Se algum anexo faltar, o
+`stratus-launcher_0.1.123_amd64.deb`). Se algum anexo faltar, o
 workflow falha (`fail_on_unmatched_files: true`) em vez de
 publicar uma release incompleta.
 

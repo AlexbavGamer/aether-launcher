@@ -18,7 +18,7 @@ import { useLaunch } from "../hooks/useLaunch";
  * (`latest.log`, `debug.log`, rotacionados) e os relatórios de
  * crash em `<instância>/minecraft/crash-reports/`, mais a
  * sessão atual ao vivo. Os logs do próprio launcher
- * (`aether.log` etc.) ficam na segunda aba, "Aplicativo", com
+ * (`stratus.log` etc.) ficam na segunda aba, "Aplicativo", com
  * o comportamento de antes. Somente leitura: nada aqui escreve
  * ou apaga logs; Exportar só copia o arquivo para um caminho
  * escolhido pelo usuário.
@@ -30,7 +30,7 @@ type FilesStatus = "loading" | "ready" | "error";
 /** A entrada "Sessão atual (ao vivo)" não é um arquivo. */
 const LIVE_KEY = "__live__";
 
-const LAST_INSTANCE_KEY = "aether-logs-instance";
+const LAST_INSTANCE_KEY = "stratus-logs-instance";
 
 export function Logs() {
   const { t } = useTranslation();

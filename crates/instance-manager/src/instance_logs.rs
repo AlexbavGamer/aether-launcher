@@ -3,7 +3,7 @@
 //! The game writes its logs to `<game-dir>/logs/` (`latest.log`,
 //! `debug.log`, rotated `*.log.gz`) and crash reports to
 //! `<game-dir>/crash-reports/`. This module only READS those
-//! files — the game owns them, so Aether never writes or deletes
+//! files — the game owns them, so Stratus never writes or deletes
 //! them. It reuses the tail/export/validation helpers in
 //! `launcher_core::crash_log` (bare file name only; the resolved
 //! path must stay inside the directory it was listed from), so a
@@ -201,7 +201,7 @@ mod tests {
     use super::*;
 
     fn tmp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("aether-instance-logs-test-{name}"));
+        let dir = std::env::temp_dir().join(format!("stratus-instance-logs-test-{name}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir

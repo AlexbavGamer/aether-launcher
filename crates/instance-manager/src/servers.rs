@@ -7,7 +7,7 @@
 //! itself does: gzip magic (`1F 8B`), zlib magic (`78 xx`), or raw
 //! uncompressed NBT — modern versions of the game write it plain
 //! (a real file starts with `0A 00 00`). This module only READS
-//! that file — the game itself owns the list, so Aether never
+//! that file — the game itself owns the list, so Stratus never
 //! writes it. Addresses from the file are untrusted input and go
 //! through [`ServerAddress`] validation before use.
 //!
@@ -780,7 +780,7 @@ mod tests {
     }
 
     fn tmp_dir(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("aether-servers-test-{name}"));
+        let dir = std::env::temp_dir().join(format!("stratus-servers-test-{name}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir

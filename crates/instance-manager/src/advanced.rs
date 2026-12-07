@@ -399,7 +399,7 @@ impl super::InstanceManager {
         }
         // Write to a temp file first, then rename — a failed
         // export never leaves a half-written `.zip` behind.
-        let tmp = output.with_extension("zip.aether-tmp");
+        let tmp = output.with_extension("zip.stratus-tmp");
         mod_manager::export_backup(&instance, &instance_dir, &selection, &tmp)
             .map_err(LauncherError::from)?;
         std::fs::rename(&tmp, &output)?;
@@ -523,7 +523,7 @@ impl super::InstanceManager {
     // ------------------------------------------------------------
 
     /// Collect a redacted diagnostics report and write it to
-    /// `<data-root>/diagnostics/aether-diagnostics-<timestamp>.json`.
+    /// `<data-root>/diagnostics/stratus-diagnostics-<timestamp>.json`.
     /// The report has no tokens, secrets or home-directory paths
     /// (see `mod-manager::diagnostics`).
     pub async fn export_diagnostics(&self) -> Result<PathBuf> {
@@ -595,7 +595,7 @@ impl super::InstanceManager {
         let dir = self.config.effective_data_root().join("diagnostics");
         std::fs::create_dir_all(&dir)?;
         let stamp = Utc::now().format("%Y%m%d-%H%M%S");
-        let path = dir.join(format!("aether-diagnostics-{stamp}.json"));
+        let path = dir.join(format!("stratus-diagnostics-{stamp}.json"));
         std::fs::write(&path, text)?;
         tracing::info!(path = %path.display(), "diagnostics exported");
         Ok(path)

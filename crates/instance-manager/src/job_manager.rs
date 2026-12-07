@@ -2,8 +2,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use launcher_core::{
-    AetherEvent, EventPayload, Job, JobError, JobProgress, JobState, JobType, LauncherError,
-    Result, crash_log,
+    EventPayload, Job, JobError, JobProgress, JobState, JobType, LauncherError, Result,
+    StratusEvent, crash_log,
 };
 use launcher_storage::jobs as job_store;
 use rusqlite::Connection;
@@ -14,14 +14,14 @@ use uuid::Uuid;
 /// Something that receives domain events. The desktop app implements
 /// this with Tauri's `AppHandle::emit`; tests use a recording sink.
 pub trait EventSink: Send + Sync {
-    fn emit(&self, event: AetherEvent, payload: EventPayload);
+    fn emit(&self, event: StratusEvent, payload: EventPayload);
 }
 
 /// A no-op sink for headless use.
 #[derive(Debug, Default)]
 pub struct NoopSink;
 impl EventSink for NoopSink {
-    fn emit(&self, _event: AetherEvent, _payload: EventPayload) {}
+    fn emit(&self, _event: StratusEvent, _payload: EventPayload) {}
 }
 
 /// In-memory job registry, persisted to SQLite on every transition.
@@ -201,7 +201,7 @@ impl JobManager {
         job_store::update(&conn, &job)?;
         self.jobs.write().await.insert(id, job.clone());
         self.sink.emit(
-            AetherEvent::JobProgress,
+            StratusEvent::JobProgress,
             EventPayload::JobProgress {
                 job_id: id,
                 instance_id: job.instance_id,
@@ -236,7 +236,7 @@ impl JobManager {
         // the payload below.
         self.record_step(&job, &stage);
         self.sink.emit(
-            AetherEvent::JobStageChanged,
+            StratusEvent::JobStageChanged,
             EventPayload::JobStageChanged {
                 job_id: id,
                 instance_id: job.instance_id,
@@ -305,7 +305,7 @@ impl JobManager {
             stage: None,
         });
         self.sink.emit(
-            AetherEvent::JobProgress,
+            StratusEvent::JobProgress,
             EventPayload::JobProgress {
                 job_id: id,
                 instance_id: job.instance_id,
@@ -362,10 +362,10 @@ mod tests {
     use super::*;
 
     fn tmp_db(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("aether-jobs-{name}"));
+        let dir = std::env::temp_dir().join(format!("stratus-jobs-{name}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        dir.join("aether.db")
+        dir.join("stratus.db")
     }
 
     #[tokio::test]
@@ -531,7 +531,7 @@ mod tests {
     async fn heartbeat_is_written_on_stage_changes_only() {
         use launcher_core::crash_log;
 
-        let dir = std::env::temp_dir().join("aether-jobs-heartbeat");
+        let dir = std::env::temp_dir().join("stratus-jobs-heartbeat");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let logs = dir.join("logs");

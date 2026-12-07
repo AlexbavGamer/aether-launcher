@@ -849,7 +849,7 @@ impl LoaderInstaller {
     /// profile marker) is discarded, because its `.minecraft/`
     /// tree would promote into the wrong place.
     async fn prepare_staging(&self, staging: &Path, profile_id: &str) -> Result<()> {
-        let marker = staging.join(".aether-loader-profile");
+        let marker = staging.join(".stratus-loader-profile");
         let expected = format!("shared-layout-v1\n{profile_id}");
         let keep = tokio::fs::read_to_string(&marker)
             .await

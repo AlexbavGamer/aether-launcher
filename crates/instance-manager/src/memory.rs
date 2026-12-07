@@ -510,7 +510,7 @@ mod tests {
 
     #[test]
     fn count_mods_counts_only_jars() {
-        let dir = std::env::temp_dir().join(format!("aether-mods-count-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("stratus-mods-count-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("mods")).unwrap();
         std::fs::write(dir.join("mods").join("a.jar"), vec![0u8; 1024]).unwrap();

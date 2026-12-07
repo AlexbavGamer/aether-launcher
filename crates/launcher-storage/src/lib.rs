@@ -208,10 +208,10 @@ mod tests {
 
     #[test]
     fn v1_database_migrates_to_v3_with_backup() {
-        let dir = std::env::temp_dir().join("aether-storage-migrate-test");
+        let dir = std::env::temp_dir().join("stratus-storage-migrate-test");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("aether.db");
+        let path = dir.join("stratus.db");
         // Build a genuine v1 database by hand: v1 tables only,
         // user_version = 1, one instance row.
         {
@@ -264,7 +264,7 @@ mod tests {
         assert_eq!(name, "Vanilla 1.21.1");
         drop(conn);
         // The backup is a v1 database.
-        let backup = dir.join("aether.db.v1.bak");
+        let backup = dir.join("stratus.db.v1.bak");
         assert!(backup.exists());
         let backup_conn = Connection::open(&backup).unwrap();
         let backup_version: u32 = backup_conn
@@ -276,10 +276,10 @@ mod tests {
 
     #[test]
     fn v2_database_migrates_to_v3_dropping_settings() {
-        let dir = std::env::temp_dir().join("aether-storage-migrate-v2-test");
+        let dir = std::env::temp_dir().join("stratus-storage-migrate-v2-test");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("aether.db");
+        let path = dir.join("stratus.db");
         // Build a genuine v2 database by hand: v2 tables
         // (including the dead `settings` table) + one instance
         // row and one settings row.
@@ -466,10 +466,10 @@ mod tests {
 
     #[test]
     fn opening_twice_reuses_schema() {
-        let dir = std::env::temp_dir().join("aether-storage-test");
+        let dir = std::env::temp_dir().join("stratus-storage-test");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("aether.db");
+        let path = dir.join("stratus.db");
         drop(open(&path).unwrap());
         drop(open(&path).unwrap());
         let _ = std::fs::remove_dir_all(&dir);

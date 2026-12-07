@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Instance lifecycle and job management for Aether Launcher"
+description = "Instance lifecycle and job management for Stratus Launcher"
 
 [dependencies]
 asset-manager = { workspace = true }

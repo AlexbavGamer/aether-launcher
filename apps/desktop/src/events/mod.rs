@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use instance_manager::EventSink;
-use launcher_core::{AetherEvent, EventPayload};
+use launcher_core::{EventPayload, StratusEvent};
 use tauri::{AppHandle, Emitter};
 
 /// Forwards domain events to the frontend over Tauri IPC.
@@ -23,7 +23,7 @@ impl TauriEventSink {
 }
 
 impl EventSink for TauriEventSink {
-    fn emit(&self, event: AetherEvent, payload: EventPayload) {
+    fn emit(&self, event: StratusEvent, payload: EventPayload) {
         // Emitting is best-effort: if no window is listening yet,
         // the persisted job/instance state is still the source of
         // truth and the frontend re-reads it on load.

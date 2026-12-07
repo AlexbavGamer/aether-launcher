@@ -51,7 +51,7 @@ export function Sidebar({
           <Box size={22} />
         </span>
         <div className="logo-text">
-          <strong>Aether Launcher</strong>
+          <strong>Stratus Launcher</strong>
           <span>v{APP_VERSION}</span>
         </div>
       </div>

@@ -805,7 +805,7 @@ mod tests {
 
     #[test]
     fn replace_mod_file_preserves_disabled_state() {
-        let dir = std::env::temp_dir().join("aether-mod-update-test-replace");
+        let dir = std::env::temp_dir().join("stratus-mod-update-test-replace");
         let _ = std::fs::remove_dir_all(&dir);
         let mc_dir = dir.join("mc");
         let mods_dir = mc_dir.join("mods");
@@ -827,7 +827,7 @@ mod tests {
 
     #[test]
     fn replace_mod_file_same_name_restores_on_failure() {
-        let dir = std::env::temp_dir().join("aether-mod-update-test-samename");
+        let dir = std::env::temp_dir().join("stratus-mod-update-test-samename");
         let _ = std::fs::remove_dir_all(&dir);
         let mc_dir = dir.join("mc");
         let mods_dir = mc_dir.join("mods");

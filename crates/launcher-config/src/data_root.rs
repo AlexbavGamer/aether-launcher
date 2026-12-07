@@ -6,7 +6,7 @@
 //! from the DEFAULT root and forget the choice. The choice is
 //! therefore kept in a tiny pointer file at the DEFAULT root,
 //! `<default>/config/data-root.json`, holding only the chosen
-//! path. Startup resolves: env `AETHER_DATA_DIR` > pointer >
+//! path. Startup resolves: env `STRATUS_DATA_DIR` > pointer >
 //! default. Every save writes the canonical config at the
 //! effective root AND syncs the pointer (see
 //! `AppConfig::save_with_pointer`), so the two can never disagree
@@ -91,7 +91,7 @@ pub fn sync_pointer_at(effective: &Path, default_root: &Path) -> Result<()> {
 /// Where the effective data root came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DataRootSource {
-    /// `AETHER_DATA_DIR` is set: it wins over everything.
+    /// `STRATUS_DATA_DIR` is set: it wins over everything.
     Env,
     /// The pointer at the default root named this root.
     Pointer,
@@ -296,7 +296,7 @@ pub fn is_system_location(path: &Path) -> Option<String> {
     is_system_location_for(path, &inside, &exact)
 }
 
-/// Whether the directory looks like an Aether data root: it has a
+/// Whether the directory looks like an Stratus data root: it has a
 /// config file, a database, or a non-empty instances directory.
 pub fn looks_like_data_root(path: &Path) -> bool {
     if !path.is_dir() {
@@ -305,7 +305,7 @@ pub fn looks_like_data_root(path: &Path) -> bool {
     if path.join("config").join("config.json").is_file() {
         return true;
     }
-    if path.join("database").join("aether.db").is_file() {
+    if path.join("database").join("stratus.db").is_file() {
         return true;
     }
     match fs::read_dir(path.join("instances")) {
@@ -337,7 +337,7 @@ fn is_dir_empty(path: &Path) -> bool {
 /// ancestor for a path that does not exist yet.
 fn is_writable_dir(path: &Path) -> bool {
     if path.is_dir() {
-        let probe = path.join(".aether-write-test");
+        let probe = path.join(".stratus-write-test");
         match fs::write(&probe, b"ok") {
             Ok(()) => {
                 let _ = fs::remove_file(&probe);
@@ -416,10 +416,10 @@ pub enum DataRootTargetKind {
     /// Empty or missing: the data can be moved here, or the
     /// launcher can start fresh here.
     Empty,
-    /// Already holds Aether data: adopt it instead of copying
+    /// Already holds Stratus data: adopt it instead of copying
     /// over it.
     Adopt,
-    /// Non-empty and not an Aether root: refuse.
+    /// Non-empty and not an Stratus root: refuse.
     Refused,
 }
 
@@ -445,7 +445,7 @@ pub struct DataRootInspection {
 /// Validate a candidate data root against the current one.
 /// Hard problems (relative path, nesting, system folder, file
 /// instead of folder, not writable, corrupt config on adopt)
-/// are errors; a non-empty folder that is not an Aether root is
+/// are errors; a non-empty folder that is not an Stratus root is
 /// `Refused` (the UI shows the reason and lets the user pick
 /// another folder).
 pub fn inspect_data_root_candidate(
@@ -504,14 +504,14 @@ pub fn inspect_data_root_candidate(
             && !data_root_config_is_valid(candidate)
         {
             return Err(LauncherError::validation(
-                "essa pasta tem um arquivo de configuração do Aether que não foi possível ler; escolha outra pasta",
+                "essa pasta tem um arquivo de configuração do Stratus que não foi possível ler; escolha outra pasta",
             ));
         }
         let (files, bytes) = count_tree(candidate);
         return Ok(DataRootInspection {
             kind: DataRootTargetKind::Adopt,
             reason: Some(
-                "essa pasta já tem dados do Aether; o launcher passará a usá-los".to_string(),
+                "essa pasta já tem dados do Stratus; o launcher passará a usá-los".to_string(),
             ),
             instance_count: count_instances(candidate),
             files,
@@ -522,7 +522,7 @@ pub fn inspect_data_root_candidate(
     Ok(DataRootInspection {
         kind: DataRootTargetKind::Refused,
         reason: Some(
-            "essa pasta não está vazia e não parece ser uma pasta do Aether; escolha uma pasta vazia ou uma que já tenha dados do Aether"
+            "essa pasta não está vazia e não parece ser uma pasta do Stratus; escolha uma pasta vazia ou uma que já tenha dados do Stratus"
                 .to_string(),
         ),
         instance_count: 0,
@@ -626,7 +626,7 @@ mod tests {
     use std::io::Write;
 
     fn test_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("aether-data-root-test-{name}"));
+        let dir = std::env::temp_dir().join(format!("stratus-data-root-test-{name}"));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
@@ -833,7 +833,7 @@ mod tests {
         let inspection = inspect_data_root_candidate(&current, &other, None).unwrap();
         assert_eq!(inspection.kind, DataRootTargetKind::Refused);
         assert!(inspection.reason.is_some());
-        // Aether data -> Adopt.
+        // Stratus data -> Adopt.
         let adopted = base.join("adopted");
         make_fake_root(&adopted);
         let inspection = inspect_data_root_candidate(&current, &adopted, None).unwrap();
@@ -929,7 +929,7 @@ mod tests {
         fs::create_dir_all(&empty).unwrap();
         assert!(!looks_like_data_root(&empty));
         let with_db = base.join("with-db");
-        write_file(&with_db.join("database").join("aether.db"), b"db");
+        write_file(&with_db.join("database").join("stratus.db"), b"db");
         assert!(looks_like_data_root(&with_db));
         let with_instances = base.join("with-instances");
         write_file(

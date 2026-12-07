@@ -360,7 +360,7 @@ mod tests {
         // `sleep` may still hold its `java` copy, and overwriting
         // a running executable fails with ETXTBSY.
         let dir =
-            std::env::temp_dir().join(format!("aether-attach-test-{name}-{}", std::process::id()));
+            std::env::temp_dir().join(format!("stratus-attach-test-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -414,7 +414,7 @@ mod tests {
         // u32::MAX is never a live PID.
         let expectation = AttachExpectation {
             pid: u32::MAX,
-            game_dir: "/tmp/aether-no-such-game".to_string(),
+            game_dir: "/tmp/stratus-no-such-game".to_string(),
             started_at_unix: 1,
         };
         let err = attach_game(expectation, noop_event()).await.unwrap_err();
@@ -430,7 +430,7 @@ mod tests {
         let started = process_start_time(pid).expect("own process must be visible");
         let expectation = AttachExpectation {
             pid,
-            game_dir: "/tmp/aether-no-such-game".to_string(),
+            game_dir: "/tmp/stratus-no-such-game".to_string(),
             started_at_unix: started.saturating_add(3600),
         };
         let err = attach_game(expectation, noop_event()).await.unwrap_err();
@@ -465,8 +465,8 @@ mod tests {
     #[test]
     fn normalize_path_is_case_and_separator_insensitive() {
         assert_eq!(
-            normalize_path("C:\\Users\\Alex\\AppData\\Roaming\\aether-launcher"),
-            "c:/users/alex/appdata/roaming/aether-launcher"
+            normalize_path("C:\\Users\\Alex\\AppData\\Roaming\\stratus-launcher"),
+            "c:/users/alex/appdata/roaming/stratus-launcher"
         );
     }
 }

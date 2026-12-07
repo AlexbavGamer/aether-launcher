@@ -1,4 +1,4 @@
-# Estendendo o Aether Launcher
+# Estendendo o Stratus Launcher
 
 Guia para desenvolvedores: como adicionar provedores de modpacks, configurações,
 comandos Tauri, jobs e features de instância sem quebrar o que já existe.
@@ -287,7 +287,7 @@ o `InstallPlan`.
 
 ### 2.8. O que acontece com export e share code
 
-- **Export:** só Modrinth e CurseForge têm formato de export que o Aether
+- **Export:** só Modrinth e CurseForge têm formato de export que o Stratus
   sabe escrever (`build_modrinth_export` / `build_curseforge_export` em
   `crates/modpack-manager/src/export.rs`). Um provedor novo sem formato de
   export retorna erro honesto — `export_modpack` em
@@ -295,7 +295,7 @@ o `InstallPlan`.
   `"export to <Nome> is not supported"` — e o tipo `ExportProvider` em
   `Modpacks.tsx` continua restrito a `"modrinth" | "curseforge"`. Não
   invente um formato de export.
-- **Share code (`aether://modpack?code=...`, ver `SHARE_CODE_SPEC.md`):**
+- **Share code (`stratus://modpack?code=...`, ver `SHARE_CODE_SPEC.md`):**
   os arquivos de um provedor novo compartilham como arquivos de URL direta,
   como os do Modrinth (`crates/modpack-manager/src/share.rs`): a URL tem que
   ser `https://` (validada na decodificação) e o código carrega só o SHA-1 —
@@ -418,9 +418,9 @@ janela — não um comando novo:
   `api.updateConfig` ter sucesso, resolve o tema (`"system"` vira claro ou
   escuro via `window.matchMedia("(prefers-color-scheme: light)")`, porque o
   app só guarda `light`/`dark`), grava em
-  `localStorage["aether-theme"]` e dispara
-  `window.dispatchEvent(new Event("aether-theme-changed"))`.
-- `frontend/src/App.tsx`: escuta `"aether-theme-changed"` e reaplica o tema
+  `localStorage["stratus-theme"]` e dispara
+  `window.dispatchEvent(new Event("stratus-theme-changed"))`.
+- `frontend/src/App.tsx`: escuta `"stratus-theme-changed"` e reaplica o tema
   com `setTheme(initialTheme())`; um efeito separado persiste o tema em
   `localStorage` e em `document.documentElement.dataset.theme`. O toggle da
   sidebar continua funcionando pelo mesmo estado.
@@ -513,9 +513,9 @@ Breve, porque o caminho é o mesmo do item 4 com mais um passo no meio:
   symlink por plataforma). Verifique o mesmo para código só-Windows com
   `#[cfg(windows)]`.
 - **Antes de dizer que está pronto:** `cargo test --workspace --exclude
-  aether-launcher-desktop`, `cargo fmt --check`, `cargo clippy --workspace
+  stratus-launcher-desktop`, `cargo fmt --check`, `cargo clippy --workspace
   --all-targets -- -D warnings` e `npm run build` no frontend. O crate
-  `aether-launcher-desktop` não compila nesta VM (faltam as dependências
+  `stratus-launcher-desktop` não compila nesta VM (faltam as dependências
   GTK/WebKit do Tauri) — código novo dele é verificado em um crate
   temporário isolado e no build do Windows (ver `AUDIT.md`, item B-1).
 - **Nunca invente endpoints, dados ou chaves.** Descrição, ícone, downloads

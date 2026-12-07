@@ -43,7 +43,7 @@ pub fn profile_id(kind: LoaderType, mc_version: &str, loader_version: &str) -> S
 }
 
 /// A loader profile, normalized from the loader's own format into
-/// the shapes the rest of Aether already understands.
+/// the shapes the rest of Stratus already understands.
 ///
 /// The raw formats differ per loader (Fabric's meta profile carries
 /// `sha1`/`size` next to each library, Quilt's only `name` + maven

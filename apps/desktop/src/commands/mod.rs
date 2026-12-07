@@ -237,7 +237,7 @@ pub async fn update_config(
 /// it) and never when the resolution fell back with a warning (a
 /// missing drive must not erase the choice).
 fn pointer_sync_allowed() -> bool {
-    if std::env::var("AETHER_DATA_DIR").is_ok() {
+    if std::env::var("STRATUS_DATA_DIR").is_ok() {
         return false;
     }
     launcher_config::data_root::resolve_data_root(None)
@@ -255,7 +255,7 @@ pub async fn get_data_root_info(state: State<'_, AppState>) -> CmdResult<DataRoo
         .read()
         .map_err(|_| CommandError::new("internal", "configuration lock is poisoned"))?;
     let resolution = launcher_config::data_root::resolve_data_root(
-        std::env::var("AETHER_DATA_DIR")
+        std::env::var("STRATUS_DATA_DIR")
             .ok()
             .map(std::path::PathBuf::from),
     );
@@ -267,7 +267,7 @@ pub async fn get_data_root_info(state: State<'_, AppState>) -> CmdResult<DataRoo
             .as_ref()
             .map(|p| p.to_string_lossy().to_string()),
         default_root: AppConfig::default_data_root().to_string_lossy().to_string(),
-        env_override: std::env::var("AETHER_DATA_DIR").is_ok(),
+        env_override: std::env::var("STRATUS_DATA_DIR").is_ok(),
         warning: resolution.warning,
         instances_root: config
             .instances_root
@@ -304,7 +304,7 @@ pub async fn inspect_data_root(
 ///   copy, then switch the pointer; the old folder is kept.
 /// - `fresh`: start empty in the new folder (current data stays
 ///   where it is).
-/// - `adopt`: the destination already holds Aether data — only
+/// - `adopt`: the destination already holds Stratus data — only
 ///   the pointer moves, the destination's own config is kept.
 ///
 /// The new root only takes effect after a restart.
@@ -334,9 +334,9 @@ pub async fn change_data_root(
             )));
         }
     };
-    if std::env::var("AETHER_DATA_DIR").is_ok() {
+    if std::env::var("STRATUS_DATA_DIR").is_ok() {
         return Err(CommandError::validation(
-            "a pasta de dados está fixada pela variável de ambiente AETHER_DATA_DIR; remova-a para trocar pela interface",
+            "a pasta de dados está fixada pela variável de ambiente STRATUS_DATA_DIR; remova-a para trocar pela interface",
         ));
     }
     let new_root = std::path::PathBuf::from(new_root);
@@ -653,7 +653,7 @@ pub async fn get_memory_measurement(
     Ok(measurement.map(|m| MemoryMeasurementDto::from_measurement(&m)))
 }
 
-/// Mojang Java runtimes Aether downloaded itself into
+/// Mojang Java runtimes Stratus downloaded itself into
 /// `<data-root>/java/` (D-8). An empty list is honest: no
 /// runtime downloaded yet.
 #[tauri::command]
@@ -822,7 +822,7 @@ pub async fn ping_minecraft_server(host: String, port: u16) -> CmdResult<ServerS
 //
 // Unlike `get_game_logs` (live stdout/stderr of a running game,
 // per instance), these commands read the launcher's own log
-// files in `<data-root>/logs/` (`aether.log`, its rotations,
+// files in `<data-root>/logs/` (`stratus.log`, its rotations,
 // `crash-*.log`, `alloc-error-*.log`, `unexpected-exit-*.log`).
 // Read-only: nothing here writes or deletes a log file —
 // Export only copies one to a path the user picked. File names
@@ -842,7 +842,7 @@ fn logs_dir(state: &State<'_, AppState>) -> CmdResult<std::path::PathBuf> {
     ))
 }
 
-/// List the launcher's log files: `aether.log` first, then
+/// List the launcher's log files: `stratus.log` first, then
 /// newest first.
 #[tauri::command]
 pub async fn list_launcher_logs(state: State<'_, AppState>) -> CmdResult<Vec<dto::LauncherLogDto>> {
@@ -1434,7 +1434,7 @@ pub async fn get_instance_modpack(
         .map(dto::ModpackRecordDto::from_record))
 }
 
-/// Generate a share code (and `aether://` link) for an
+/// Generate a share code (and `stratus://` link) for an
 /// instance imported from a modpack. The code carries the
 /// pack's name, game version, loader and file list — never
 /// overrides/configs (the DTO warns about that). Fails
@@ -1453,7 +1453,7 @@ pub async fn generate_modpack_share_code(
 }
 
 /// Import a modpack from a share code — or an
-/// `aether://modpack?code=...` link — into a new instance.
+/// `stratus://modpack?code=...` link — into a new instance.
 /// Returns the `InstallModpack` job immediately; the code is
 /// fully validated before any instance is created, so an
 /// invalid code fails here instead of leaving an orphan

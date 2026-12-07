@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Discovery, probing and validation of Java runtimes for Aether Launcher"
+description = "Discovery, probing and validation of Java runtimes for Stratus Launcher"
 
 [dependencies]
 java-runtime = { workspace = true }

@@ -14,7 +14,7 @@ use launcher_config::AppConfig;
 use mod_manager::BackupSelection;
 
 fn test_setup(name: &str) -> (PathBuf, InstanceManager) {
-    let root = std::env::temp_dir().join(format!("aether-it-adv-{name}"));
+    let root = std::env::temp_dir().join(format!("stratus-it-adv-{name}"));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let config = AppConfig {

@@ -202,7 +202,7 @@ async fn spawn_server(
 }
 
 fn manager_for(base: &str) -> (Arc<AccountManager>, Arc<MemoryTokenStore>) {
-    let dir = std::env::temp_dir().join(format!("aether-auth-test-{}", uuid::Uuid::new_v4()));
+    let dir = std::env::temp_dir().join(format!("stratus-auth-test-{}", uuid::Uuid::new_v4()));
     let store = Arc::new(MemoryTokenStore::new());
     let manager = Arc::new(AccountManager::with_config(
         &dir,

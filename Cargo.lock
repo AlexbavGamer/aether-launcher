@@ -20,40 +20,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "aether-launcher-desktop"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "auth-manager",
- "chrono",
- "instance-manager",
- "java-manager",
- "java-runtime",
- "launch-engine",
- "launcher-config",
- "launcher-core",
- "launcher-storage",
- "loader-manager",
- "mod-manager",
- "modpack-manager",
- "provider-atlauncher",
- "provider-curseforge",
- "provider-ftb",
- "provider-modrinth",
- "provider-technic",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "tauri-plugin-dialog",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "uuid",
- "version-manager",
-]
-
-[[package]]
 name = "aho-corasick"
 version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4514,6 +4480,40 @@ name = "static_vcruntime"
 version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ff7589a1859b09232522bb9edf076ca7fcf14ded96685d3fa629db73023ffbb7"
+
+[[package]]
+name = "stratus-launcher-desktop"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "auth-manager",
+ "chrono",
+ "instance-manager",
+ "java-manager",
+ "java-runtime",
+ "launch-engine",
+ "launcher-config",
+ "launcher-core",
+ "launcher-storage",
+ "loader-manager",
+ "mod-manager",
+ "modpack-manager",
+ "provider-atlauncher",
+ "provider-curseforge",
+ "provider-ftb",
+ "provider-modrinth",
+ "provider-technic",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+ "version-manager",
+]
 
 [[package]]
 name = "string_cache"

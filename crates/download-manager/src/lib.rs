@@ -307,7 +307,7 @@ impl DownloadManager {
     /// URLs for a local fixture server.
     pub fn with_options(max_retries: u32, allow_insecure: bool) -> Self {
         let client = Client::builder()
-            .user_agent("AetherLauncher/0.1.0")
+            .user_agent("StratusLauncher/0.1.0")
             .timeout(Duration::from_secs(120))
             .redirect(redirect_policy(allow_insecure))
             .build()
@@ -809,7 +809,7 @@ mod tests {
     }
 
     fn tmp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("aether-download-{name}"));
+        let dir = std::env::temp_dir().join(format!("stratus-download-{name}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -818,7 +818,7 @@ mod tests {
     #[tokio::test]
     async fn download_and_cache_hit() {
         let server = TestServer::start().await;
-        let payload = b"hello aether".to_vec();
+        let payload = b"hello stratus".to_vec();
         server.serve("/file.bin", payload.clone());
         let dir = tmp_dir("cache");
         let dest = dir.join("file.bin");

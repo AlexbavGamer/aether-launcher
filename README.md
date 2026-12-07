@@ -1,4 +1,4 @@
-# Aether Launcher
+# Stratus Launcher
 
 Launcher independente para Minecraft: Java Edition, com backend em
 Rust e interface desktop em Tauri 2 + React + TypeScript.
@@ -32,7 +32,7 @@ Rust e interface desktop em Tauri 2 + React + TypeScript.
 > instâncias, backup e restauração em ZIP, e exportação de
 > diagnóstico sem dados sensíveis. O extra da Fase 7 adiciona
 > **compartilhamento de modpacks por código e link
-> (`aether://modpack?code=…`)**, sem servidor: o código leva o
+> (`stratus://modpack?code=…`)**, sem servidor: o código leva o
 > nome do pacote, a versão do jogo, o loader e a lista de
 > arquivos — sem overrides/configs (a fidelidade total continua
 > sendo a exportação `.mrpack`). O login real com
@@ -57,7 +57,7 @@ corrigido** (AU-1, validação ao vivo do login, que depende de
 aprovação da Microsoft e de máquina real — ver abaixo).
 
 - **Testes:** `cargo test --workspace --exclude
-  aether-launcher-desktop` — **283 passando, 0 falhando, 5
+  stratus-launcher-desktop` — **283 passando, 0 falhando, 5
   ignorados** (eram 203 na auditoria). `npm run build`
   passando (1612 módulos). `cargo fmt --check` passando.
   `cargo clippy --all-targets` sem erros e **sem warnings**
@@ -83,7 +83,7 @@ aprovação da Microsoft e de máquina real — ver abaixo).
   no callback loopback, `uhs` conferido, mapa XErr completo,
   tokens redigidos em `Debug`, `accounts.json` com migração e
   backup de corrompido. Falta só a validação ao vivo (AU-1).
-- **Desktop:** `cargo check -p aether-launcher-desktop`
+- **Desktop:** `cargo check -p stratus-launcher-desktop`
   continua bloqueado neste VM (faltam `gdk`/`webkit`; apt com
   pacotes quebrados — ver "Limitação conhecida" abaixo), mas
   os 59 comandos, DTOs e `AppState` foram verificados por
@@ -165,7 +165,7 @@ confirmação do CSP da skin no WebView real.
   tentativa retome os arquivos já baixados e validados em vez de
   recomeçar do zero, e é removido só no sucesso.
 - SQLite migrado para `user_version = 2` (tabela `installed_files`),
-  com backup automático do banco v1 (`aether.db.v1.bak`) antes da
+  com backup automático do banco v1 (`stratus.db.v1.bak`) antes da
   migração — migração testada com banco v1 real.
 - Comandos Tauri (Fase 2): `get_game_versions` e `install_vanilla`,
   com progresso real via o `JobManager` da Fase 1 (estágios +
@@ -586,7 +586,7 @@ confirmação do CSP da skin no WebView real.
   instância, que começa como não instalada. O botão Duplicar,
   antes desabilitado, funciona de verdade.
 - **Diagnóstico** — exporta um relatório JSON
-  (`<data-root>/diagnostics/aether-diagnostics-<data>.json`)
+  (`<data-root>/diagnostics/stratus-diagnostics-<data>.json`)
   com versões do launcher/Java/SO, instâncias, jobs recentes e
   um resumo da configuração. Antes de escrever, o relatório é
   redigido: valores sob chaves de segredo (`token`, `secret`,
@@ -625,11 +625,11 @@ confirmação do CSP da skin no WebView real.
 
 - **Sem servidor, sem código curto**: o código é autocontido
   (`modpack-manager/src/share.rs`). Formato versionado
-  `AETHER1-<base64url(deflate(JSON compacto))>`, com
+  `STRATUS1-<base64url(deflate(JSON compacto))>`, com
   `format_version: 1` dentro do JSON; o JSON é comprimido com
   DEFLATE (`flate2`, já dependência transitiva via `zip`) para
   o código continuar copiável mesmo com muitos arquivos. O
-  link é `aether://modpack?code=<código>`; a importação aceita
+  link é `stratus://modpack?code=<código>`; a importação aceita
   o código cru ou o link (inclusive com o parâmetro
   percent-encoded). Nenhum domínio `https` próprio foi
   inventado e nenhum protocolo foi registrado fora do que o
@@ -669,11 +669,11 @@ confirmação do CSP da skin no WebView real.
 - Frontend: na página **Modpacks**, seção Compartilhar (gera o
   código e o link de uma instância importada de modpack, com
   copiar código / copiar link e o aviso sobre overrides) e
-  seção Importar por código (código ou link `aether://`, com
+  seção Importar por código (código ou link `stratus://`, com
   nome opcional). Sem dados fictícios. O visual segue o mockup
   (doc 14 v1.1).
 - Testes do extra: 14 unitários no `modpack-manager`
-  (round-trip código ↔ payload, link `aether://` e
+  (round-trip código ↔ payload, link `stratus://` e
   percent-encoded, rejeição de prefixo errado, código truncado
   e adulterado, payload grande demais, mais de 500 arquivos,
   path traversal, provedor desconhecido, SHA-1 inválido,
@@ -715,7 +715,7 @@ confirmação do CSP da skin no WebView real.
   está configurado nesta versão**: não há dependência do plugin
   em `apps/desktop/Cargo.toml`, não há endpoint nem chave, e
   nenhuma URL foi inventada — não existe servidor de updates do
-  Aether. Para ativar, é preciso: (1) um lugar público para
+  Stratus. Para ativar, é preciso: (1) um lugar público para
   hospedar os artefatos e o manifesto (ex.: GitHub Releases, que
   o plugin suporta com endpoint configurável); (2) gerar o par
   de chaves com `cargo tauri signer generate`; (3) guardar a
@@ -736,7 +736,7 @@ confirmação do CSP da skin no WebView real.
     WebView2 (já vem no Windows 10/11). `cd apps/desktop &&
     cargo tauri build` gera o instalador NSIS (`.exe`) e, com o
     WiX Toolset 3.x instalado, o MSI. Artefato esperado:
-    `target/release/bundle/nsis/Aether Launcher_0.1.0_x64-setup.exe`.
+    `target/release/bundle/nsis/Stratus Launcher_0.1.0_x64-setup.exe`.
   - **Linux**: Rust, Node 24, `cargo tauri` (CLI 2.x, ver
     "Build no Linux") e as bibliotecas de sistema do Tauri 2
     (`libwebkit2gtk-4.1-dev`, `libgtk-3-dev`,
@@ -777,7 +777,7 @@ confirmação do CSP da skin no WebView real.
   segredos) e anexar os instaladores assinados de cada
   plataforma, com as notas de versão resumindo as Fases 1–8.
   O zip de entrega do código-fonte está em
-  `~/workspace/your_files/aether-launcher.zip` (ver
+  `~/workspace/your_files/stratus-launcher.zip` (ver
   `FINAL_DELIVERY.md`).
 - **Política de privacidade e licenças**: `PRIVACY.md` (sem
   telemetria; tokens só no keyring do SO; dados locais; rede só
@@ -819,7 +819,7 @@ confirmação do CSP da skin no WebView real.
 - **Licença do projeto**: MIT (`LICENSE`, copyright 2026
   Alexsandre). O código é independente — nada foi copiado do
   PrismLauncher (ADR-004).
-- **Minecraft**: marca da Mojang/Microsoft. O Aether Launcher
+- **Minecraft**: marca da Mojang/Microsoft. O Stratus Launcher
   não é afiliado à Mojang ou à Microsoft, não redistribui o jogo
   (o client é baixado dos servidores da Mojang pela conta do
   usuário) e não inclui texturas, sons ou outros assets do
@@ -877,8 +877,8 @@ Pré-requisitos:
   `wget`, `file`, `libxdo-dev`, `patchelf`.
 
 ```sh
-git clone <repositório> aether-launcher
-cd aether-launcher
+git clone <repositório> stratus-launcher
+cd stratus-launcher
 cd frontend && npm install && cd ..
 ```
 
@@ -900,8 +900,8 @@ cd frontend && npm run dev   # http://localhost:1420
 ```
 
 Diretório de dados: por padrão, o diretório de dados do SO
-(`~/.local/share/aether-launcher` no Linux). Para desenvolvimento,
-defina `AETHER_DATA_DIR=/tmp/aether-dev` — o app nunca toca o
+(`~/.local/share/stratus-launcher` no Linux). Para desenvolvimento,
+defina `STRATUS_DATA_DIR=/tmp/stratus-dev` — o app nunca toca o
 diretório real do usuário quando essa variável está definida.
 
 ## Build no Linux
@@ -934,9 +934,9 @@ cd apps/desktop && cargo tauri build --bundles deb,appimage
 
 Artefatos:
 
-- `target/release/aether-launcher` — o executável.
-- `target/release/bundle/deb/Aether Launcher_0.1.0_amd64.deb`
-- `target/release/bundle/appimage/Aether Launcher_0.1.0_amd64.AppImage`
+- `target/release/stratus-launcher` — o executável.
+- `target/release/bundle/deb/Stratus Launcher_0.1.0_amd64.deb`
+- `target/release/bundle/appimage/Stratus Launcher_0.1.0_amd64.AppImage`
 
 Os bundles são escolhidos na linha de comando (`--bundles`); o
 `tauri.conf.json` não fixa `bundle.targets`, então o build de
@@ -958,14 +958,14 @@ dele) é o que valida o arquivo de verdade.
 
 O app registra tudo em `<diretório-de-dados>/logs/`:
 
-- `aether.log` — log contínuo (rotação por tamanho: 10 MiB por
+- `stratus.log` — log contínuo (rotação por tamanho: 10 MiB por
   arquivo, 2 arquivos antigos mantidos). No Windows o diretório
-  de dados é `%APPDATA%\aether-launcher`, então o log fica em
-  `%APPDATA%\aether-launcher\logs\aether.log`.
+  de dados é `%APPDATA%\stratus-launcher`, então o log fica em
+  `%APPDATA%\stratus-launcher\logs\stratus.log`.
 - `crash-<milissegundos>.log` — um arquivo por crash, com hora,
   thread, mensagem do panic, localização e backtrace. Se o app
   fechar sozinho, este é o primeiro arquivo a olhar; envie ele
-  junto com o `aether.log` no relato do bug.
+  junto com o `stratus.log` no relato do bug.
 - `alloc-error-<milissegundos>.log` — falha de alocação de
   memória (o processo aborta sem unwind, então o hook de pânico
   não a vê): hora, thread, tamanho e alinhamento da alocação que
@@ -974,7 +974,7 @@ O app registra tudo em `<diretório-de-dados>/logs/`:
 - `unexpected-exit-<milissegundos>.log` — a sessão anterior
   terminou sem desligamento limpo: hora e o último passo de job
   registrado (qual job, qual etapa). Gerado na abertura seguinte,
-  junto com uma linha `ERROR` no `aether.log`.
+  junto com uma linha `ERROR` no `stratus.log`.
 - `last-step.json` — último passo de job registrado (job, tipo,
   etapa, instância, hora). É sobrescrito a cada mudança de etapa;
   serve de base para o relatório acima. Não é um log de erro por
@@ -986,7 +986,7 @@ O app registra tudo em `<diretório-de-dados>/logs/`:
 
 Ao reportar um crash, envie os arquivos `crash-*.log`,
 `alloc-error-*.log` ou `unexpected-exit-*.log` que existirem,
-junto com o `aether.log` da mesma pasta.
+junto com o `stratus.log` da mesma pasta.
 
 Nem o log nem o relatório de crash contêm tokens, senhas ou
 chaves de API — o launcher nunca registra credenciais.
@@ -1137,7 +1137,7 @@ Resultado verificado nesta máquina (2026-12-05):
 - `cargo fmt --check` e `cargo clippy --all-targets` nos crates de
   domínio: **passando** (`mod-manager` sem avisos; só
   avisos pré-existentes das Fases 1/2 em `instance-manager`).
-- `cargo check -p aether-launcher-desktop`: **bloqueado neste
+- `cargo check -p stratus-launcher-desktop`: **bloqueado neste
   ambiente** — ver "Limitação conhecida" abaixo. Os comandos IPC
   novos (`list_mods`, `set_mod_enabled`, `remove_mod`, `add_mod`,
   `list_resource_packs`, `set_resource_pack_enabled`,
@@ -1156,7 +1156,7 @@ Resultado verificado nesta máquina (2026-12-05):
 
 ## Limitação conhecida: build Tauri sem GUI neste VM
 
-`cargo check -p aether-launcher-desktop` falha na compilação de
+`cargo check -p stratus-launcher-desktop` falha na compilação de
 `gdk-sys`: `Package gdk-3.0 was not found` — faltam as bibliotecas
 de sistema do Tauri no VM. A tentativa de instalá-las com apt
 falhou: `apt-get install` retornou
@@ -1270,7 +1270,7 @@ online, mas o modo offline já deve funcionar.
 
 ## Forge e NeoForge via Meta do PrismLauncher (ForgeWrapper)
 
-Forge e NeoForge instalam no Aether via o serviço Meta do
+Forge e NeoForge instalam no Stratus via o serviço Meta do
 PrismLauncher (`https://meta.prismlauncher.org/v1/`, pacotes
 `net.minecraftforge` / `net.neoforged`, público e gratuito):
 o launcher baixa o JSON da versão escolhida e, a partir dele,
@@ -1292,7 +1292,7 @@ standalone nunca é executado em nenhum caminho; se o Meta
 estiver fora do ar ou a versão não existir lá, a instalação
 falha honestamente ("serviço de metadados indisponível").
 
-Ao lançar uma instância Forge/NeoForge, o Aether **não** coloca
+Ao lançar uma instância Forge/NeoForge, o Stratus **não** coloca
 o cliente Vanilla (`meta/versions/<mc>/<mc>.jar`) no classpath. O
 jar do jogo é o cliente patchado produzido pelo instalador do
 Forge (`forge-<mc>-<versão>-client.jar`), que o FML localiza
@@ -1414,7 +1414,7 @@ o stub vive só em `/tmp`, nunca no repositório.
 ## Estrutura
 
 ```text
-aether-launcher/
+stratus-launcher/
 ├── apps/desktop/          # Tauri 2: comandos, eventos, estado (camada fina)
 ├── crates/
 │   ├── launcher-core/     # tipos, erros, instâncias, jobs, eventos, plataforma
@@ -1452,7 +1452,7 @@ Tauri **2.13.0**, React **19**, Vite **6**, TypeScript **5.7**,
 ## Layout de dados (compartilhado, estilo PrismLauncher)
 
 Os arquivos do jogo são **compartilhados** na raiz dos dados
-(`%APPDATA%\aether-launcher` no Windows) — uma única cópia por
+(`%APPDATA%\stratus-launcher` no Windows) — uma única cópia por
 versão/biblioteca, usada por todas as instâncias:
 
 ```text
@@ -1466,7 +1466,7 @@ versão/biblioteca, usada por todas as instâncias:
 │   └── minecraft/       # diretório do jogo: mods, saves, config, worlds
 ├── staging/             # instalações em andamento (descartável)
 ├── migration-conflicts/ # cópias em conflito encontradas na migração
-└── logs/                # aether.log, crash-*.log, last-step.json
+└── logs/                # stratus.log, crash-*.log, last-step.json
 ```
 
 A instância **não** tem mais `versions/` nem `libraries/` dentro

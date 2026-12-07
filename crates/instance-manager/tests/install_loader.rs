@@ -234,7 +234,7 @@ fn install_fake_java_on_path(root: &Path) -> PathBuf {
     std::fs::create_dir_all(&managed_bin).unwrap();
     let _ = fake_java(&managed_bin, 21);
     std::fs::write(
-        managed_bin.join("..").join(".aether-runtime.json"),
+        managed_bin.join("..").join(".stratus-runtime.json"),
         r#"{"component":"java-runtime-alpha","version":"21.0.2-test","released":"2024-01-01T00:00:00+00:00","manifest_sha1":"a9993e364706816aba3e25717850c26c9cd0d89d"}"#,
     )
     .unwrap();
@@ -570,7 +570,7 @@ fn serve_1201_manifest(server: &FixtureServer) {
 }
 
 async fn setup(name: &str, server: &FixtureServer) -> (PathBuf, InstanceManager) {
-    let root = std::env::temp_dir().join(format!("aether-loader-it-{name}"));
+    let root = std::env::temp_dir().join(format!("stratus-loader-it-{name}"));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     install_fake_java_on_path(&root);

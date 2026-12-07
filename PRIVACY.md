@@ -1,6 +1,6 @@
-# Política de privacidade — Aether Launcher (0.1.0-dev)
+# Política de privacidade — Stratus Launcher (0.1.0-dev)
 
-Versão: 2026-12-05. Este documento descreve o que o Aether Launcher
+Versão: 2026-12-05. Este documento descreve o que o Stratus Launcher
 coleta, armazena e transmite. Resumo curto: **o launcher não tem
 telemetria, não tem conta própria, não tem servidor próprio e não
 envia dados seus para ninguém além dos serviços que você usa
@@ -10,15 +10,15 @@ CurseForge) quando você pede uma ação que precisa deles.**
 ## Dados armazenados localmente (só na sua máquina)
 
 Tudo abaixo fica no diretório de dados do SO
-(`~/.local/share/aether-launcher` no Linux, equivalente no Windows
-e no macOS), ou no caminho de `AETHER_DATA_DIR` quando definido.
+(`~/.local/share/stratus-launcher` no Linux, equivalente no Windows
+e no macOS), ou no caminho de `STRATUS_DATA_DIR` quando definido.
 Nada disso sai da máquina, exceto nas transmissões descritas em
 "Dados transmitidos".
 
 - **Configuração global** (`config.json`): preferências do
   aplicativo (tema, diretório de dados, conta padrão, chave de API
   da CurseForge quando você informa uma — ver abaixo).
-- **Banco SQLite** (`aether.db`): índice de instâncias, jobs de
+- **Banco SQLite** (`stratus.db`): índice de instâncias, jobs de
   download e arquivos instalados. Não contém tokens nem senhas.
 - **Instâncias** (`instances/<id>/`): `instance.json` com as
   configurações da instância, o `.minecraft` com o jogo, mods,
@@ -78,7 +78,7 @@ rastreamento às requisições.
 
 - **Sem telemetria, analytics ou rastreamento.** Nenhum evento
   de uso, erro ou crash é enviado para lugar nenhum.
-- **Sem conta Aether.** Não há cadastro, login próprio nem
+- **Sem conta Stratus.** Não há cadastro, login próprio nem
   sincronização em nuvem.
 - **Sem publicidade.**
 - **Sem execução de código de terceiros.** Modpacks, mods e

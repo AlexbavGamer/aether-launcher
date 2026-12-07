@@ -5,13 +5,13 @@ Sem servidor, sem código curto, sem backend novo.
 
 ## Formato
 
-- Código: `AETHER1-<base64url(JSON compacto)>`, versionado (`format_version: 1`).
+- Código: `STRATUS1-<base64url(JSON compacto)>`, versionado (`format_version: 1`).
 - Compressão (ex.: flate2) apenas se já houver dependência compatível no workspace ou custo baixo.
   - Implementado: o JSON compacto é comprimido com DEFLATE (`flate2`, já dependência transitiva
     via `zip`) antes do base64url — o formato no fio é
-    `AETHER1-<base64url(deflate(JSON compacto))>`. O prefixo versionado permite evoluir o formato.
-- Link: `aether://modpack?code=<código com URL-encoding>`.
-- Aceitar na importação tanto o código cru quanto o link `aether://`.
+    `STRATUS1-<base64url(deflate(JSON compacto))>`. O prefixo versionado permite evoluir o formato.
+- Link: `stratus://modpack?code=<código com URL-encoding>`.
+- Aceitar na importação tanto o código cru quanto o link `stratus://`.
 - Não inventar domínio https próprio nem registrar protocolo fora do que o Tauri já suporta neste projeto.
 - Link oficial da CurseForge continua NÃO suportado (ADR-007, endpoint indocumentado).
 

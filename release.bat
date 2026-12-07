@@ -1,5 +1,5 @@
 @echo off
-:: release.bat — corta uma release do Aether Launcher no GitHub.
+:: release.bat — corta uma release do Stratus Launcher no GitHub.
 ::
 :: Calcula a proxima versao pelo esquema 0.1.<nº de commits>
 :: (o mesmo do build), mostra a versao e a tag, pede confirmacao,
@@ -15,7 +15,7 @@ setlocal
 cd /d "%~dp0"
 
 echo ============================================
-echo  Aether Launcher - Cortar release no GitHub
+echo  Stratus Launcher - Cortar release no GitHub
 echo ============================================
 
 where git >nul 2>&1
@@ -86,8 +86,8 @@ if errorlevel 1 (
 echo.
 echo ============================================
 echo  Tag %TAG% enviada! O workflow "Release" ja esta rodando:
-echo  https://github.com/AlexbavGamer/aether-launcher/actions
+echo  https://github.com/AlexbavGamer/stratus-launcher/actions
 echo  A release aparece em:
-echo  https://github.com/AlexbavGamer/aether-launcher/releases
+echo  https://github.com/AlexbavGamer/stratus-launcher/releases
 echo ============================================
 pause

@@ -36,7 +36,7 @@ impl OptionsFile {
     /// file, then rename).
     pub fn save(&self, mc_dir: &Path) -> Result<()> {
         let path = mc_dir.join("options.txt");
-        let tmp = mc_dir.join("options.txt.aether-tmp");
+        let tmp = mc_dir.join("options.txt.stratus-tmp");
         let mut text = self.lines.join("\n");
         if !text.is_empty() {
             text.push('\n');
@@ -111,7 +111,7 @@ mod tests {
 
     #[test]
     fn round_trips_options() {
-        let dir = std::env::temp_dir().join(format!("aether-opts-test-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("stratus-opts-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("options.txt"),
@@ -134,7 +134,7 @@ mod tests {
 
     #[test]
     fn missing_file_is_empty() {
-        let dir = std::env::temp_dir().join(format!("aether-opts-test-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("stratus-opts-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let opts = OptionsFile::load(&dir).unwrap();
         assert!(opts.resource_packs().is_empty());

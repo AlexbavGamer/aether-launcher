@@ -15,5 +15,5 @@ static GLOBAL: launcher_core::crash_log::ReportingAllocator =
     launcher_core::crash_log::ReportingAllocator;
 
 fn main() {
-    aether_launcher_desktop_lib::run();
+    stratus_launcher_desktop_lib::run();
 }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, invokeErrorMessage, onAetherEvent } from "../services/tauri";
+import { api, invokeErrorMessage, onStratusEvent } from "../services/tauri";
 import type { JobDto } from "../types";
 
 export function useJobs() {
@@ -32,7 +32,7 @@ export function useJobs() {
     ];
     const unlistens: Array<() => void> = [];
     for (const event of events) {
-      void onAetherEvent(event, () => void refresh()).then((fn) =>
+      void onStratusEvent(event, () => void refresh()).then((fn) =>
         unlistens.push(fn),
       );
     }

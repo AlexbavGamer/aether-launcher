@@ -46,7 +46,7 @@ pub struct Http {
 impl Http {
     pub fn new(allow_insecure: bool) -> Self {
         let client = reqwest::Client::builder()
-            .user_agent("AetherLauncher/0.1.0")
+            .user_agent("StratusLauncher/0.1.0")
             .timeout(std::time::Duration::from_secs(30))
             .redirect(redirect_policy(allow_insecure))
             .build()

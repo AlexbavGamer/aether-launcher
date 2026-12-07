@@ -179,7 +179,7 @@ pub struct AuthFlow {
 impl AuthFlow {
     pub fn new(config: AuthConfig) -> Result<Self> {
         let client = Client::builder()
-            .user_agent("Aether-Launcher/0.1.0")
+            .user_agent("Stratus-Launcher/0.1.0")
             .build()
             .map_err(|e| AuthError::Http(format!("could not build the HTTP client: {e}")))?;
         Ok(Self { client, config })

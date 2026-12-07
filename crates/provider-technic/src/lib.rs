@@ -6,7 +6,7 @@
 //! - **Technic Platform API** (`api.technicpack.net`) — pack
 //!   metadata. A `?build=` query parameter is **mandatory**
 //!   (a bare request returns 401); this client sends
-//!   `build=aether-launcher`:
+//!   `build=stratus-launcher`:
 //!   - `GET /modpack/{slug}?build=` — one pack
 //!     (`displayName`, `description`, `minecraft`, `version`,
 //!     `installs`, `runs`, `icon`/`logo`/`background`, `solder`
@@ -38,7 +38,7 @@
 //! version — the pack's `version` — whose install is the zip
 //! itself, extracted over the game directory. The loader is
 //! not known for these packs (a `bin/modpack.jar` inside the
-//! zip is not wired to Aether's launcher), so the install
+//! zip is not wired to Stratus's launcher), so the install
 //! completes but the game may launch as vanilla — see
 //! docs/07. Nothing here is copied from another launcher.
 
@@ -56,7 +56,7 @@ pub const TECHNIC_API_BASE: &str = "https://api.technicpack.net";
 /// The `build` identifier sent on every Platform request.
 /// The Platform requires it (a request without it is
 /// rejected with 401); it identifies the calling launcher.
-pub const TECHNIC_BUILD: &str = "aether-launcher";
+pub const TECHNIC_BUILD: &str = "stratus-launcher";
 
 /// Maximum size of an API response body (D-3). Technic
 /// answers are small JSON documents; anything larger is not a
@@ -64,7 +64,7 @@ pub const TECHNIC_BUILD: &str = "aether-launcher";
 pub const MAX_API_RESPONSE_BYTES: u64 = 8 * 1024 * 1024;
 
 /// User-Agent sent on every request.
-const USER_AGENT: &str = "AetherLauncher/0.1.0 (https://github.com/AlexbavGamer/aether-launcher)";
+const USER_AGENT: &str = "StratusLauncher/0.1.0 (https://github.com/AlexbavGamer/stratus-launcher)";
 
 /// Redirect policy for the API client (D-2): follow a redirect
 /// only when it stays on HTTPS (or, in test/dev mode, on a

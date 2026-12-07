@@ -91,7 +91,7 @@ impl ModrinthClient {
     /// `http://` loopback URLs.
     pub fn with_options(base_url: String, allow_insecure: bool) -> Self {
         let client = reqwest::Client::builder()
-            .user_agent("AetherLauncher/0.1.0")
+            .user_agent("StratusLauncher/0.1.0")
             .timeout(std::time::Duration::from_secs(30))
             .redirect(redirect_policy(allow_insecure))
             .build()
@@ -369,7 +369,7 @@ fn parse_loader(value: &str) -> Option<LoaderType> {
 }
 
 // ----------------------------------------------------------------
-// Raw API shapes (only the fields Aether uses; unknown fields
+// Raw API shapes (only the fields Stratus uses; unknown fields
 // are ignored, so additive API changes do not break parsing).
 // ----------------------------------------------------------------
 

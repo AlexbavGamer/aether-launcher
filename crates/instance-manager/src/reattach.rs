@@ -271,14 +271,15 @@ mod tests {
             instance_id: Uuid::new_v4(),
             pid: 1234,
             java_executable: "/usr/lib/jvm/java-21/bin/java".to_string(),
-            game_dir: "/tmp/aether-test/minecraft".to_string(),
+            game_dir: "/tmp/stratus-test/minecraft".to_string(),
             started_at_unix: 1_700_000_000,
         }
     }
 
     #[test]
     fn record_round_trip_and_remove() {
-        let dir = std::env::temp_dir().join(format!("aether-reattach-test-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("stratus-reattach-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let record = sample_record();
         write_running_game_record(&dir, &record).unwrap();

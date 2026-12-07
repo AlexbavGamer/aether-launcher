@@ -3,12 +3,12 @@ setlocal
 cd /d "%~dp0"
 
 echo ============================================
-echo  Aether Launcher - Pull + Versao + Build Frontend + Tauri
+echo  Stratus Launcher - Pull + Versao + Build Frontend + Tauri
 echo ============================================
 
 if not exist "frontend\package.json" (
     echo ERRO: este .bat precisa estar na raiz do repositorio, junto da pasta frontend.
-    echo Mova o build-all.bat para E:\aether-launcher e rode de novo.
+    echo Mova o build-all.bat para E:\stratus-launcher e rode de novo.
     pause
     exit /b 1
 )
@@ -82,7 +82,7 @@ if errorlevel 1 (
 echo.
 echo ============================================
 echo  Build concluido com sucesso!
-echo  Executavel: %~dp0target\release\aether-launcher.exe
+echo  Executavel: %~dp0target\release\stratus-launcher.exe
 echo  Instaladores: %~dp0target\release\bundle\
 echo ============================================
 pause

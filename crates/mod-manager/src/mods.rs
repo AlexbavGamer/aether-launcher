@@ -288,7 +288,7 @@ mod tests {
     }
 
     fn setup() -> (PathBuf, PathBuf) {
-        let root = std::env::temp_dir().join(format!("aether-mods-test-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("stratus-mods-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(root.join(".minecraft").join("mods")).unwrap();
         let mc = root.join(".minecraft");
         (root, mc)

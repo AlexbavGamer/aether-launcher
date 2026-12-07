@@ -1,4 +1,4 @@
-//! Microsoft account authentication for Aether Launcher (Phase 4).
+//! Microsoft account authentication for Stratus Launcher (Phase 4).
 //!
 //! The flow follows the public specs, implemented from scratch
 //! (no PrismLauncher code): Authorization Code with PKCE against

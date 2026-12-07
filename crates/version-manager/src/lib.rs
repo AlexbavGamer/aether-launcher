@@ -204,7 +204,7 @@ impl VersionManager {
         allow_insecure: bool,
     ) -> Self {
         let client = reqwest::Client::builder()
-            .user_agent("AetherLauncher/0.1.0")
+            .user_agent("StratusLauncher/0.1.0")
             .timeout(Duration::from_secs(30))
             .redirect(redirect_policy(allow_insecure))
             .build()
@@ -508,7 +508,7 @@ mod tests {
 
     #[tokio::test]
     async fn cached_manifest_is_used_without_network() {
-        let dir = std::env::temp_dir().join("aether-version-test-cache");
+        let dir = std::env::temp_dir().join("stratus-version-test-cache");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let manager = VersionManager::with_manifest_url(
@@ -535,7 +535,7 @@ mod tests {
 
     #[tokio::test]
     async fn no_cache_and_no_network_is_an_error() {
-        let dir = std::env::temp_dir().join("aether-version-test-nocache");
+        let dir = std::env::temp_dir().join("stratus-version-test-nocache");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let manager = VersionManager::with_manifest_url(
@@ -552,7 +552,7 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn live_manifest_fetch() {
-        let dir = std::env::temp_dir().join("aether-version-test-live");
+        let dir = std::env::temp_dir().join("stratus-version-test-live");
         let _ = std::fs::remove_dir_all(&dir);
         let manager = VersionManager::new(dir.clone());
         let manifest = manager.fetch_manifest().await.unwrap();

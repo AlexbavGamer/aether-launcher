@@ -335,7 +335,7 @@ mod tests {
         assert_eq!(index.objects.len(), 3);
         let manager = AssetManager::new(
             DownloadManager::new(),
-            std::env::temp_dir().join("aether-assets-test"),
+            std::env::temp_dir().join("stratus-assets-test"),
         );
         let plan = manager.plan_objects(&index);
         assert_eq!(plan.len(), 3);
@@ -368,7 +368,7 @@ mod tests {
         .unwrap();
         let manager = AssetManager::new(
             DownloadManager::new(),
-            std::env::temp_dir().join("aether-assets-test"),
+            std::env::temp_dir().join("stratus-assets-test"),
         );
         let plan = manager.plan_objects(&index);
         assert_eq!(plan.len(), 2);

@@ -197,8 +197,8 @@ async fn spawn_server(scenario: Scenario) -> (String, Arc<Mutex<Vec<String>>>) {
 
 fn manager_for(base: &str) -> (Arc<AccountManager>, Arc<MemoryTokenStore>) {
     // Tests never open a real browser.
-    unsafe { std::env::set_var("AETHER_NO_BROWSER", "1") };
-    let dir = std::env::temp_dir().join(format!("aether-auth-test-{}", uuid::Uuid::new_v4()));
+    unsafe { std::env::set_var("STRATUS_NO_BROWSER", "1") };
+    let dir = std::env::temp_dir().join(format!("stratus-auth-test-{}", uuid::Uuid::new_v4()));
     let store = Arc::new(MemoryTokenStore::new());
     let manager = Arc::new(AccountManager::with_config(
         &dir,

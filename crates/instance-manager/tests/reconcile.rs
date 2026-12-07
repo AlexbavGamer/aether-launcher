@@ -12,7 +12,7 @@ use launcher_core::{InstallStatus, Instance};
 use launcher_storage::instances as instance_store;
 
 fn test_setup(name: &str) -> (std::path::PathBuf, InstanceManager) {
-    let root = std::env::temp_dir().join(format!("aether-it-reconcile-{name}"));
+    let root = std::env::temp_dir().join(format!("stratus-it-reconcile-{name}"));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let config = AppConfig {

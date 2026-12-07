@@ -296,7 +296,7 @@ impl GameVersionDto {
     }
 }
 
-/// One Mojang Java runtime downloaded by Aether into
+/// One Mojang Java runtime downloaded by Stratus into
 /// `<data-root>/java/<component>/<version>/` (see
 /// `install_java_runtime` / `list_java_runtimes`).
 #[derive(Debug, Clone, Serialize)]
@@ -480,7 +480,7 @@ pub struct DataRootInfoDto {
     pub configured_root: Option<String>,
     /// The OS default root (what "back to default" means).
     pub default_root: String,
-    /// True when `AETHER_DATA_DIR` is set: the env wins and the
+    /// True when `STRATUS_DATA_DIR` is set: the env wins and the
     /// picker must stay disabled.
     pub env_override: bool,
     /// Set when the configured root could not be used this
@@ -889,7 +889,7 @@ pub struct ExportModpackDto {
 }
 
 /// What `generate_modpack_share_code` produced: the code, the
-/// `aether://` link, how many files the code carries, files
+/// `stratus://` link, how many files the code carries, files
 /// that could not be represented in a code, and the warnings
 /// the UI must show (the code never includes overrides).
 #[derive(Debug, Clone, Serialize)]

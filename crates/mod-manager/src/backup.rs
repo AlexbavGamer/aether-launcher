@@ -336,7 +336,7 @@ mod tests {
 
     fn setup_instance(name: &str) -> (PathBuf, Instance) {
         let root =
-            std::env::temp_dir().join(format!("aether-backup-test-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("stratus-backup-test-{}", uuid::Uuid::new_v4()));
         let dir = root.join("instances").join(name);
         std::fs::create_dir_all(dir.join("minecraft").join("mods")).unwrap();
         std::fs::create_dir_all(dir.join("minecraft").join("saves").join("World 1")).unwrap();
@@ -435,7 +435,7 @@ mod tests {
         }
         let bytes = buf.into_inner();
         let root =
-            std::env::temp_dir().join(format!("aether-backup-test-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("stratus-backup-test-{}", uuid::Uuid::new_v4()));
         let dest = root.join("restored");
         std::fs::create_dir_all(dest.join("minecraft")).unwrap();
         let extracted = extract_backup(&bytes, &dest).unwrap();
@@ -464,6 +464,6 @@ mod tests {
             inspect_backup(&bytes),
             Err(ModError::InvalidArchive(_))
         ));
-        let _ = std::fs::remove_dir_all(std::env::temp_dir().join("aether-backup-test-x"));
+        let _ = std::fs::remove_dir_all(std::env::temp_dir().join("stratus-backup-test-x"));
     }
 }

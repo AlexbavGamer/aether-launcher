@@ -111,7 +111,7 @@ fn serve_manifest(server: &FixtureServer) {
 }
 
 async fn setup(name: &str, server: &FixtureServer) -> (PathBuf, InstanceManager) {
-    let root = std::env::temp_dir().join(format!("aether-change-version-it-{name}"));
+    let root = std::env::temp_dir().join(format!("stratus-change-version-it-{name}"));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let config = AppConfig {

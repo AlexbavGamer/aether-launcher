@@ -1,4 +1,4 @@
-//! Local content management for Aether Launcher (Fase 7).
+//! Local content management for Stratus Launcher (Fase 7).
 //!
 //! This crate owns everything the user manages *inside* an
 //! instance's `.minecraft/` directory, plus instance

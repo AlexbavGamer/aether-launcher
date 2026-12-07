@@ -1,7 +1,7 @@
 //! Discovery, probing and validation of Java runtimes.
 //!
 //! The official Minecraft launcher ships its own Java runtimes,
-//! published through Mojang's public runtime index, and Aether
+//! published through Mojang's public runtime index, and Stratus
 //! downloads them on demand — see the `java-runtime` crate
 //! ([`JavaRuntimeManager`](java_runtime::JavaRuntimeManager)),
 //! which owns the download and the `<data-root>/java/` layout.
@@ -9,7 +9,7 @@
 //!
 //! - Detect installed Javas: `PATH`, `JAVA_HOME`, the usual
 //!   per-OS install directories, **and** runtimes managed by
-//!   Aether itself (see [`managed_java_installations`], source
+//!   Stratus itself (see [`managed_java_installations`], source
 //!   [`JavaSource::Managed`]). The system-wide detectors stay
 //!   available as a library API (and for tests), but launches
 //!   never use them: a launch only runs runtimes from
@@ -66,7 +66,7 @@ pub enum JavaSource {
     CommonDirectory,
     /// Chosen manually by the user (an explicit path).
     Manual,
-    /// Downloaded and managed by Aether itself
+    /// Downloaded and managed by Stratus itself
     /// (`<data-root>/java/<component>/<version>`).
     Managed,
 }
@@ -234,7 +234,7 @@ pub fn default_common_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-/// Directory runtimes managed by Aether live in:
+/// Directory runtimes managed by Stratus live in:
 /// `<data-root>/java/<component>/<version>/` (owned by the
 /// `java-runtime` crate; this delegates so both crates agree on
 /// the layout).
@@ -484,7 +484,7 @@ pub fn detect_with_search(search: &SearchConfig) -> Vec<JavaInstallation> {
     found
 }
 
-/// Detect the runtimes Aether itself downloaded into
+/// Detect the runtimes Stratus itself downloaded into
 /// `<data-root>/java/<component>/<version>/`, probing each one.
 /// A runtime whose `java` does not run or whose version cannot be
 /// parsed is skipped (with a warning log), not fatal. Never fails:
@@ -515,7 +515,7 @@ pub fn managed_java_installations(data_root: &Path) -> Vec<JavaInstallation> {
 }
 
 /// Detect installed Javas on this machine, including the runtimes
-/// Aether downloaded itself. Managed runtimes are probed like any
+/// Stratus downloaded itself. Managed runtimes are probed like any
 /// other installation; the list is de-duplicated by canonical
 /// executable path and sorted newest-major first, like
 /// [`detect_java_installations`].
@@ -763,7 +763,7 @@ mod tests {
 
     #[test]
     fn managed_runtime_is_detected() {
-        let dir = std::env::temp_dir().join("aether-java-test-managed");
+        let dir = std::env::temp_dir().join("stratus-java-test-managed");
         let _ = std::fs::remove_dir_all(&dir);
         let bin = dir
             .join("java")
@@ -780,7 +780,7 @@ mod tests {
         // A marker makes the directory a valid managed runtime;
         // without one it is ignored.
         std::fs::write(
-            bin.join("..").join(".aether-runtime.json"),
+            bin.join("..").join(".stratus-runtime.json"),
             r#"{"component":"java-runtime-gamma","version":"17.0.2","released":"2024-01-01T00:00:00+00:00","manifest_sha1":"a9993e364706816aba3e25717850c26c9cd0d89d"}"#,
         )
         .unwrap();
@@ -820,7 +820,7 @@ mod tests {
 
     #[test]
     fn detect_with_fake_java_home() {
-        let dir = std::env::temp_dir().join("aether-java-test-home");
+        let dir = std::env::temp_dir().join("stratus-java-test-home");
         let _ = std::fs::remove_dir_all(&dir);
         let bin = dir.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
@@ -846,7 +846,7 @@ mod tests {
 
     #[test]
     fn detect_skips_broken_candidates() {
-        let dir = std::env::temp_dir().join("aether-java-test-broken");
+        let dir = std::env::temp_dir().join("stratus-java-test-broken");
         let _ = std::fs::remove_dir_all(&dir);
         let bin = dir.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
@@ -871,7 +871,7 @@ mod tests {
 
     #[test]
     fn is_managed_java_path_only_inside_runtimes_dir() {
-        let dir = std::env::temp_dir().join("aether-java-test-managed-path");
+        let dir = std::env::temp_dir().join("stratus-java-test-managed-path");
         let _ = std::fs::remove_dir_all(&dir);
         let managed_java = dir
             .join("java")
@@ -921,7 +921,7 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn managed_detection_ignores_system_java() {
-        let dir = std::env::temp_dir().join("aether-java-test-managed-only");
+        let dir = std::env::temp_dir().join("stratus-java-test-managed-only");
         let _ = std::fs::remove_dir_all(&dir);
         let system_home = dir.join("system-jdk");
         let system_bin = system_home.join("bin");

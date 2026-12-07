@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "SQLite storage, migrations and repositories for Aether Launcher"
+description = "SQLite storage, migrations and repositories for Stratus Launcher"
 
 [dependencies]
 chrono = { workspace = true }

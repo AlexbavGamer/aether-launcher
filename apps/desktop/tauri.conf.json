@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Aether Launcher",
+  "productName": "Stratus Launcher",
   "version": "0.1.0",
-  "identifier": "dev.aether.launcher",
+  "identifier": "dev.stratus.launcher",
   "app": {
     "security": {
       "csp": "default-src 'self'; img-src 'self' data: asset: https: https://asset.localhost; style-src 'self' 'unsafe-inline'"
@@ -13,7 +13,7 @@
         "minHeight": 600,
         "minWidth": 960,
         "resizable": true,
-        "title": "Aether Launcher",
+        "title": "Stratus Launcher",
         "width": 1440
       }
     ]

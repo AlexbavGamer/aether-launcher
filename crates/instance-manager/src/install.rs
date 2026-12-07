@@ -259,7 +259,7 @@ impl VanillaInstaller {
     /// marker) is discarded, because its `.minecraft/` tree would
     /// promote into the wrong place.
     async fn prepare_staging(&self, staging: &Path, version_id: &str) -> Result<()> {
-        let marker = staging.join(".aether-version");
+        let marker = staging.join(".stratus-version");
         let expected = format!("shared-layout-v1\n{version_id}");
         let keep = tokio::fs::read_to_string(&marker)
             .await
@@ -297,7 +297,7 @@ impl VanillaInstaller {
             .map_err(InstallError::Version)?;
 
         // G7: warn (never block) when the version asks for a
-        // launcher newer than Aether is known to support.
+        // launcher newer than Stratus is known to support.
         if let Some(warning) = minimum_launcher_version_warning(&version) {
             warn!("{warning}");
         }

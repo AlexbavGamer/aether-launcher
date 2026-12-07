@@ -9,7 +9,7 @@
 //! installer jar plus the installer tooling (installertools and
 //! the processor libraries). The game is launched **through**
 //! the ForgeWrapper, exactly like Prism Launcher does —
-//! Aether never runs the official standalone installer
+//! Stratus never runs the official standalone installer
 //! (`SimpleInstaller --install-client`), and never reimplements
 //! the installer's processor pipeline (DOWNLOAD_MOJMAPS,
 //! MCP_DATA, MERGE_MAPPING, BUNDLER_EXTRACT, …): the wrapper
@@ -28,7 +28,7 @@
 //! 3. locate the Vanilla client jar at the Maven path
 //!    `com/mojang/minecraft/<mc>/minecraft-<mc>-client.jar`
 //!    (the MultiMC/Prism layout — **not** the Vanilla
-//!    `versions/<mc>/<mc>.jar` path Aether installs to, which
+//!    `versions/<mc>/<mc>.jar` path Stratus installs to, which
 //!    the wrapper never looks at);
 //! 4. read `install_profile.json` from the installer jar and
 //!    run the install (processors, mappings, libraries) when
@@ -37,7 +37,7 @@
 //!    and invoke `BootstrapLauncher`.
 //!
 //! Steps 2 and 3 are what failed before this module existed:
-//! Aether never downloaded `mavenFiles` and never placed the
+//! Stratus never downloaded `mavenFiles` and never placed the
 //! client jar at the Maven path, so the wrapper threw
 //! `RuntimeException: Unable to detect the forge installer!`
 //! at launch — after the install had "succeeded". The install
@@ -113,7 +113,7 @@ pub fn installer_maven_path(
 /// Maven path of the Vanilla client jar as the ForgeWrapper
 /// detector expects it:
 /// `com/mojang/minecraft/<mc>/minecraft-<mc>-client.jar`.
-/// Aether's Vanilla install puts the client at
+/// Stratus's Vanilla install puts the client at
 /// `versions/<mc>/<mc>.jar` instead, so the loader install
 /// copies it to this path (see `install_steps` in
 /// `instance-manager`).
@@ -505,7 +505,7 @@ mod tests {
 
     #[test]
     fn prerequisites_accept_a_complete_wrapper_setup() {
-        let dir = std::env::temp_dir().join("aether-forgewrapper-ok");
+        let dir = std::env::temp_dir().join("stratus-forgewrapper-ok");
         let _ = std::fs::remove_dir_all(&dir);
         write_file(
             &dir.join("libraries/net/neoforged/neoforge/21.1.133/neoforge-21.1.133-installer.jar"),
@@ -534,7 +534,7 @@ mod tests {
         // installer writes — it is NOT what the Meta install
         // persists. Accepting it here would reintroduce the
         // original bug in the other direction.
-        let dir = std::env::temp_dir().join("aether-forgewrapper-bad-main");
+        let dir = std::env::temp_dir().join("stratus-forgewrapper-bad-main");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let profile = profile_with_args(
@@ -560,7 +560,7 @@ mod tests {
 
     #[test]
     fn prerequisites_reject_a_missing_installer_jar() {
-        let dir = std::env::temp_dir().join("aether-forgewrapper-no-installer");
+        let dir = std::env::temp_dir().join("stratus-forgewrapper-no-installer");
         let _ = std::fs::remove_dir_all(&dir);
         // Client jar and processor input present, installer jar
         // missing: the exact state the old install left behind.
@@ -586,7 +586,7 @@ mod tests {
 
     #[test]
     fn prerequisites_reject_a_missing_client_jar() {
-        let dir = std::env::temp_dir().join("aether-forgewrapper-no-client");
+        let dir = std::env::temp_dir().join("stratus-forgewrapper-no-client");
         let _ = std::fs::remove_dir_all(&dir);
         write_file(
             &dir.join("libraries/net/neoforged/neoforge/21.1.133/neoforge-21.1.133-installer.jar"),
@@ -614,7 +614,7 @@ mod tests {
         // (neoform) missing — the installer failed at launch
         // with "Input does not exist" after the install had
         // "succeeded". The prerequisite check must catch it.
-        let dir = std::env::temp_dir().join("aether-forgewrapper-no-neoform");
+        let dir = std::env::temp_dir().join("stratus-forgewrapper-no-neoform");
         let _ = std::fs::remove_dir_all(&dir);
         write_file(
             &dir.join("libraries/net/neoforged/neoforge/21.1.133/neoforge-21.1.133-installer.jar"),
@@ -648,7 +648,7 @@ mod tests {
         // jar may even be on disk, but nothing records the
         // installer files, so the wrapper cannot be trusted to
         // launch. Fail here instead of crashing at launch.
-        let dir = std::env::temp_dir().join("aether-forgewrapper-no-maven-files");
+        let dir = std::env::temp_dir().join("stratus-forgewrapper-no-maven-files");
         let _ = std::fs::remove_dir_all(&dir);
         write_file(
             &dir.join("libraries/net/neoforged/neoforge/21.1.133/neoforge-21.1.133-installer.jar"),

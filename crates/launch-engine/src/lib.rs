@@ -299,7 +299,7 @@ fn launches_through_forge(instance: &Instance) -> bool {
 /// `is_quick_play_multiplayer` feature, and the client no longer
 /// honours `--server`/`--port`. The rule itself is never emitted
 /// by `expand_arguments` (feature-guarded rules never apply in
-/// Aether), so this only answers "does the version know quick
+/// Stratus), so this only answers "does the version know quick
 /// play" for the quick-join branch above.
 fn version_supports_quick_play_multiplayer(version: &VersionJson) -> bool {
     let Some(arguments) = &version.arguments else {
@@ -456,7 +456,7 @@ pub fn build_launch_command(request: &LaunchRequest<'_>) -> Result<LaunchCommand
         "natives_directory".to_string(),
         request.natives_dir.to_string_lossy().to_string(),
     );
-    jvm_vars.insert("launcher_name".to_string(), "Aether".to_string());
+    jvm_vars.insert("launcher_name".to_string(), "Stratus".to_string());
     jvm_vars.insert(
         "launcher_version".to_string(),
         env!("CARGO_PKG_VERSION").to_string(),
@@ -1068,7 +1068,7 @@ mod tests {
             "Test".to_string(),
             "1.21.1".to_string(),
             None,
-            "/tmp/aether-test-instance".to_string(),
+            "/tmp/stratus-test-instance".to_string(),
         );
         instance.memory_min_mb = 512;
         instance.memory_max_mb = 4096;
@@ -1111,7 +1111,7 @@ mod tests {
     #[test]
     fn build_command_has_classpath_memory_and_placeholders() {
         // The fake java path must exist for the builder's check.
-        let dir = std::env::temp_dir().join("aether-launch-test-java");
+        let dir = std::env::temp_dir().join("stratus-launch-test-java");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let java = dir.join("java");
@@ -1196,7 +1196,7 @@ mod tests {
             "Legacy".to_string(),
             "1.8.9".to_string(),
             None,
-            "/tmp/aether-test-instance".to_string(),
+            "/tmp/stratus-test-instance".to_string(),
         );
         instance.memory_min_mb = 512;
         instance.memory_max_mb = 4096;
@@ -1205,7 +1205,7 @@ mod tests {
 
     #[test]
     fn build_command_adds_library_path_for_legacy_versions() {
-        let dir = std::env::temp_dir().join("aether-launch-test-java-legacy");
+        let dir = std::env::temp_dir().join("stratus-launch-test-java-legacy");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let java = dir.join("java");
@@ -1264,7 +1264,7 @@ mod tests {
         // even though the client JAR itself is intact. The launch
         // command must carry exactly one `-cp` with the built
         // classpath (client JAR first), before the main class.
-        let dir = std::env::temp_dir().join("aether-launch-test-java-legacy-cp");
+        let dir = std::env::temp_dir().join("stratus-launch-test-java-legacy-cp");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let java = dir.join("java");
@@ -1315,7 +1315,7 @@ mod tests {
         // present. It shares the classpath construction with
         // `build_launch_command`, so the two can never disagree
         // about which files a launch needs.
-        let dir = std::env::temp_dir().join("aether-launch-test-missing-file");
+        let dir = std::env::temp_dir().join("stratus-launch-test-missing-file");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let version = fixture_version();
@@ -1374,7 +1374,7 @@ mod tests {
     fn missing_launch_file_legacy_version_has_no_libraries() {
         // The real 1.8.9 fixture has no libraries at all: the
         // only file a legacy launch needs is the client JAR.
-        let dir = std::env::temp_dir().join("aether-launch-test-missing-legacy");
+        let dir = std::env::temp_dir().join("stratus-launch-test-missing-legacy");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let text = include_str!("../../../tests/fixtures/version-1.8.9.json");
@@ -1408,7 +1408,7 @@ mod tests {
                 kind: LoaderType::Forge,
                 version: "11.15.1.2318".to_string(),
             }),
-            "/tmp/aether-test-instance".to_string(),
+            "/tmp/stratus-test-instance".to_string(),
         );
         assert_eq!(
             missing_launch_file(
@@ -1439,7 +1439,7 @@ mod tests {
         // A trusted (UI-typed) `-Djava.library.path` from the
         // instance stands as-is: the fallback must not append a
         // second one next to it.
-        let dir = std::env::temp_dir().join("aether-launch-test-java-legacy-user");
+        let dir = std::env::temp_dir().join("stratus-launch-test-java-legacy-user");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let java = dir.join("java");
@@ -1519,7 +1519,7 @@ mod tests {
     #[test]
     #[cfg(windows)]
     fn prefer_javaw_uses_sibling_when_present() {
-        let dir = std::env::temp_dir().join("aether-javaw-test");
+        let dir = std::env::temp_dir().join("stratus-javaw-test");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let java = dir.join("java.exe");
@@ -1537,7 +1537,7 @@ mod tests {
     #[test]
     #[cfg(windows)]
     fn build_command_prefers_javaw_on_windows() {
-        let dir = std::env::temp_dir().join("aether-launch-test-javaw");
+        let dir = std::env::temp_dir().join("stratus-launch-test-javaw");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let java = dir.join("java.exe");
@@ -1556,7 +1556,7 @@ mod tests {
 
     #[test]
     fn build_command_applies_resolution_and_custom_args() {
-        let dir = std::env::temp_dir().join("aether-launch-test-java2");
+        let dir = std::env::temp_dir().join("stratus-launch-test-java2");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let java = dir.join("java");
@@ -1585,7 +1585,7 @@ mod tests {
 
     #[test]
     fn build_command_appends_quick_join_last() {
-        let dir = std::env::temp_dir().join("aether-launch-test-java6");
+        let dir = std::env::temp_dir().join("stratus-launch-test-java6");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let java = dir.join("java");
@@ -1647,8 +1647,8 @@ mod tests {
         // 1.20+ dropped `--server`/`--port`: the game ignores
         // them and opens at the title screen instead of joining.
         // PrismLauncher passes `--quickPlayMultiplayer <host:port>`
-        // for these versions; Aether must do the same.
-        let dir = std::env::temp_dir().join("aether-launch-test-java7");
+        // for these versions; Stratus must do the same.
+        let dir = std::env::temp_dir().join("stratus-launch-test-java7");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let java = dir.join("java");
@@ -1675,7 +1675,7 @@ mod tests {
 
     #[test]
     fn build_command_quick_joins_ipv6_with_brackets() {
-        let dir = std::env::temp_dir().join("aether-launch-test-java8");
+        let dir = std::env::temp_dir().join("stratus-launch-test-java8");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let java = dir.join("java");
@@ -1703,7 +1703,7 @@ mod tests {
         // `instance.json`) are sanitized at launch time; safe
         // tuning survives and trusted (UI-typed) arguments pass
         // through untouched.
-        let dir = std::env::temp_dir().join("aether-launch-test-java5");
+        let dir = std::env::temp_dir().join("stratus-launch-test-java5");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let java = dir.join("java");
@@ -1748,7 +1748,7 @@ mod tests {
 
     #[test]
     fn build_command_uses_microsoft_session() {
-        let dir = std::env::temp_dir().join("aether-launch-test-java3");
+        let dir = std::env::temp_dir().join("stratus-launch-test-java3");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let java = dir.join("java");
@@ -1792,7 +1792,7 @@ mod tests {
         // Phase 5: Forge/NeoForge profiles use
         // `${library_directory}`, `${classpath_separator}` and
         // `${version_name}` in their JVM arguments.
-        let dir = std::env::temp_dir().join("aether-launch-test-java4");
+        let dir = std::env::temp_dir().join("stratus-launch-test-java4");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let java = dir.join("java");
@@ -1862,7 +1862,7 @@ mod tests {
     ) -> LaunchCommand {
         static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let dir = std::env::temp_dir().join(format!("aether-launch-test-java-forge-{n}"));
+        let dir = std::env::temp_dir().join(format!("stratus-launch-test-java-forge-{n}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let java = dir.join("java");
@@ -1930,7 +1930,7 @@ mod tests {
                 kind: LoaderType::Forge,
                 version: "14.23.5.2860".to_string(),
             }),
-            "/tmp/aether-test-instance".to_string(),
+            "/tmp/stratus-test-instance".to_string(),
         );
         instance.memory_min_mb = 512;
         instance.memory_max_mb = 4096;

@@ -61,7 +61,7 @@ impl FixtureServer {
 }
 
 fn manager_for(server: &FixtureServer, name: &str) -> LoaderManager {
-    let dir = std::env::temp_dir().join(format!("aether-loader-it-{name}"));
+    let dir = std::env::temp_dir().join(format!("stratus-loader-it-{name}"));
     let _ = std::fs::remove_dir_all(&dir);
     let base = server.base_url.clone();
     LoaderManager::with_options(
@@ -357,7 +357,7 @@ async fn prism_meta_unreachable_fails_honestly() {
     let port = listener.local_addr().unwrap().port();
     drop(listener);
     let base = format!("http://127.0.0.1:{port}");
-    let dir = std::env::temp_dir().join("aether-loader-it-meta-down");
+    let dir = std::env::temp_dir().join("stratus-loader-it-meta-down");
     let _ = std::fs::remove_dir_all(&dir);
     let manager = LoaderManager::with_options(
         dir.clone(),
@@ -389,7 +389,7 @@ async fn prism_meta_unreachable_fails_honestly() {
 #[tokio::test]
 #[ignore]
 async fn live_loader_apis() {
-    let dir = std::env::temp_dir().join("aether-loader-it-live");
+    let dir = std::env::temp_dir().join("stratus-loader-it-live");
     let _ = std::fs::remove_dir_all(&dir);
     let manager = LoaderManager::new(dir.clone());
     let fabric = manager

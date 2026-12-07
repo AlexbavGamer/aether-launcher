@@ -53,7 +53,7 @@ pub const MAX_API_RESPONSE_BYTES: u64 = 32 * 1024 * 1024;
 
 /// User-Agent sent on every request (FTB asks third-party
 /// clients to identify themselves).
-const USER_AGENT: &str = "AetherLauncher/0.1.0 (https://github.com/AlexbavGamer/aether-launcher)";
+const USER_AGENT: &str = "StratusLauncher/0.1.0 (https://github.com/AlexbavGamer/stratus-launcher)";
 
 /// Redirect policy for the API client (D-2): follow a redirect
 /// only when it stays on HTTPS (or, in test/dev mode, on a

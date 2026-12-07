@@ -27,7 +27,7 @@ pub fn run() {
     // on Windows — a crash left no trace at all. The root is the
     // RESOLVED one (env override > pointer > default), so the
     // logs live next to the data they describe.
-    let env_override = std::env::var("AETHER_DATA_DIR")
+    let env_override = std::env::var("STRATUS_DATA_DIR")
         .ok()
         .map(std::path::PathBuf::from);
     let data_root = launcher_config::data_root::resolve_data_root(env_override).effective;
@@ -43,13 +43,13 @@ pub fn run() {
     init_logging(&logs_dir);
 
     // One line per startup: version + commit, so a log file
-    // always says which build produced it. (`AETHER_COMMIT`
+    // always says which build produced it. (`STRATUS_COMMIT`
     // comes from build.rs; `CARGO_PKG_VERSION` is the workspace
     // version synced by `scripts/sync-version.mjs`.)
     tracing::info!(
-        "Aether Launcher v{} (commit {})",
+        "Stratus Launcher v{} (commit {})",
         env!("CARGO_PKG_VERSION"),
-        env!("AETHER_COMMIT")
+        env!("STRATUS_COMMIT")
     );
 
     // Previous-session crash evidence: a heartbeat without a
@@ -64,7 +64,7 @@ pub fn run() {
     launcher_core::crash_log::remove_shutdown_marker(&logs_dir);
 
     // Data root can be overridden for development / tests:
-    // `AETHER_DATA_DIR=/tmp/aether-dev`
+    // `STRATUS_DATA_DIR=/tmp/stratus-dev`
     let config = load_config();
     if let Err(err) = config.validate() {
         tracing::error!("invalid configuration: {err}");
@@ -285,7 +285,7 @@ pub fn run() {
         });
 }
 
-/// Log to stdout *and* to `<data-root>/logs/aether.log`
+/// Log to stdout *and* to `<data-root>/logs/stratus.log`
 /// (rotating, 10 MiB per file, 2 old files kept). The file is
 /// what makes a crash diagnosable on Windows, where the
 /// installed `.exe` has no console: without it, a crash left
@@ -297,7 +297,7 @@ pub fn run() {
 fn init_logging(logs_dir: &std::path::Path) {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     let stdout_layer = fmt::layer().with_writer(std::io::stdout);
-    let file_writer = FileMakeWriter::new(logs_dir.join("aether.log"));
+    let file_writer = FileMakeWriter::new(logs_dir.join("stratus.log"));
     let file_layer = fmt::layer().with_writer(file_writer).with_ansi(false);
     let subscriber = tracing_subscriber::registry()
         .with(filter)
@@ -354,7 +354,7 @@ impl std::io::Write for FileWriterGuard<'_> {
 }
 
 fn load_config() -> AppConfig {
-    let env_override = std::env::var("AETHER_DATA_DIR")
+    let env_override = std::env::var("STRATUS_DATA_DIR")
         .ok()
         .map(std::path::PathBuf::from);
     let env_active = env_override.is_some();

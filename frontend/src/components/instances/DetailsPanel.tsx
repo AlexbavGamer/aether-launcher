@@ -97,7 +97,7 @@ export function DetailsPanel({
   const [modpackRecord, setModpackRecord] = useState<ModpackRecordDto | null>(null);
   const [exportProvider, setExportProvider] = useState<"modrinth" | "curseforge">("modrinth");
   const [exportMessage, setExportMessage] = useState<string | null>(null);
-  // Managed Java runtimes (downloaded by Aether) + download state.
+  // Managed Java runtimes (downloaded by Stratus) + download state.
   const [runtimes, setRuntimes] = useState<JavaRuntimeDto[]>([]);
   const [runtimeBusy, setRuntimeBusy] = useState(false);
   const [runtimeMessage, setRuntimeMessage] = useState<string | null>(null);

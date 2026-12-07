@@ -776,10 +776,10 @@ pub fn browser_open_command(url: &str) -> std::process::Command {
 /// Open a URL in the system browser (`xdg-open` / `open` /
 /// `rundll32 url.dll,FileProtocolHandler`), without a shell. The
 /// caller still returns the URL when this fails so the user can
-/// open it manually. `AETHER_NO_BROWSER=1` skips the open (used
+/// open it manually. `STRATUS_NO_BROWSER=1` skips the open (used
 /// by tests).
 pub fn open_url_in_browser(url: &str) -> Result<()> {
-    if std::env::var("AETHER_NO_BROWSER").as_deref() == Ok("1") {
+    if std::env::var("STRATUS_NO_BROWSER").as_deref() == Ok("1") {
         return Ok(());
     }
     let result = browser_open_command(url).spawn();
@@ -854,7 +854,7 @@ mod tests {
 
     #[test]
     fn corrupt_accounts_file_is_backed_up() {
-        let dir = std::env::temp_dir().join(format!("aether-accounts-test-{}", Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("stratus-accounts-test-{}", Uuid::new_v4()));
         write_accounts_file(&dir, "{ this is not json");
         let manager = AccountManager::new(
             &dir,
@@ -891,7 +891,7 @@ mod tests {
 
     #[test]
     fn newer_schema_accounts_file_is_backed_up() {
-        let dir = std::env::temp_dir().join(format!("aether-accounts-test-{}", Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("stratus-accounts-test-{}", Uuid::new_v4()));
         write_accounts_file(
             &dir,
             r#"{"schema_version": 99, "accounts": [], "future_field": 1}"#,
@@ -925,7 +925,7 @@ mod tests {
 
     #[tokio::test]
     async fn remove_account_deletes_token_and_record() {
-        let dir = std::env::temp_dir().join(format!("aether-accounts-test-{}", Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("stratus-accounts-test-{}", Uuid::new_v4()));
         let id = Uuid::parse_str("11111111-1111-4111-8111-111111111111").unwrap();
         write_accounts_file(&dir, &one_account_file(id));
         let store = Arc::new(MemoryTokenStore::new());
@@ -946,7 +946,7 @@ mod tests {
     /// write leaves the token (and the account) untouched.
     #[tokio::test]
     async fn remove_account_keeps_token_when_file_write_fails() {
-        let dir = std::env::temp_dir().join(format!("aether-accounts-test-{}", Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("stratus-accounts-test-{}", Uuid::new_v4()));
         let id = Uuid::parse_str("22222222-2222-4222-8222-222222222222").unwrap();
         write_accounts_file(&dir, &one_account_file(id));
         let store = Arc::new(MemoryTokenStore::new());

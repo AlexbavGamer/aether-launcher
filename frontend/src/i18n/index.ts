@@ -18,7 +18,7 @@
  * (plus a `console.warn`, so a missing key is visible in dev).
  *
  * Language switching mirrors the theme: the choice is persisted in
- * `localStorage` and an `aether-language-changed` event is fired;
+ * `localStorage` and an `stratus-language-changed` event is fired;
  * every component using `useTranslation()` re-renders. No provider
  * or App.tsx change is needed.
  *
@@ -28,8 +28,8 @@
  */
 import { useEffect, useState } from "react";
 
-export const LANGUAGE_CHANGED_EVENT = "aether-language-changed";
-const LANGUAGE_STORAGE_KEY = "aether-language";
+export const LANGUAGE_CHANGED_EVENT = "stratus-language-changed";
+const LANGUAGE_STORAGE_KEY = "stratus-language";
 export const FALLBACK_LANGUAGE = "pt-BR";
 
 export interface LocaleInfo {

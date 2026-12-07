@@ -8,7 +8,7 @@ use crate::jobs::{Job, JobProgress, JobState};
 /// a `job_id` or `instance_id`, a timestamp, and a typed payload.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum AetherEvent {
+pub enum StratusEvent {
     JobCreated,
     JobProgress,
     JobStageChanged,
@@ -20,7 +20,7 @@ pub enum AetherEvent {
     GameExited,
 }
 
-impl AetherEvent {
+impl StratusEvent {
     pub fn name(&self) -> &'static str {
         match self {
             Self::JobCreated => "job-created",
@@ -124,9 +124,9 @@ pub enum InstanceChange {
 }
 
 impl EventPayload {
-    pub fn job_created(job: Job) -> (AetherEvent, Self) {
+    pub fn job_created(job: Job) -> (StratusEvent, Self) {
         (
-            AetherEvent::JobCreated,
+            StratusEvent::JobCreated,
             Self::JobCreated {
                 job,
                 timestamp: Utc::now(),
@@ -134,9 +134,9 @@ impl EventPayload {
         )
     }
 
-    pub fn instance_changed(instance_id: Uuid, change: InstanceChange) -> (AetherEvent, Self) {
+    pub fn instance_changed(instance_id: Uuid, change: InstanceChange) -> (StratusEvent, Self) {
         (
-            AetherEvent::InstanceChanged,
+            StratusEvent::InstanceChanged,
             Self::InstanceChanged {
                 instance_id,
                 change,
@@ -150,9 +150,9 @@ impl EventPayload {
         job_id: Option<Uuid>,
         stream: &str,
         line: &str,
-    ) -> (AetherEvent, Self) {
+    ) -> (StratusEvent, Self) {
         (
-            AetherEvent::GameLog,
+            StratusEvent::GameLog,
             Self::GameLog {
                 instance_id,
                 job_id,
@@ -167,9 +167,9 @@ impl EventPayload {
         instance_id: Uuid,
         job_id: Option<Uuid>,
         exit_code: Option<i32>,
-    ) -> (AetherEvent, Self) {
+    ) -> (StratusEvent, Self) {
         (
-            AetherEvent::GameExited,
+            StratusEvent::GameExited,
             Self::GameExited {
                 instance_id,
                 job_id,
@@ -179,20 +179,20 @@ impl EventPayload {
         )
     }
 
-    pub fn job_terminal(job: Job) -> (AetherEvent, Self) {
+    pub fn job_terminal(job: Job) -> (StratusEvent, Self) {
         let timestamp = Utc::now();
         match job.state {
             JobState::Completed => (
-                AetherEvent::JobCompleted,
+                StratusEvent::JobCompleted,
                 Self::JobCompleted { job, timestamp },
             ),
-            JobState::Failed => (AetherEvent::JobFailed, Self::JobFailed { job, timestamp }),
+            JobState::Failed => (StratusEvent::JobFailed, Self::JobFailed { job, timestamp }),
             JobState::Cancelled => (
-                AetherEvent::JobCancelled,
+                StratusEvent::JobCancelled,
                 Self::JobCancelled { job, timestamp },
             ),
             _ => (
-                AetherEvent::JobProgress,
+                StratusEvent::JobProgress,
                 Self::JobProgress {
                     job_id: job.id,
                     instance_id: job.instance_id,

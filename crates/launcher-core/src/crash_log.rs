@@ -71,7 +71,7 @@ fn now_millis() -> u128 {
 
 /// Maximum size of one log file before rotation (10 MiB).
 pub const MAX_LOG_FILE_BYTES: u64 = 10 << 20;
-/// Rotated log files kept (`aether.log.1`, `aether.log.2`).
+/// Rotated log files kept (`stratus.log.1`, `stratus.log.2`).
 pub const MAX_ROTATED_LOG_FILES: usize = 2;
 
 /// Directory holding the log file and the crash reports.
@@ -166,7 +166,7 @@ fn resolve_launcher_log_path(logs_dir: &Path, name: &str) -> crate::Result<PathB
     Ok(canonical)
 }
 
-/// List the log files in `<data-root>/logs/`: `aether.log`
+/// List the log files in `<data-root>/logs/`: `stratus.log`
 /// first, then newest first. Subdirectories and symlinks are
 /// skipped (a symlink is never a log the launcher wrote). A
 /// missing logs directory is an empty list, not an error — the
@@ -197,12 +197,12 @@ pub fn list_launcher_logs(logs_dir: &Path) -> crate::Result<Vec<LauncherLogFile>
         });
     }
     files.sort_by(|a, b| {
-        // `aether.log` is the live log and the one the user
+        // `stratus.log` is the live log and the one the user
         // almost always wants; everything else by recency.
         match (a.name.as_str(), b.name.as_str()) {
-            ("aether.log", "aether.log") => std::cmp::Ordering::Equal,
-            ("aether.log", _) => std::cmp::Ordering::Less,
-            (_, "aether.log") => std::cmp::Ordering::Greater,
+            ("stratus.log", "stratus.log") => std::cmp::Ordering::Equal,
+            ("stratus.log", _) => std::cmp::Ordering::Less,
+            (_, "stratus.log") => std::cmp::Ordering::Greater,
             _ => b
                 .modified_at
                 .cmp(&a.modified_at)
@@ -384,7 +384,7 @@ fn write_crash_report(logs_dir: &Path, info: &std::panic::PanicHookInfo<'_>) {
     let when = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S UTC");
     let backtrace = std::backtrace::Backtrace::force_capture();
     let text = format!(
-        "Aether Launcher crashed\n\
+        "Stratus Launcher crashed\n\
          time: {when}\n\
          thread: {thread}\n\
          location: {location}\n\
@@ -393,7 +393,7 @@ fn write_crash_report(logs_dir: &Path, info: &std::panic::PanicHookInfo<'_>) {
          backtrace:\n{backtrace}\n\
          \n\
          If the crash repeats, please send this file and \
-         aether.log (same folder) with the bug report.\n"
+         stratus.log (same folder) with the bug report.\n"
     );
     let _ = std::fs::write(&path, text);
 }
@@ -549,13 +549,13 @@ pub fn write_alloc_error_report(logs_dir: &Path, layout: &Layout) -> io::Result<
         };
         let _ = write!(
             out,
-            "Aether Launcher ran out of memory (allocation failure)\n\
+            "Stratus Launcher ran out of memory (allocation failure)\n\
              time: {millis} ms since epoch\n\
              thread: {thread_name}\n\
              allocation: {} bytes, align {}\n\
              \n\
              The process aborted after this report was written. If \
-             the crash repeats, please send this file and aether.log \
+             the crash repeats, please send this file and stratus.log \
              (same folder) with the bug report.\n",
             layout.size(),
             layout.align()
@@ -677,13 +677,13 @@ pub fn check_unexpected_exit(logs_dir: &Path) -> Option<UnexpectedExit> {
     let millis = now_millis();
     let step_json = serde_json::to_string(&step).unwrap_or_default();
     let report = format!(
-        "Aether Launcher: previous session ended unexpectedly\n\
+        "Stratus Launcher: previous session ended unexpectedly\n\
          time: {millis} ms since epoch\n\
          last step: {step_json}\n\
          \n\
          The app was working on job {} ({}), stage \"{}\", when \
          it stopped without a clean shutdown. If this repeats, \
-         please send this file and aether.log (same folder) with \
+         please send this file and stratus.log (same folder) with \
          the bug report.\n",
         step.job_id, step.job_kind, step.stage
     );
@@ -712,8 +712,8 @@ mod tests {
 
     #[test]
     fn log_writer_rotates_by_size() {
-        let dir = temp_dir("aether-crash-log-rotate");
-        let path = dir.join("aether.log");
+        let dir = temp_dir("stratus-crash-log-rotate");
+        let path = dir.join("stratus.log");
         let mut writer = RotatingFileWriter::new(path.clone(), 50);
         writer.write_all(&[b'a'; 30]).unwrap();
         writer.write_all(&[b'b'; 30]).unwrap();
@@ -732,13 +732,13 @@ mod tests {
 
     #[test]
     fn panic_hook_writes_a_crash_report() {
-        let dir = temp_dir("aether-crash-log-hook");
+        let dir = temp_dir("stratus-crash-log-hook");
         let logs = dir.join("logs");
         std::fs::create_dir_all(&logs).unwrap();
         let previous = std::panic::take_hook();
         install_panic_hook(&logs);
         let result = std::panic::catch_unwind(|| {
-            panic!("aether-test-panic-unique-9f31");
+            panic!("stratus-test-panic-unique-9f31");
         });
         assert!(result.is_err());
         // Restore the hook this test installed so other tests
@@ -750,7 +750,7 @@ mod tests {
             let name = entry.file_name().to_string_lossy().to_string();
             if name.starts_with("crash-") && name.ends_with(".log") {
                 let text = std::fs::read_to_string(entry.path()).unwrap();
-                if text.contains("aether-test-panic-unique-9f31") {
+                if text.contains("stratus-test-panic-unique-9f31") {
                     assert!(text.contains("panicked") || text.contains("message:"));
                     assert!(text.contains("backtrace:"));
                     found = true;
@@ -776,7 +776,7 @@ mod tests {
         // The allocator failure path is only exercised by a real
         // allocation failure; test the report function directly
         // with a fake layout instead of trying to provoke an OOM.
-        let dir = temp_dir("aether-crash-log-alloc");
+        let dir = temp_dir("stratus-crash-log-alloc");
         let logs = dir.join("logs");
         std::fs::create_dir_all(&logs).unwrap();
         let layout = Layout::from_size_align(1_234_567, 16).unwrap();
@@ -831,7 +831,7 @@ mod tests {
 
     #[test]
     fn heartbeat_round_trip() {
-        let dir = temp_dir("aether-crash-log-heartbeat");
+        let dir = temp_dir("stratus-crash-log-heartbeat");
         let logs = dir.join("logs");
         let step = sample_step();
         write_heartbeat(&logs, &step).unwrap();
@@ -841,7 +841,7 @@ mod tests {
 
     #[test]
     fn clean_shutdown_marker_round_trip() {
-        let dir = temp_dir("aether-crash-log-marker");
+        let dir = temp_dir("stratus-crash-log-marker");
         let logs = dir.join("logs");
         assert!(!shutdown_marker_path(&logs).exists());
         mark_clean_shutdown(&logs).unwrap();
@@ -855,7 +855,7 @@ mod tests {
 
     #[test]
     fn unexpected_exit_reported_only_when_unclean() {
-        let dir = temp_dir("aether-crash-log-unexpected");
+        let dir = temp_dir("stratus-crash-log-unexpected");
         let logs = dir.join("logs");
         // No heartbeat at all: nothing to report.
         assert!(check_unexpected_exit(&logs).is_none());
@@ -890,8 +890,8 @@ mod tests {
     #[test]
     fn launcher_log_name_validation() {
         for valid in [
-            "aether.log",
-            "aether.log.1",
+            "stratus.log",
+            "stratus.log.1",
             "crash-123456789.log",
             "alloc-error-123.log",
             "last-step.json",
@@ -910,9 +910,9 @@ mod tests {
             "a\\b",
             "a\0b",
             "/etc/passwd",
-            "../aether.log",
-            "aether.log/",
-            "logs/aether.log",
+            "../stratus.log",
+            "stratus.log/",
+            "logs/stratus.log",
         ] {
             assert!(
                 validate_launcher_log_name(invalid).is_err(),
@@ -922,13 +922,13 @@ mod tests {
     }
 
     #[test]
-    fn launcher_log_list_orders_aether_first_then_newest() {
-        let dir = temp_dir("aether-logs-list");
+    fn launcher_log_list_orders_stratus_first_then_newest() {
+        let dir = temp_dir("stratus-logs-list");
         let logs = dir.join("logs");
         std::fs::create_dir_all(&logs).unwrap();
-        // aether.log is created FIRST (oldest) on purpose: it
+        // stratus.log is created FIRST (oldest) on purpose: it
         // must still sort first; the rest sort by recency.
-        std::fs::write(logs.join("aether.log"), b"live").unwrap();
+        std::fs::write(logs.join("stratus.log"), b"live").unwrap();
         std::thread::sleep(std::time::Duration::from_millis(25));
         std::fs::write(logs.join("crash-111.log"), b"old crash").unwrap();
         std::thread::sleep(std::time::Duration::from_millis(25));
@@ -936,12 +936,12 @@ mod tests {
         // A subdirectory and a symlink are not log files.
         std::fs::create_dir_all(logs.join("subdir")).unwrap();
         #[cfg(unix)]
-        std::os::unix::fs::symlink(logs.join("aether.log"), logs.join("link.log")).unwrap();
+        std::os::unix::fs::symlink(logs.join("stratus.log"), logs.join("link.log")).unwrap();
         #[cfg(windows)]
-        let _ = std::os::windows::fs::symlink_file(logs.join("aether.log"), logs.join("link.log"));
+        let _ = std::os::windows::fs::symlink_file(logs.join("stratus.log"), logs.join("link.log"));
         let listed = list_launcher_logs(&logs).unwrap();
         let names: Vec<&str> = listed.iter().map(|f| f.name.as_str()).collect();
-        assert_eq!(names, ["aether.log", "crash-222.log", "crash-111.log"]);
+        assert_eq!(names, ["stratus.log", "crash-222.log", "crash-111.log"]);
         assert_eq!(listed[0].size_bytes, 4);
         // A missing logs directory lists as empty, not an error.
         assert!(
@@ -954,11 +954,11 @@ mod tests {
 
     #[test]
     fn launcher_log_tail_reads_small_files_whole() {
-        let dir = temp_dir("aether-logs-tail-small");
+        let dir = temp_dir("stratus-logs-tail-small");
         let logs = dir.join("logs");
         std::fs::create_dir_all(&logs).unwrap();
-        std::fs::write(logs.join("aether.log"), "linha um\nlinha dois\n").unwrap();
-        let read = read_launcher_log_tail(&logs, "aether.log", 1024).unwrap();
+        std::fs::write(logs.join("stratus.log"), "linha um\nlinha dois\n").unwrap();
+        let read = read_launcher_log_tail(&logs, "stratus.log", 1024).unwrap();
         assert_eq!(read.content, "linha um\nlinha dois\n");
         assert!(!read.truncated);
         assert_eq!(read.size_bytes, 20);
@@ -972,16 +972,16 @@ mod tests {
 
     #[test]
     fn launcher_log_tail_limits_to_max_bytes_and_starts_on_a_line() {
-        let dir = temp_dir("aether-logs-tail-big");
+        let dir = temp_dir("stratus-logs-tail-big");
         let logs = dir.join("logs");
         std::fs::create_dir_all(&logs).unwrap();
         let mut text = String::new();
         for i in 0..20 {
             text.push_str(&format!("linha {i:02}\n"));
         }
-        std::fs::write(logs.join("aether.log"), &text).unwrap();
+        std::fs::write(logs.join("stratus.log"), &text).unwrap();
         let total = text.len() as u64; // 20 lines x 9 bytes = 180
-        let read = read_launcher_log_tail(&logs, "aether.log", 50).unwrap();
+        let read = read_launcher_log_tail(&logs, "stratus.log", 50).unwrap();
         assert!(read.truncated);
         assert_eq!(read.size_bytes, total);
         // The tail ends with the file's last line and starts at
@@ -1006,11 +1006,11 @@ mod tests {
 
     #[test]
     fn launcher_log_tail_rejects_traversal_and_missing_files() {
-        let dir = temp_dir("aether-logs-tail-reject");
+        let dir = temp_dir("stratus-logs-tail-reject");
         let logs = dir.join("logs");
         std::fs::create_dir_all(&logs).unwrap();
-        std::fs::write(logs.join("aether.log"), b"ok").unwrap();
-        assert!(read_launcher_log_tail(&logs, "../aether.log", 1024).is_err());
+        std::fs::write(logs.join("stratus.log"), b"ok").unwrap();
+        assert!(read_launcher_log_tail(&logs, "../stratus.log", 1024).is_err());
         assert!(read_launcher_log_tail(&logs, "a/b.log", 1024).is_err());
         assert!(read_launcher_log_tail(&logs, "missing.log", 1024).is_err());
         let _ = std::fs::remove_dir_all(&dir);
@@ -1018,7 +1018,7 @@ mod tests {
 
     #[test]
     fn launcher_log_tail_rejects_symlink_pointing_outside() {
-        let dir = temp_dir("aether-logs-tail-link");
+        let dir = temp_dir("stratus-logs-tail-link");
         let logs = dir.join("logs");
         std::fs::create_dir_all(&logs).unwrap();
         let outside = dir.join("outside.log");
@@ -1047,16 +1047,16 @@ mod tests {
 
     #[test]
     fn launcher_log_export_copies_exact_bytes() {
-        let dir = temp_dir("aether-logs-export");
+        let dir = temp_dir("stratus-logs-export");
         let logs = dir.join("logs");
         std::fs::create_dir_all(&logs).unwrap();
         let bytes = [0xFF, b'a', b'\n', b'b'];
-        std::fs::write(logs.join("aether.log"), bytes).unwrap();
+        std::fs::write(logs.join("stratus.log"), bytes).unwrap();
         let dest = dir.join("copy.log");
-        let out = export_launcher_log(&logs, "aether.log", &dest).unwrap();
+        let out = export_launcher_log(&logs, "stratus.log", &dest).unwrap();
         assert_eq!(out, dest);
         assert_eq!(std::fs::read(&dest).unwrap(), bytes);
-        assert!(export_launcher_log(&logs, "../aether.log", &dest).is_err());
+        assert!(export_launcher_log(&logs, "../stratus.log", &dest).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

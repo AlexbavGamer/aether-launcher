@@ -261,11 +261,11 @@ impl AppConfig {
         data_root.join("config").join("config.json")
     }
 
-    /// OS data directory, e.g. `~/.local/share/aether-launcher` on Linux.
+    /// OS data directory, e.g. `~/.local/share/stratus-launcher` on Linux.
     pub fn default_data_root() -> PathBuf {
         dirs::data_dir()
             .unwrap_or_else(|| PathBuf::from("."))
-            .join("aether-launcher")
+            .join("stratus-launcher")
     }
 
     pub fn effective_data_root(&self) -> PathBuf {
@@ -283,7 +283,7 @@ impl AppConfig {
     pub fn database_path(&self) -> PathBuf {
         self.effective_data_root()
             .join("database")
-            .join("aether.db")
+            .join("stratus.db")
     }
 }
 
@@ -305,7 +305,7 @@ mod tests {
 
     #[test]
     fn round_trip_preserves_unknown_fields() {
-        let dir = std::env::temp_dir().join("aether-config-test");
+        let dir = std::env::temp_dir().join("stratus-config-test");
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.json");
@@ -322,7 +322,7 @@ mod tests {
     #[test]
     fn missing_file_returns_defaults() {
         let loaded =
-            AppConfig::load_from(Path::new("/tmp/aether-does-not-exist-xyz/config.json")).unwrap();
+            AppConfig::load_from(Path::new("/tmp/stratus-does-not-exist-xyz/config.json")).unwrap();
         assert_eq!(loaded, AppConfig::default());
     }
 
@@ -332,7 +332,7 @@ mod tests {
         // config saved with a custom data root must still resolve
         // to that root afterwards, and clearing the root must
         // remove the pointer again.
-        let base = std::env::temp_dir().join("aether-config-pointer-test");
+        let base = std::env::temp_dir().join("stratus-config-pointer-test");
         let _ = fs::remove_dir_all(&base);
         let default = base.join("default");
         let custom = base.join("custom");

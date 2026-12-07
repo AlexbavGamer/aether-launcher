@@ -3,8 +3,8 @@ use std::sync::{Arc, RwLock};
 
 use launcher_config::AppConfig;
 use launcher_core::{
-    AetherEvent, EventPayload, InstallStatus, Instance, InstanceChange, JobType, LauncherError,
-    Loader, LoaderType, Resolution, Result, is_valid_game_version,
+    EventPayload, InstallStatus, Instance, InstanceChange, JobType, LauncherError, Loader,
+    LoaderType, Resolution, Result, StratusEvent, is_valid_game_version,
 };
 use launcher_storage::installed_files;
 use launcher_storage::instances as instance_store;
@@ -540,7 +540,7 @@ impl InstanceManager {
                 info!(instance_id = %instance.id, "instance created");
                 let (_event, payload) =
                     EventPayload::instance_changed(instance.id, InstanceChange::Created);
-                self.sink.emit(AetherEvent::InstanceChanged, payload);
+                self.sink.emit(StratusEvent::InstanceChanged, payload);
                 Ok(instance)
             }
             Err(err) => {

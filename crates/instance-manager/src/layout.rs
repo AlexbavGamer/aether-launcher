@@ -85,7 +85,7 @@ impl SharedLayout {
         Self { root }
     }
 
-    /// The data root itself (`%APPDATA%\aether-launcher`).
+    /// The data root itself (`%APPDATA%\stratus-launcher`).
     pub fn data_root(&self) -> &Path {
         &self.root
     }
@@ -691,7 +691,7 @@ mod tests {
     #[test]
     fn migrates_a_legacy_instance() {
         let root =
-            std::env::temp_dir().join(format!("aether-layout-test-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("stratus-layout-test-{}", uuid::Uuid::new_v4()));
         let _ = fs::remove_dir_all(&root);
         let layout = SharedLayout::from_data_root(root.clone());
         let dir = legacy_instance(&root, "vanilla");
@@ -731,7 +731,7 @@ mod tests {
     #[test]
     fn dedupes_a_shared_file_between_two_instances() {
         let root =
-            std::env::temp_dir().join(format!("aether-layout-test-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("stratus-layout-test-{}", uuid::Uuid::new_v4()));
         let _ = fs::remove_dir_all(&root);
         let layout = SharedLayout::from_data_root(root.clone());
         let first = legacy_instance(&root, "first");
@@ -756,7 +756,7 @@ mod tests {
     #[test]
     fn parks_a_conflicting_shared_file_instead_of_overwriting() {
         let root =
-            std::env::temp_dir().join(format!("aether-layout-test-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("stratus-layout-test-{}", uuid::Uuid::new_v4()));
         let _ = fs::remove_dir_all(&root);
         let layout = SharedLayout::from_data_root(root.clone());
         let dir = legacy_instance(&root, "conflict");
@@ -797,7 +797,7 @@ mod tests {
     #[test]
     fn no_legacy_directory_is_a_noop() {
         let root =
-            std::env::temp_dir().join(format!("aether-layout-test-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("stratus-layout-test-{}", uuid::Uuid::new_v4()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         let layout = SharedLayout::from_data_root(root.clone());

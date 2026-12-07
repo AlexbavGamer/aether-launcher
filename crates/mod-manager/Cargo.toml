@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Local mod, resource pack, shader and world management, instance duplication/backup/restore and diagnostics for Aether Launcher"
+description = "Local mod, resource pack, shader and world management, instance duplication/backup/restore and diagnostics for Stratus Launcher"
 
 [dependencies]
 chrono = { workspace = true }

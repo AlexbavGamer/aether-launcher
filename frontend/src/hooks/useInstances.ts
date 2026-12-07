@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, invokeErrorMessage, onAetherEvent } from "../services/tauri";
+import { api, invokeErrorMessage, onStratusEvent } from "../services/tauri";
 import type { InstanceDto } from "../types";
 
 export type InstancesStatus = "loading" | "ready" | "error" | "empty";
@@ -27,7 +27,7 @@ export function useInstances() {
     // Re-read after any instance change; job events also refresh
     // the Downloads page, which listens separately.
     let unlisten: (() => void) | undefined;
-    void onAetherEvent("instance-changed", () => void refresh()).then(
+    void onStratusEvent("instance-changed", () => void refresh()).then(
       (fn) => {
         unlisten = fn;
       },

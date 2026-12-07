@@ -115,13 +115,13 @@ export function Library({
   const [loaderFilter, setLoaderFilter] = useState("all");
   const [sort, setSort] = useState<LibrarySort>(() =>
     readStored<LibrarySort>(
-      "aether-library-sort",
+      "stratus-library-sort",
       "name",
       SORT_OPTIONS.map((o) => o.value),
     ),
   );
   const [view, setView] = useState<LibraryView>(() =>
-    readStored<LibraryView>("aether-library-view", "grid", ["grid", "list"]),
+    readStored<LibraryView>("stratus-library-view", "grid", ["grid", "list"]),
   );
   const [showCreate, setShowCreate] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -292,7 +292,7 @@ export function Library({
   function handleSortChange(value: LibrarySort) {
     setSort(value);
     try {
-      window.localStorage.setItem("aether-library-sort", value);
+      window.localStorage.setItem("stratus-library-sort", value);
     } catch {
       // Persistence is best-effort.
     }
@@ -301,7 +301,7 @@ export function Library({
   function handleViewChange(next: LibraryView) {
     setView(next);
     try {
-      window.localStorage.setItem("aether-library-view", next);
+      window.localStorage.setItem("stratus-library-view", next);
     } catch {
       // Persistence is best-effort.
     }

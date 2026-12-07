@@ -52,7 +52,7 @@ fn fake_java(dir: &Path, major: u32) -> PathBuf {
 }
 
 fn setup(name: &str) -> (PathBuf, InstanceManager) {
-    let root = std::env::temp_dir().join(format!("aether-launch-it-{name}"));
+    let root = std::env::temp_dir().join(format!("stratus-launch-it-{name}"));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let config = AppConfig {
@@ -84,7 +84,7 @@ fn install_managed_fake_java(root: &Path, major: u32) -> PathBuf {
     std::fs::create_dir_all(&bin).unwrap();
     let exe = fake_java(&bin, major);
     std::fs::write(
-        bin.join("..").join(".aether-runtime.json"),
+        bin.join("..").join(".stratus-runtime.json"),
         format!(
             r#"{{"component":"{component}","version":"{major}.0.2-test","released":"2024-01-01T00:00:00+00:00","manifest_sha1":"a9993e364706816aba3e25717850c26c9cd0d89d"}}"#
         ),

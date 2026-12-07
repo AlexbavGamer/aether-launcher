@@ -17,7 +17,7 @@ use mod_manager::{
 };
 
 fn temp_root(name: &str) -> PathBuf {
-    let root = std::env::temp_dir().join(format!("aether-mm-it-{name}-{}", uuid::Uuid::new_v4()));
+    let root = std::env::temp_dir().join(format!("stratus-mm-it-{name}-{}", uuid::Uuid::new_v4()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     root
@@ -111,7 +111,7 @@ fn full_content_lifecycle() {
 fn backup_and_restore_round_trip() {
     let root = temp_root("backup");
     let dir = root.join("instances").join("my-pack");
-    let mc = dir.join(".minecraft");
+    let mc = dir.join("minecraft");
     std::fs::create_dir_all(mc.join("mods")).unwrap();
     std::fs::create_dir_all(mc.join("saves").join("World")).unwrap();
     let source = root.join("mod.jar");
@@ -150,23 +150,18 @@ fn backup_and_restore_round_trip() {
     assert_eq!(inspected.manifest.game_version, "1.21.1");
 
     let dest = root.join("restored");
-    std::fs::create_dir_all(dest.join(".minecraft")).unwrap();
+    std::fs::create_dir_all(dest.join("minecraft")).unwrap();
     extract_backup(&bytes, &dest).unwrap();
+    assert!(dest.join("minecraft").join("mods").join("mod.jar").exists());
     assert!(
-        dest.join(".minecraft")
-            .join("mods")
-            .join("mod.jar")
-            .exists()
-    );
-    assert!(
-        dest.join(".minecraft")
+        dest.join("minecraft")
             .join("saves")
             .join("World")
             .join("level.dat")
             .exists()
     );
-    assert_eq!(list_mods(&dest.join(".minecraft")).unwrap().len(), 1);
-    assert_eq!(list_worlds(&dest.join(".minecraft")).unwrap().len(), 1);
+    assert_eq!(list_mods(&dest.join("minecraft")).unwrap().len(), 1);
+    assert_eq!(list_worlds(&dest.join("minecraft")).unwrap().len(), 1);
 
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -190,7 +185,7 @@ fn diagnostics_report_has_no_secrets() {
         }],
         recent_jobs: vec![],
         config_summary: serde_json::json!({
-            "data_root": "/home/alex/.local/share/aether-launcher",
+            "data_root": "/home/alex/.local/share/stratus-launcher",
             "providers": { "curseforge_api_key": "do-not-leak-this-key" },
         }),
     };
