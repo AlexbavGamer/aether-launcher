@@ -1,0 +1,633 @@
+/* ---- Polimento visual (app nativo, não página web) ----
+   Camada de acabamento carregada DEPOIS de components.css.
+   Só visual: nenhuma classe nova no JSX, nenhum texto novo,
+   nenhuma mudança de layout — só tipografia, profundidade,
+   controles táteis e scrollbars. Reusa as variáveis de
+   variables.css; as variáveis novas aqui são de acabamento. */
+
+:root {
+  color-scheme: dark;
+  --border-soft: rgba(255, 255, 255, 0.07);
+  --surface-2: #20202a;
+  --hover-overlay: rgba(255, 255, 255, 0.05);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35), 0 8px 24px rgba(0, 0, 0, 0.28);
+  --shadow-lift: 0 2px 4px rgba(0, 0, 0, 0.35), 0 16px 32px rgba(0, 0, 0, 0.38);
+  --shadow-pop: 0 16px 48px rgba(0, 0, 0, 0.55);
+  --shadow-glow: 0 6px 18px rgba(124, 58, 237, 0.38);
+  --focus-ring: 0 0 0 3px rgba(139, 92, 246, 0.32);
+  --inset: inset 0 1px 2px rgba(0, 0, 0, 0.4);
+  --scrollbar-thumb: rgba(255, 255, 255, 0.14);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.26);
+  --ease-out: cubic-bezier(0.2, 0, 0, 1);
+  --radius-sm: 8px;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --border-soft: rgba(24, 24, 27, 0.09);
+  --surface-2: #f6f6f9;
+  --hover-overlay: rgba(24, 24, 27, 0.05);
+  --shadow-card: 0 1px 2px rgba(24, 24, 27, 0.06), 0 8px 24px rgba(24, 24, 27, 0.09);
+  --shadow-lift: 0 2px 4px rgba(24, 24, 27, 0.08), 0 16px 32px rgba(24, 24, 27, 0.14);
+  --shadow-pop: 0 16px 48px rgba(24, 24, 27, 0.22);
+  --shadow-glow: 0 6px 18px rgba(124, 58, 237, 0.22);
+  --focus-ring: 0 0 0 3px rgba(124, 58, 237, 0.22);
+  --inset: inset 0 1px 2px rgba(24, 24, 27, 0.08);
+  --scrollbar-thumb: rgba(0, 0, 0, 0.18);
+  --scrollbar-thumb-hover: rgba(0, 0, 0, 0.3);
+}
+
+/* ---- Tipografia de app: fonte do sistema, hierarquia por
+   peso/espaçamento, não por tamanho solto. ---- */
+body {
+  /* Segoe UI Variable é a fonte dos apps nativos no Windows
+     (onde o launcher roda); no Linux cai para a fonte do
+     sistema. Inter não é empacotada, então não era usada. */
+  font-family: "Segoe UI Variable Text", "Segoe UI", system-ui,
+    -apple-system, "Helvetica Neue", Arial, sans-serif;
+  text-rendering: optimizeLegibility;
+  letter-spacing: 0;
+}
+
+h1 {
+  letter-spacing: -0.02em;
+}
+
+h2 {
+  letter-spacing: -0.015em;
+}
+
+h3 {
+  letter-spacing: -0.01em;
+}
+
+p {
+  line-height: 1.5;
+}
+
+a {
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+::selection {
+  background: rgba(139, 92, 246, 0.35);
+}
+
+/* ---- Scrollbars finas e temáticas, estilo overlay.
+   `overflow: overlay` (Chromium/WebView2) não empurra o
+   conteúdo; nos outros motores o fallback é a scrollbar
+   clássica fina. ---- */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 8px;
+  border: 3px solid transparent;
+  background-clip: padding-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover);
+  border: 3px solid transparent;
+  background-clip: padding-box;
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+.content,
+.details-panel-wrap,
+.logs-viewer,
+.palette-list,
+.modal,
+.instance-context-menu,
+.server-menu {
+  overflow-y: overlay;
+}
+
+/* Transições curtas e suaves nos controles — nunca em tudo. */
+.btn,
+.nav-item,
+.card,
+.instance-row,
+.mod-card,
+.logs-file-item,
+.palette-row,
+.instance-context-item,
+.server-menu-item,
+.view-toggle button,
+.theme-switch button,
+.modal-close,
+.download-bar button,
+.instance-card-menu,
+.link-button,
+.featured-card,
+.modpack-result-card,
+.header-search input,
+input,
+select {
+  transition:
+    background-color 0.14s var(--ease-out),
+    border-color 0.14s var(--ease-out),
+    box-shadow 0.14s var(--ease-out),
+    color 0.14s var(--ease-out),
+    transform 0.14s var(--ease-out);
+}
+
+/* ---- Superfícies: borda sutil + sombra, não caixa plana. ---- */
+.card {
+  border-color: var(--border-soft);
+  box-shadow: var(--shadow-card);
+}
+
+/* ---- Chrome do app: separação por tom, borda só fio. ---- */
+.sidebar {
+  border-right-color: var(--border-soft);
+}
+
+.header {
+  border-bottom-color: var(--border-soft);
+}
+
+.details-panel-wrap {
+  border-left-color: var(--border-soft);
+}
+
+.logo-mark {
+  box-shadow:
+    0 4px 16px rgba(124, 58, 237, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.25);
+}
+
+.nav-item {
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+}
+
+.nav-item:hover {
+  background: var(--hover-overlay);
+}
+
+.nav-item.selected {
+  background: linear-gradient(135deg, #8b5cf6, #7c3aed);
+  box-shadow:
+    0 4px 14px rgba(124, 58, 237, 0.4),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+
+.nav-badge {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+
+.current-instance {
+  border-color: var(--border-soft);
+  box-shadow: var(--shadow-card);
+}
+
+.theme-switch {
+  border-color: var(--border-soft);
+  box-shadow: var(--inset);
+}
+
+.theme-switch button.active {
+  background: linear-gradient(180deg, #8b5cf6, #7c3aed);
+  box-shadow: 0 2px 8px rgba(124, 58, 237, 0.4);
+}
+
+/* ---- Botões táteis: gradiente + brilho interno no primário,
+   pressão no :active, anel de foco, desabilitado de verdade. ---- */
+.btn {
+  height: 40px;
+  border-color: var(--border-soft);
+  background: var(--surface-raised);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.btn:hover {
+  background: var(--surface-hover);
+  border-color: var(--border);
+}
+
+.btn:active {
+  transform: translateY(1px);
+  box-shadow: none;
+}
+
+.btn-primary {
+  background: linear-gradient(180deg, #8b5cf6, #7c3aed);
+  border-color: #7c3aed;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 1px 2px rgba(0, 0, 0, 0.4),
+    var(--shadow-glow);
+}
+
+.btn-primary:hover {
+  background: linear-gradient(180deg, #9d7bfa, #8b5cf6);
+  border-color: #8b5cf6;
+}
+
+.btn-primary:active {
+  background: linear-gradient(180deg, #7c3aed, #6d28d9);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+.btn-danger {
+  background: rgba(239, 68, 68, 0.08);
+  border-color: rgba(239, 68, 68, 0.4);
+  box-shadow: none;
+}
+
+.btn-danger:hover {
+  background: rgba(239, 68, 68, 0.16);
+  border-color: rgba(239, 68, 68, 0.55);
+}
+
+.btn:disabled {
+  opacity: 0.5;
+  filter: saturate(0.5);
+  box-shadow: none;
+  transform: none;
+  cursor: not-allowed;
+}
+
+.btn-small {
+  height: 32px;
+}
+
+/* Foco: anel discreto e igual em tudo, sem o contorno grosso. */
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.btn:focus-visible {
+  box-shadow: var(--focus-ring);
+}
+
+.btn-primary:focus-visible {
+  box-shadow:
+    var(--focus-ring),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    var(--shadow-glow);
+}
+
+/* ---- Inputs de app: fundo rebaixado, foco com anel. ---- */
+input,
+select,
+textarea {
+  border-color: var(--border-soft);
+  background: var(--bg-soft);
+  box-shadow: var(--inset);
+}
+
+input::placeholder {
+  color: var(--text-muted);
+}
+
+input:focus,
+select:focus,
+textarea:focus {
+  border-color: var(--primary);
+  box-shadow: var(--focus-ring), var(--inset);
+}
+
+input:disabled,
+select:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* Select com seta própria (a nativa do Chromium é de navegador). */
+select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 32px;
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23a1a1aa' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'><path d='m6 9 6 6 6-6'/></svg>");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  cursor: pointer;
+}
+
+/* Spinners de number input são coisa de formulário web. */
+input::-webkit-outer-spin-button,
+input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+input[type="number"] {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
+/* ---- Header: busca como controle de app. ---- */
+.header-search input {
+  background: var(--bg-soft);
+  box-shadow: var(--inset);
+}
+
+.search-kbd {
+  background: var(--surface-raised);
+  border-color: var(--border-soft);
+  box-shadow:
+    inset 0 -1px 0 rgba(0, 0, 0, 0.3),
+    0 1px 0 rgba(255, 255, 255, 0.05);
+  font-weight: 600;
+}
+
+/* ---- Hero: borda suave + sombra, título mais firme. ---- */
+.hero {
+  border-color: rgba(255, 255, 255, 0.12);
+  box-shadow: var(--shadow-card);
+}
+
+.hero h1 {
+  font-weight: 800;
+}
+
+/* ---- Seções: títulos com hierarquia clara. ---- */
+.section-head h2 {
+  font-size: 17px;
+}
+
+.link-button:hover {
+  filter: brightness(1.2);
+  text-decoration: none;
+}
+
+/* ---- Cards de instância: elevam no hover, anel no selecionado. ---- */
+.instance-card {
+  border-color: var(--border-soft);
+}
+
+.instance-card:hover {
+  transform: translateY(-2px);
+  border-color: rgba(139, 92, 246, 0.4);
+  box-shadow: var(--shadow-lift);
+}
+
+.instance-card.selected {
+  border-color: var(--primary);
+  box-shadow:
+    0 0 0 1px var(--primary),
+    0 8px 24px rgba(124, 58, 237, 0.28);
+}
+
+.instance-icon {
+  box-shadow:
+    0 8px 20px rgba(0, 0, 0, 0.4),
+    inset 0 1px 0 rgba(255, 255, 255, 0.15);
+}
+
+.instance-card-menu:hover {
+  background: var(--hover-overlay);
+  color: var(--text-primary);
+}
+
+/* ---- Cards de modpack/destaque: mesma linguagem de elevação. ---- */
+.featured-card {
+  border: 1px solid var(--border-soft);
+  box-shadow: var(--shadow-card);
+}
+
+.featured-card:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-lift);
+}
+
+.modpack-result-card {
+  border-color: var(--border-soft);
+}
+
+.modpack-result-card:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-lift);
+}
+
+/* ---- Painel de detalhes: fio em vez de borda grossa. ---- */
+.details-cover {
+  border: 1px solid var(--border-soft);
+  box-shadow: var(--shadow-card);
+}
+
+.details-section h3 {
+  border-bottom-color: var(--border-soft);
+}
+
+.details-args {
+  border-color: var(--border-soft);
+  box-shadow: var(--inset);
+}
+
+/* ---- Modal e paleta: blur no fundo, sombra profunda, entrada. ---- */
+@keyframes polish-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+}
+
+@keyframes polish-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+.modal-backdrop,
+.palette-backdrop {
+  background: rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  animation: polish-fade-in 0.14s var(--ease-out);
+}
+
+.modal,
+.palette {
+  border-color: var(--border-soft);
+  box-shadow: var(--shadow-pop);
+  animation: polish-pop-in 0.16s var(--ease-out);
+}
+
+.modal-close:hover {
+  background: var(--hover-overlay);
+  color: var(--text-primary);
+}
+
+.palette-row.active {
+  box-shadow: inset 2px 0 0 var(--primary);
+}
+
+/* ---- Menus (contexto e servidores): mesma linguagem do modal. ---- */
+.instance-context-menu,
+.server-menu {
+  border-color: var(--border-soft);
+  box-shadow: var(--shadow-pop);
+  animation: polish-pop-in 0.12s var(--ease-out);
+}
+
+/* ---- Progresso: gradiente com brilho, trilho rebaixado. ---- */
+.progress {
+  background: rgba(127, 127, 140, 0.25);
+  box-shadow: var(--inset);
+}
+
+.progress > div {
+  background: linear-gradient(90deg, #7c3aed, #a78bfa);
+  box-shadow: 0 0 8px rgba(139, 92, 246, 0.5);
+  transition: width 0.2s var(--ease-out);
+}
+
+/* ---- Badges: contorno sutil, peso firme. ---- */
+.badge {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+  letter-spacing: 0.01em;
+}
+
+[data-theme="light"] .badge {
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.05);
+}
+
+/* ---- Barra de downloads: status bar elevada, não faixa plana. ---- */
+.download-bar {
+  border-top-color: var(--border-soft);
+  background: linear-gradient(180deg, var(--surface-raised), var(--surface));
+  box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.25);
+}
+
+.download-bar button:hover {
+  background: var(--hover-overlay);
+  color: var(--text-primary);
+}
+
+.download-stats {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- Alternadores e abas: controle segmentado de app. ---- */
+.view-toggle {
+  border-color: var(--border-soft);
+  box-shadow: var(--inset);
+  background: var(--bg-soft);
+}
+
+.view-toggle button.active {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.filter-tab-active {
+  background: var(--primary-soft);
+}
+
+.filter-tabs .btn {
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+}
+
+/* ---- Listas e linhas: hover suave, selecionado com anel. ---- */
+.instance-row {
+  border: 1px solid var(--border-soft);
+}
+
+.instance-row:hover {
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-card);
+}
+
+.instance-row.selected {
+  box-shadow:
+    0 0 0 1px var(--primary),
+    0 8px 24px rgba(124, 58, 237, 0.22);
+}
+
+.instance-row-meta {
+  font-variant-numeric: tabular-nums;
+}
+
+.mod-card {
+  border-color: var(--border-soft);
+  box-shadow: var(--shadow-card);
+}
+
+.mod-card-meta {
+  font-variant-numeric: tabular-nums;
+}
+
+.logs-file-item.selected {
+  box-shadow: inset 2px 0 0 var(--primary);
+}
+
+.logs-viewer {
+  border: 1px solid var(--border-soft);
+  box-shadow: var(--shadow-card);
+}
+
+/* ---- Estados vazios e caixas de estado: menos "página". ---- */
+.empty-state {
+  border-color: var(--border-soft);
+  box-shadow: var(--shadow-card);
+}
+
+.state-box {
+  border-color: var(--border-soft);
+  box-shadow: var(--shadow-card);
+}
+
+/* ---- Busca de mods e campos com ícone: fundo rebaixado. ---- */
+.mod-search {
+  border-color: var(--border-soft);
+  background: var(--bg-soft);
+  box-shadow: var(--inset);
+}
+
+.mod-search input {
+  box-shadow: none;
+}
+
+.mod-search input:focus {
+  box-shadow: none;
+}
+
+/* Respeita quem desliga animações no sistema. */
+@media (prefers-reduced-motion: reduce) {
+  .modal,
+  .palette,
+  .instance-context-menu,
+  .server-menu,
+  .modal-backdrop,
+  .palette-backdrop {
+    animation: none;
+  }
+
+  .btn,
+  .nav-item,
+  .card,
+  .instance-card,
+  .featured-card,
+  .modpack-result-card,
+  .instance-row {
+    transition: none;
+  }
+}
