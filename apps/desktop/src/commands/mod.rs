@@ -306,6 +306,7 @@ pub async fn inspect_data_root(
 ///   where it is).
 /// - `adopt`: the destination already holds Aether data — only
 ///   the pointer moves, the destination's own config is kept.
+///
 /// The new root only takes effect after a restart.
 #[tauri::command]
 pub async fn change_data_root(
@@ -349,11 +350,14 @@ pub async fn change_data_root(
     };
     let inspection = inspect_data_root_candidate(&current, &new_root, instances_root.as_deref())
         .map_err(map_err)?;
-    let mode_matches = match (mode, inspection.kind) {
-        (ChangeMode::Adopt, DataRootTargetKind::Adopt) => true,
-        (ChangeMode::Move | ChangeMode::Fresh, DataRootTargetKind::Empty) => true,
-        _ => false,
-    };
+    let mode_matches = matches!(
+        (mode, inspection.kind),
+        (ChangeMode::Adopt, DataRootTargetKind::Adopt)
+            | (
+                ChangeMode::Move | ChangeMode::Fresh,
+                DataRootTargetKind::Empty
+            )
+    );
     if !mode_matches {
         return Err(CommandError::validation(inspection.reason.unwrap_or_else(
             || "o modo escolhido não combina com a pasta de destino".to_string(),
