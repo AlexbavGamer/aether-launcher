@@ -8,8 +8,9 @@
 //! hash validation, `mavenFiles` download + Vanilla client jar
 //! copy to the Maven path the ForgeWrapper expects, Meta missing
 //! / bad profile / hash mismatch / missing `mavenFiles` failing
-//! honestly, and the pre-1.13 unsupported case),
-//! manual-install verification, removal, and the launch guards.
+//! honestly, and the classic pre-1.13 Forge install (LaunchWrapper
+//! + `+tweakers`, no `mavenFiles`, no installer jar),
+//!   manual-install verification, removal, and the launch guards.
 //!
 //! Unix-only: the fake java is a shell script.
 
@@ -970,15 +971,27 @@ async fn forge_install_via_prism_meta() {
 }
 
 #[tokio::test]
-async fn forge_install_before_1_13_is_unsupported() {
+async fn forge_install_1_12_2_via_prism_meta() {
+    // Classic Forge now installs from the Meta: LaunchWrapper +
+    // `+tweakers`, 19 libraries with full downloads, no
+    // `mavenFiles`, no installer jar, no client jar copy.
     let server = FixtureServer::start().await;
     build_vanilla_fixtures(&server);
     // The trimmed Meta index has no 1.12.2 versions; serve a
     // minimal index entry so the version validation can find
-    // the build and the install reaches the 1.13+ gate.
+    // the build.
     server.serve(
         "/net.minecraftforge/index.json",
         br#"{"formatVersion": 1, "name": "Forge", "uid": "net.minecraftforge", "versions": [{"version": "14.23.5.2860", "releaseTime": "2018-12-18T00:00:00Z", "requires": [{"uid": "net.minecraft", "equals": "1.12.2"}], "conflicts": [], "sha256": "0000000000000000000000000000000000000000000000000000000000000000"}]}"#.to_vec(),
+    );
+    // The real 1.12.2 Meta document, verbatim: the fixture
+    // server rewrites every download URL to itself and serves
+    // fake bytes with matching hashes.
+    serve_meta_profile(
+        &server,
+        "/net.minecraftforge/14.23.5.2860.json",
+        include_str!("../../../tests/fixtures/loaders/forge-meta-14.23.5.2860.json"),
+        |_| {},
     );
     // The fixture manifest only knows 1.21.1: teach it 1.12.2
     // so the Java-requirement check can read the version.
@@ -1035,20 +1048,75 @@ async fn forge_install_before_1_13_is_unsupported() {
         .await
         .unwrap();
     let job = wait_for_job(&manager, job.id).await;
-    assert_eq!(job.state, JobState::Failed);
-    let message = job.error.as_ref().unwrap().message.clone();
-    // Honest failure: the Meta install supports 1.13+, and no
-    // installer is offered as a fallback.
-    assert!(message.contains("1.13"), "message: {message}");
-    assert!(!message.contains("installer"), "message: {message}");
-    let failed = manager.get_instance(instance.id).unwrap();
-    assert_eq!(failed.loader_install_status, InstallStatus::Failed);
-    assert!(failed.loader_install_error.is_some());
-    // Nothing was promoted for the loader.
+    assert_eq!(job.state, JobState::Completed, "job error: {:?}", job.error);
+
+    let installed = manager.get_instance(instance.id).unwrap();
+    assert_eq!(installed.loader_install_status, InstallStatus::Installed);
+    assert!(installed.loader_install_error.is_none());
+    let meta = root.join("meta").join("versions");
+    let libs = root.join("libraries");
+    let profile_path = meta
+        .join("1.12.2-forge-14.23.5.2860")
+        .join("1.12.2-forge-14.23.5.2860.json");
+    assert!(profile_path.exists(), "loader profile was not promoted");
+    let profile: Value =
+        serde_json::from_str(&std::fs::read_to_string(&profile_path).unwrap()).unwrap();
+    // The Meta publishes LaunchWrapper as the launch class, with
+    // the tweak class list — no ForgeWrapper, no installer jar.
+    assert_eq!(profile["mainClass"], "net.minecraft.launchwrapper.Launch");
+    assert_eq!(profile["inheritsFrom"], "1.12.2");
+    assert_eq!(
+        profile["+tweakers"],
+        json!(["net.minecraftforge.fml.common.launcher.FMLTweaker"])
+    );
+    assert!(
+        profile
+            .get("mavenFiles")
+            .is_none_or(|v| v.as_array().is_some_and(|a| a.is_empty())),
+        "classic Forge has no installer files: {:?}",
+        profile.get("mavenFiles")
+    );
+    assert!(
+        libs.join("net/minecraft/launchwrapper/1.12/launchwrapper-1.12.jar")
+            .exists(),
+        "launchwrapper was not promoted"
+    );
+    assert!(
+        libs.join(
+            "net/minecraftforge/forge/1.12.2-14.23.5.2860/forge-1.12.2-14.23.5.2860-universal.jar"
+        )
+        .exists(),
+        "forge universal was not promoted"
+    );
+    // No installer jar and no client jar copy: the classic flow
+    // has no `mavenFiles`, so there is nothing to copy.
+    assert!(
+        !libs
+            .join("com/mojang/minecraft/1.12.2/minecraft-1.12.2-client.jar")
+            .exists(),
+        "classic Forge must not copy the client jar to a Maven path"
+    );
+    // Loader files recorded alongside the Vanilla ones.
+    let conn = launcher_storage::open(&manager.config().database_path()).unwrap();
+    let files = launcher_storage::installed_files::list_for_instance(&conn, &instance.id).unwrap();
+    assert!(files.iter().any(|f| f.kind == "loader_profile"));
+    assert!(files.iter().any(|f| f.kind == "loader_library"));
+    assert!(
+        !files.iter().any(|f| f.kind == "loader_maven_file"),
+        "classic Forge records no installer files"
+    );
+    assert!(
+        !files.iter().any(|f| f.kind == "loader_minecraft_client"),
+        "classic Forge records no client jar copy"
+    );
+    // Staging is removed on success.
     assert!(
         !root
-            .join("meta/versions/1.12.2-forge-14.23.5.2860")
-            .exists()
+            .join("staging")
+            .join(instance.id.to_string())
+            .join("loader")
+            .exists(),
+        "staging should be removed after a successful install"
     );
 }
 

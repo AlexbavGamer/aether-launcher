@@ -78,6 +78,11 @@ pub struct LoaderProfile {
     /// Extra JVM / game arguments (appended after the Vanilla
     /// arguments at launch).
     pub arguments: Arguments,
+    /// LaunchWrapper tweak classes (`+tweakers`, Forge
+    /// pre-1.13): passed as `--tweakClass <class>` game
+    /// arguments at launch. Empty for Fabric/Quilt and for
+    /// modern Forge/NeoForge, which never carry tweakers.
+    pub tweakers: Vec<String>,
 }
 
 impl LoaderProfile {
@@ -110,6 +115,7 @@ impl LoaderProfile {
             java_version: None,
             arguments: Some(self.arguments.clone()),
             minecraft_arguments: None,
+            tweakers: self.tweakers.clone(),
             minimum_launcher_version: None,
         }
     }
@@ -171,6 +177,7 @@ fn library_merge_key(name: &str) -> String {
 pub fn merge_into_version(base: &VersionJson, profile: &LoaderProfile) -> VersionJson {
     let mut merged = base.clone();
     merged.main_class = profile.main_class.clone();
+    merged.tweakers = profile.tweakers.clone();
     let profile_keys: HashSet<String> = profile
         .libraries
         .iter()
@@ -185,11 +192,49 @@ pub fn merge_into_version(base: &VersionJson, profile: &LoaderProfile) -> Versio
             merged.libraries.push(lib.clone());
         }
     }
-    let mut arguments = merged.arguments.clone().unwrap_or_default();
-    arguments.jvm.extend(profile.arguments.jvm.iter().cloned());
-    arguments
-        .game
-        .extend(profile.arguments.game.iter().cloned());
-    merged.arguments = Some(arguments);
+    match merged.arguments.as_mut() {
+        Some(arguments) => {
+            arguments.jvm.extend(profile.arguments.jvm.iter().cloned());
+            arguments
+                .game
+                .extend(profile.arguments.game.iter().cloned());
+        }
+        None => {
+            // Legacy base (pre-1.13): no `arguments`, only the
+            // single-string `minecraftArguments`. Keep it — the
+            // launch reads game arguments from that string when
+            // `arguments` is absent — and append the profile's
+            // plain game arguments to it, so the Vanilla legacy
+            // arguments (--username, --gameDir, ...) survive the
+            // merge instead of being dropped with the string.
+            // Ruled game arguments cannot be carried this way
+            // (rules need the `arguments` machinery to evaluate)
+            // and are skipped; real legacy Forge profiles carry
+            // no game arguments at all (their tweakers travel in
+            // `tweakers`, above), and no JVM arguments either —
+            // a profile with JVM arguments for a legacy base
+            // would lose them, and there is no channel for them
+            // in the legacy launch.
+            match merged.minecraft_arguments.as_mut() {
+                Some(raw) => {
+                    for arg in &profile.arguments.game {
+                        if let metadata_parser::ArgumentValue::Plain(text) = arg {
+                            if !raw.is_empty() {
+                                raw.push(' ');
+                            }
+                            raw.push_str(text);
+                        }
+                    }
+                }
+                // Neither `arguments` nor `minecraftArguments`:
+                // no real version JSON looks like this, but take
+                // the profile's arguments rather than launching
+                // with none at all.
+                None => {
+                    merged.arguments = Some(profile.arguments.clone());
+                }
+            }
+        }
+    }
     merged
 }

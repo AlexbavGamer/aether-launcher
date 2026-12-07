@@ -1015,7 +1015,9 @@ impl LoaderInstaller {
         // their Maven paths). An install that would crash at
         // launch with "Unable to detect the forge installer!"
         // fails here, before promotion, instead of being marked
-        // installed. No-op for Fabric/Quilt.
+        // installed. No-op for Fabric/Quilt — and for classic
+        // (pre-1.13) Forge, whose LaunchWrapper profile only
+        // needs its tweak classes checked (no installer jar).
         if let Some(loader) = &instance.loader {
             loader_manager::check_wrapper_prerequisites(
                 loader.kind,

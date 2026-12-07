@@ -246,6 +246,12 @@ pub struct VersionJson {
     /// Legacy (pre-1.13) single-string game arguments.
     #[serde(rename = "minecraftArguments", default)]
     pub minecraft_arguments: Option<String>,
+    /// LaunchWrapper tweak classes (`+tweakers`, Forge
+    /// pre-1.13): passed as `--tweakClass <class>` game
+    /// arguments at launch. Empty for Vanilla and for modern
+    /// loaders, which never carry tweakers.
+    #[serde(rename = "+tweakers", default, skip_serializing_if = "Vec::is_empty")]
+    pub tweakers: Vec<String>,
     #[serde(rename = "minimumLauncherVersion", default)]
     pub minimum_launcher_version: Option<u32>,
 }

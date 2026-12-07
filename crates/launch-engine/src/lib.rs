@@ -271,6 +271,14 @@ fn prefer_javaw(executable: &Path) -> PathBuf {
     }
 }
 
+/// The classic LaunchWrapper main class — the main class of
+/// every Forge profile for Minecraft pre-1.13. Those versions
+/// launch straight through LaunchWrapper with `--tweakClass`
+/// (see `loader-manager`'s `meta.rs`); the ForgeWrapper is a
+/// modern (1.13+) invention. Defined here instead of imported:
+/// `launch-engine` does not depend on `loader-manager`.
+const LAUNCHWRAPPER_MAIN_CLASS: &str = "net.minecraft.launchwrapper.Launch";
+
 /// `true` when the instance launches through Forge/NeoForge
 /// (ForgeWrapper or a hand-installed Forge profile). The loader
 /// kind on the instance is the signal — not the merged version's
@@ -330,7 +338,12 @@ fn is_classpath_arg(arg: &str) -> bool {
 /// The absolute paths the launch classpath is built from:
 /// the client JAR first, then the platform's library artifacts
 /// in version-JSON order — except for Forge/NeoForge launches,
-/// where the Vanilla client JAR is left out entirely.
+/// where the Vanilla client JAR is left out entirely, **unless
+/// the launch goes through the classic LaunchWrapper** (Forge
+/// pre-1.13): LaunchWrapper loads the game classes from the
+/// client JAR, so it stays on the classpath there — the
+/// duplicate-module problem below does not apply (no JPMS
+/// modules before Java 9).
 ///
 /// Why: Forge/NeoForge launch through the ForgeWrapper, and
 /// FML registers the Forge-patched client JAR as the `minecraft`
@@ -364,7 +377,12 @@ fn launch_classpath_entries(
 ) -> Vec<PathBuf> {
     let resolved = resolve_libraries(version, platform);
     let mut entries: Vec<PathBuf> = Vec::new();
-    if !launches_through_forge(instance) {
+    // Legacy Forge launches through LaunchWrapper, which loads
+    // the game classes from the Vanilla client JAR — it stays
+    // on the classpath. Modern Forge/NeoForge launch through
+    // the ForgeWrapper/BootstrapLauncher and the Vanilla JAR is
+    // left out (JPMS duplicate-module problem, see above).
+    if !launches_through_forge(instance) || version.main_class == LAUNCHWRAPPER_MAIN_CLASS {
         entries.push(client_jar.to_path_buf());
     }
     for entry in &resolved.classpath {
@@ -579,6 +597,27 @@ pub fn build_launch_command(request: &LaunchRequest<'_>) -> Result<LaunchCommand
         instance.custom_args_trusted,
         "game",
     ));
+    // Classic Forge (pre-1.13) launches through LaunchWrapper:
+    // each tweak class from the loader profile goes on the game
+    // arguments as `--tweakClass <class>`. The tweakers travel
+    // in `version.tweakers` (merged from the loader profile by
+    // `merge_into_version`); modern versions never carry them,
+    // so this is a no-op for Vanilla and modern loaders. They
+    // go after the version's own game arguments and the
+    // instance's game arguments, before the resolution flags —
+    // the same position the official installer used. A tweak
+    // class the instance already passes is not repeated.
+    if version.main_class == LAUNCHWRAPPER_MAIN_CLASS {
+        for tweaker in &version.tweakers {
+            let already_present = game_args
+                .windows(2)
+                .any(|pair| pair[0] == "--tweakClass" && pair[1] == *tweaker);
+            if !already_present {
+                game_args.push("--tweakClass".to_string());
+                game_args.push(tweaker.clone());
+            }
+        }
+    }
     if let Some(resolution) = &instance.resolution {
         game_args.push("--width".to_string());
         game_args.push(resolution.width.to_string());
@@ -1357,6 +1396,41 @@ mod tests {
             missing_launch_file(&version, &instance, &client_jar, &libraries_root, platform),
             None
         );
+        // A legacy Forge launch goes through LaunchWrapper, which
+        // loads the game from the client JAR — unlike modern
+        // Forge, a missing Vanilla JAR must block it.
+        let mut forge_version = version.clone();
+        forge_version.main_class = LAUNCHWRAPPER_MAIN_CLASS.to_string();
+        let forge_instance = Instance::new(
+            "LegacyForge".to_string(),
+            "1.8.9".to_string(),
+            Some(Loader {
+                kind: LoaderType::Forge,
+                version: "11.15.1.2318".to_string(),
+            }),
+            "/tmp/aether-test-instance".to_string(),
+        );
+        assert_eq!(
+            missing_launch_file(
+                &forge_version,
+                &forge_instance,
+                &client_jar,
+                &libraries_root,
+                platform
+            ),
+            None
+        );
+        std::fs::remove_file(&client_jar).unwrap();
+        assert_eq!(
+            missing_launch_file(
+                &forge_version,
+                &forge_instance,
+                &client_jar,
+                &libraries_root,
+                platform
+            ),
+            Some(client_jar.clone())
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1835,6 +1909,135 @@ mod tests {
         assert!(
             cp.contains("logging-1.4.0.jar"),
             "loader libraries must still be on the classpath: {cp}"
+        );
+    }
+
+    /// A legacy Forge 1.12.2 instance: LaunchWrapper main class,
+    /// one tweak class, the Vanilla client JAR on the classpath.
+    fn legacy_forge_version() -> VersionJson {
+        let mut version = legacy_version();
+        version.id = "1.12.2".to_string();
+        version.main_class = LAUNCHWRAPPER_MAIN_CLASS.to_string();
+        version.tweakers = vec!["net.minecraftforge.fml.common.launcher.FMLTweaker".to_string()];
+        version
+    }
+
+    fn legacy_forge_instance() -> Instance {
+        let mut instance = Instance::new(
+            "LegacyForge".to_string(),
+            "1.12.2".to_string(),
+            Some(Loader {
+                kind: LoaderType::Forge,
+                version: "14.23.5.2860".to_string(),
+            }),
+            "/tmp/aether-test-instance".to_string(),
+        );
+        instance.memory_min_mb = 512;
+        instance.memory_max_mb = 4096;
+        instance
+    }
+
+    #[test]
+    fn build_command_launches_legacy_forge_through_launchwrapper() {
+        // Classic Forge 1.12.2: main class LaunchWrapper, one
+        // tweak class, the Vanilla client JAR ON the classpath
+        // (LaunchWrapper loads the game classes from it), and
+        // `--tweakClass` among the game arguments — after the
+        // legacy Vanilla game arguments, exactly once.
+        let version = legacy_forge_version();
+        let instance = legacy_forge_instance();
+        let command = build_command_for(
+            &version,
+            &instance,
+            Path::new("/game/.minecraft/versions/1.12.2/1.12.2.jar"),
+        );
+        let args = &command.args;
+        assert!(args.contains(&LAUNCHWRAPPER_MAIN_CLASS.to_string()));
+        let cp = classpath_of(&command);
+        assert!(
+            cp.starts_with("/game/.minecraft/versions/1.12.2/1.12.2.jar"),
+            "LaunchWrapper loads the game from the client JAR: {cp}"
+        );
+        let tweak_positions: Vec<usize> = args
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| a.as_str() == "--tweakClass")
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(
+            tweak_positions.len(),
+            1,
+            "exactly one --tweakClass: {args:?}"
+        );
+        let tweak_idx = tweak_positions[0];
+        assert_eq!(
+            args[tweak_idx + 1],
+            "net.minecraftforge.fml.common.launcher.FMLTweaker"
+        );
+        let user_idx = args.iter().position(|a| a == "--username").unwrap();
+        assert!(
+            tweak_idx > user_idx,
+            "the tweak class comes after the Vanilla legacy game arguments"
+        );
+        let main_idx = args
+            .iter()
+            .position(|a| a == LAUNCHWRAPPER_MAIN_CLASS)
+            .unwrap();
+        assert!(
+            tweak_idx > main_idx,
+            "--tweakClass is a game argument, after the main class"
+        );
+        assert!(
+            !args.iter().any(|a| a == "--launchTarget"),
+            "no modern Forge arguments leak into a legacy launch: {args:?}"
+        );
+    }
+
+    #[test]
+    fn build_command_does_not_repeat_a_tweak_class_the_instance_passes() {
+        // A user who typed the same `--tweakClass` in the
+        // instance's game arguments must not get it twice.
+        let version = legacy_forge_version();
+        let mut instance = legacy_forge_instance();
+        instance.custom_args_trusted = true;
+        instance.game_arguments = vec![
+            "--tweakClass".to_string(),
+            "net.minecraftforge.fml.common.launcher.FMLTweaker".to_string(),
+        ];
+        let command = build_command_for(
+            &version,
+            &instance,
+            Path::new("/game/.minecraft/versions/1.12.2/1.12.2.jar"),
+        );
+        let args = &command.args;
+        assert_eq!(
+            args.iter().filter(|a| a.as_str() == "--tweakClass").count(),
+            1,
+            "must not duplicate --tweakClass: {args:?}"
+        );
+    }
+
+    #[test]
+    fn build_command_modern_forge_has_no_tweak_class() {
+        // The modern ForgeWrapper flow never carries tweakers:
+        // a 1.21.1 Forge launch must not gain `--tweakClass`,
+        // and the Vanilla client JAR stays off the classpath.
+        let version = version_with_main_class("io.github.zekerzhayard.forgewrapper.installer.Main");
+        let instance = instance_with_loader(LoaderType::Forge, "47.2.0");
+        let command = build_command_for(
+            &version,
+            &instance,
+            Path::new("/game/.minecraft/versions/1.21.1/1.21.1.jar"),
+        );
+        assert!(
+            !command.args.iter().any(|a| a == "--tweakClass"),
+            "modern Forge must not get --tweakClass: {:?}",
+            command.args
+        );
+        let cp = classpath_of(&command);
+        assert!(
+            !cp.contains("1.21.1.jar"),
+            "Vanilla client JAR must not be on a modern Forge launch classpath: {cp}"
         );
     }
 

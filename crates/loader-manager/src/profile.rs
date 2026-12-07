@@ -14,7 +14,10 @@
 //!   (installer jar + installer tooling) are parsed by `meta.rs`
 //!   into `LoaderProfile::maven_files` — and read back here
 //!   from a profile Aether itself persisted, so
-//!   `verify_loader_install` can check them from disk.
+//!   `verify_loader_install` can check them from disk. Classic
+//!   (pre-1.13) Meta documents carry `+tweakers` instead — the
+//!   LaunchWrapper tweak classes, carried into
+//!   `LoaderProfile::tweakers` and validated as class names.
 //!
 //! Validation is strict about shape (empty ids, missing
 //! `inheritsFrom`, unparseable coordinates, unsafe artifact paths,
@@ -47,6 +50,10 @@ struct RawProfile {
     arguments: Option<Arguments>,
     #[serde(default)]
     libraries: Vec<RawLibrary>,
+    /// LaunchWrapper tweak classes (`+tweakers`, Forge
+    /// pre-1.13). Absent in every other profile shape.
+    #[serde(rename = "+tweakers", default)]
+    tweakers: Vec<String>,
     /// Installer files of a profile Aether itself persisted
     /// (`mavenFiles` — Forge/NeoForge only). Absent in profiles
     /// from the loaders themselves (Fabric/Quilt, the official
@@ -121,6 +128,18 @@ pub fn parse_loader_profile(text: &str, allow_insecure: bool) -> Result<LoaderPr
     for raw_library in &raw.maven_files {
         maven_files.push(normalize_library(raw_library, allow_insecure)?);
     }
+    // Tweak classes are Java class names: non-empty, no
+    // whitespace. An empty or broken entry would make the
+    // LaunchWrapper fail at launch with a confusing error, so
+    // reject it at parse time.
+    for tweaker in &raw.tweakers {
+        if tweaker.trim().is_empty() || tweaker.chars().any(char::is_whitespace) {
+            return Err(LoaderError::Validation(format!(
+                "loader profile {} has an invalid tweak class: {tweaker:?}",
+                raw.id
+            )));
+        }
+    }
     Ok(LoaderProfile {
         id: raw.id,
         inherits_from: inherits_from.to_string(),
@@ -128,6 +147,7 @@ pub fn parse_loader_profile(text: &str, allow_insecure: bool) -> Result<LoaderPr
         libraries,
         maven_files,
         arguments: raw.arguments.unwrap_or_default(),
+        tweakers: raw.tweakers,
     })
 }
 
@@ -442,6 +462,50 @@ mod tests {
     }
 
     #[test]
+    fn legacy_forge_profile_with_tweakers_round_trips() {
+        // A classic Forge profile (pre-1.13, from the Prism
+        // Meta) carries `+tweakers`; parsing it must keep them,
+        // and the round trip through `to_version_json` (how the
+        // install persists the profile) must keep them too, so
+        // `verify_loader_install` and the launch merge see them.
+        let text = r#"{
+            "id": "1.12.2-forge-14.23.5.2860",
+            "inheritsFrom": "1.12.2",
+            "mainClass": "net.minecraft.launchwrapper.Launch",
+            "+tweakers": ["net.minecraftforge.fml.common.launcher.FMLTweaker"],
+            "libraries": []
+        }"#;
+        let profile = parse_loader_profile(text, false).unwrap();
+        assert_eq!(
+            profile.tweakers,
+            vec!["net.minecraftforge.fml.common.launcher.FMLTweaker"]
+        );
+        let json = serde_json::to_string(&profile.to_version_json()).unwrap();
+        assert!(json.contains("\"+tweakers\""), "{json}");
+        let reparsed = parse_loader_profile(&json, false).unwrap();
+        assert_eq!(
+            reparsed.tweakers,
+            vec!["net.minecraftforge.fml.common.launcher.FMLTweaker"]
+        );
+        // A broken tweak class is rejected at parse time, not
+        // at launch (where the LaunchWrapper would fail with a
+        // confusing error).
+        let text = r#"{
+            "id": "1.12.2-forge-14.23.5.2860",
+            "inheritsFrom": "1.12.2",
+            "mainClass": "net.minecraft.launchwrapper.Launch",
+            "+tweakers": ["not a class"],
+            "libraries": []
+        }"#;
+        assert!(parse_loader_profile(text, false).is_err());
+        // Profiles from the loaders themselves carry no
+        // `+tweakers` and still parse with the empty default.
+        let text = include_str!("../../../tests/fixtures/loaders/forge-version-1.20.1-47.2.0.json");
+        let profile = parse_loader_profile(text, false).unwrap();
+        assert!(profile.tweakers.is_empty());
+    }
+
+    #[test]
     fn profile_without_inherits_from_is_rejected() {
         let text = r#"{"id":"x","mainClass":"Main","libraries":[]}"#;
         assert!(parse_loader_profile(text, false).is_err());
@@ -496,6 +560,10 @@ mod tests {
         let merged_jvm = merged.arguments.as_ref().unwrap().jvm.len();
         let base_jvm = base.arguments.as_ref().unwrap().jvm.len();
         assert_eq!(merged_jvm, base_jvm + profile.arguments.jvm.len());
+        assert!(
+            merged.tweakers.is_empty(),
+            "a Fabric profile carries no tweakers"
+        );
     }
 
     /// The eight libraries Vanilla 1.21.1 and NeoForge 21.1.266
@@ -720,5 +788,82 @@ mod tests {
             1,
             "gson listed twice in the profile appears once"
         );
+    }
+
+    /// A minimal Vanilla 1.12.2 version JSON: legacy shape —
+    /// no `arguments`, only the single-string
+    /// `minecraftArguments`.
+    fn vanilla_1_12_2_legacy() -> String {
+        serde_json::to_string(&serde_json::json!({
+            "id": "1.12.2",
+            "type": "release",
+            "mainClass": "net.minecraft.client.main.Main",
+            "minecraftArguments": "--username ${auth_player_name} --version ${version_name} --gameDir ${game_directory} --assetsDir ${assets_root} --assetIndex ${assets_index_name} --uuid ${auth_uuid} --accessToken ${auth_access_token} --userType ${user_type} --versionType ${version_type}",
+            "downloads": {"client": {"sha1": "dddddddddddddddddddddddddddddddddddddddd", "size": 1, "url": "https://example.com/client.jar"}},
+            "libraries": []
+        }))
+        .unwrap()
+    }
+
+    /// A minimal classic Forge profile for 1.12.2: LaunchWrapper
+    /// main class, one tweak class, the launchwrapper library.
+    fn legacy_forge_profile_json() -> String {
+        serde_json::to_string(&serde_json::json!({
+            "id": "1.12.2-forge-14.23.5.2860",
+            "inheritsFrom": "1.12.2",
+            "mainClass": "net.minecraft.launchwrapper.Launch",
+            "+tweakers": ["net.minecraftforge.fml.common.launcher.FMLTweaker"],
+            "libraries": [library_entry("net.minecraft:launchwrapper:1.12", &"b".repeat(40))]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn merge_keeps_legacy_minecraft_arguments_and_carries_tweakers() {
+        // The legacy merge must NOT synthesize `arguments` for
+        // a legacy base: `build_launch_command` reads game
+        // arguments from `arguments.game` when `arguments` is
+        // present and ignores `minecraft_arguments` — so
+        // synthesizing it would drop the Vanilla legacy game
+        // arguments (--username, --gameDir, ...) from the launch.
+        let base = parse_version_json(&vanilla_1_12_2_legacy()).unwrap();
+        let profile = parse_loader_profile(&legacy_forge_profile_json(), false).unwrap();
+        assert_eq!(
+            profile.tweakers,
+            vec!["net.minecraftforge.fml.common.launcher.FMLTweaker"]
+        );
+        let merged = crate::merge_into_version(&base, &profile);
+        assert_eq!(merged.id, "1.12.2");
+        assert_eq!(merged.main_class, "net.minecraft.launchwrapper.Launch");
+        assert_eq!(
+            merged.tweakers,
+            vec!["net.minecraftforge.fml.common.launcher.FMLTweaker"]
+        );
+        assert!(
+            merged.arguments.is_none(),
+            "merge must not synthesize `arguments` for a legacy base"
+        );
+        let raw = merged.minecraft_arguments.as_deref().unwrap();
+        assert!(raw.contains("--username ${auth_player_name}"), "{raw}");
+        assert!(raw.contains("--gameDir ${game_directory}"), "{raw}");
+        assert_eq!(merged.libraries.len(), 1);
+    }
+
+    #[test]
+    fn merge_appends_profile_game_args_to_the_legacy_string() {
+        // A classic profile with a plain game argument: it is
+        // appended to the legacy string, after the Vanilla
+        // arguments — the launch still reads the whole string.
+        let base = parse_version_json(&vanilla_1_12_2_legacy()).unwrap();
+        let mut profile = parse_loader_profile(&legacy_forge_profile_json(), false).unwrap();
+        profile
+            .arguments
+            .game
+            .push(metadata_parser::ArgumentValue::Plain("--demo".to_string()));
+        let merged = crate::merge_into_version(&base, &profile);
+        assert!(merged.arguments.is_none());
+        let raw = merged.minecraft_arguments.as_deref().unwrap();
+        assert!(raw.ends_with(" --demo"), "{raw}");
+        assert!(raw.contains("--username ${auth_player_name}"), "{raw}");
     }
 }

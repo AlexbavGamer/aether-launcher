@@ -11,6 +11,10 @@
 //!   the Forge installer's own code at first launch. The
 //!   official standalone installer is never invoked. See
 //!   `meta.rs` for the schema and what is (and is not) mapped.
+//!   For Minecraft 1.7–1.12 the classic flow applies instead:
+//!   no `mavenFiles`, no installer jar — the profile's main
+//!   class is the LaunchWrapper and the game launches through
+//!   it with `--tweakClass` (see `meta.rs`).
 //!
 //! A Forge version is written `{mc}-{forge}`, e.g. `47.2.0` for
 //! Minecraft `1.20.1` (full coordinate `1.20.1-47.2.0`).

@@ -266,10 +266,32 @@ async fn forge_list_and_profile_from_prism_meta() {
         .unwrap_err();
     assert!(matches!(err, LoaderError::NotFound(_)));
 
-    // Older than 1.13: the Meta install is not supported — an
-    // honest Unsupported error, not a silent fallback.
-    let err = manager
+    // Classic Forge (pre-1.13) installs from the Meta too:
+    // LaunchWrapper main class, the tweak class list, 19
+    // libraries with full downloads, no `mavenFiles`.
+    server.serve(
+        "/net.minecraftforge/14.23.5.2860.json",
+        include_bytes!("../../../tests/fixtures/loaders/forge-meta-14.23.5.2860.json").to_vec(),
+    );
+    let legacy = manager
         .fetch_profile(launcher_core::LoaderType::Forge, "1.12.2", "14.23.5.2860")
+        .await
+        .unwrap();
+    assert_eq!(legacy.id, "1.12.2-forge-14.23.5.2860");
+    assert_eq!(legacy.inherits_from, "1.12.2");
+    assert_eq!(legacy.main_class, "net.minecraft.launchwrapper.Launch");
+    assert_eq!(
+        legacy.tweakers,
+        vec!["net.minecraftforge.fml.common.launcher.FMLTweaker"]
+    );
+    assert_eq!(legacy.libraries.len(), 19);
+    assert!(legacy.maven_files.is_empty());
+    assert!(legacy.arguments.game.is_empty());
+
+    // Older than 1.7: the Meta install is still not supported —
+    // an honest Unsupported error, not a silent fallback.
+    let err = manager
+        .fetch_profile(launcher_core::LoaderType::Forge, "1.6.4", "9.11.1.1345")
         .await
         .unwrap_err();
     assert!(matches!(err, LoaderError::Unsupported(_)));

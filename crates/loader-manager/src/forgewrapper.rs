@@ -73,6 +73,12 @@ use crate::model::LoaderProfile;
 /// Forge/NeoForge profile installed from the Prism Meta.
 pub const FORGEWRAPPER_MAIN_CLASS: &str = "io.github.zekerzhayard.forgewrapper.installer.Main";
 
+/// The classic LaunchWrapper main class — the main class of
+/// every Forge profile for Minecraft pre-1.13. Those versions
+/// launch straight through LaunchWrapper with `--tweakClass`
+/// (no installer jar, no ForgeWrapper); see `meta.rs`.
+pub const LAUNCHWRAPPER_MAIN_CLASS: &str = "net.minecraft.launchwrapper.Launch";
+
 /// Maven coordinates of the installer jar for a loader version,
 /// e.g. `net.neoforged:neoforge:21.1.133:installer` or
 /// `net.minecraftforge:forge:1.20.1-47.2.0:installer`. Fabric/
@@ -230,6 +236,22 @@ pub fn check_wrapper_prerequisites(
     if !matches!(kind, LoaderType::Forge | LoaderType::NeoForge) {
         return Ok(());
     }
+    if profile.main_class == LAUNCHWRAPPER_MAIN_CLASS {
+        // Classic pre-1.13 Forge: no installer jar, no `--fml.*`
+        // arguments, no Maven-path client copy — the game launches
+        // straight through LaunchWrapper with `--tweakClass`.
+        // The only launch prerequisite is the tweak class list;
+        // the libraries themselves are checked by the staging
+        // verification (install) and `validate_installed_profile`
+        // (verify), like every other library.
+        if profile.tweakers.is_empty() {
+            return Err(LoaderError::Validation(format!(
+                "the {} profile has main class {LAUNCHWRAPPER_MAIN_CLASS} but no tweak classes (+tweakers) — the LaunchWrapper has nothing to launch; install the loader again",
+                kind.as_str()
+            )));
+        }
+        return Ok(());
+    }
     if profile.main_class != FORGEWRAPPER_MAIN_CLASS {
         return Err(LoaderError::Validation(format!(
             "the {} profile has main class {}, expected the ForgeWrapper launch class {}; \
@@ -316,6 +338,7 @@ mod tests {
                     .map(|a| ArgumentValue::Plain(a.to_string()))
                     .collect(),
             },
+            tweakers: vec![],
         }
     }
 
@@ -669,5 +692,39 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn prerequisites_accept_a_legacy_launchwrapper_profile() {
+        // Classic Forge 1.12.2: no installer jar, no `--fml.*`
+        // args, no mavenFiles — the only requirement is the
+        // tweak class list. No files need to exist on disk: the
+        // libraries are checked by the staging verification.
+        let mut profile = profile_with_args(LAUNCHWRAPPER_MAIN_CLASS, &[]);
+        profile.tweakers = vec!["net.minecraftforge.fml.common.launcher.FMLTweaker".to_string()];
+        assert!(
+            check_wrapper_prerequisites(
+                LoaderType::Forge,
+                &profile,
+                std::path::Path::new("/nonexistent"),
+                "1.12.2",
+                "14.23.5.2860"
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn prerequisites_reject_a_legacy_launchwrapper_profile_without_tweakers() {
+        let profile = profile_with_args(LAUNCHWRAPPER_MAIN_CLASS, &[]);
+        let err = check_wrapper_prerequisites(
+            LoaderType::Forge,
+            &profile,
+            std::path::Path::new("/nonexistent"),
+            "1.12.2",
+            "14.23.5.2860",
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("no tweak classes"), "{err}");
     }
 }

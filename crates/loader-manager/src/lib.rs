@@ -61,8 +61,8 @@ use crate::http::Http;
 
 pub use error::LoaderError;
 pub use forgewrapper::{
-    FORGEWRAPPER_MAIN_CLASS, check_wrapper_prerequisites, installer_library, installer_maven_path,
-    minecraft_client_maven_path,
+    FORGEWRAPPER_MAIN_CLASS, LAUNCHWRAPPER_MAIN_CLASS, check_wrapper_prerequisites,
+    installer_library, installer_maven_path, minecraft_client_maven_path,
 };
 pub use model::{LoaderProfile, LoaderVersion, merge_into_version, profile_id};
 pub use profile::{parse_loader_profile, sha1_hex};
