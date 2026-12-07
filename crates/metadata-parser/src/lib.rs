@@ -250,6 +250,34 @@ pub struct VersionJson {
     pub minimum_launcher_version: Option<u32>,
 }
 
+/// The highest `minimumLauncherVersion` Mojang has shipped in
+/// a real version JSON (1.21.1, 26.3 and 26.4-rc-1 all carry
+/// 21; 1.8.9 carries 14 — verified live 2026-12-06). The
+/// number is the official launcher's own versioning: a version
+/// JSON asks for the launcher features it needs. Aether has no
+/// equivalent number, so this is a warning threshold, never a
+/// gate: when a version asks for more than Aether is known to
+/// support, the launch still proceeds (older launchers usually
+/// still work — Prism declares 18 and launches versions that
+/// ask for 21), but the user gets a clear warning in the log
+/// instead of a mysterious failure. Bump this when Aether
+/// gains support for the newer launcher features.
+pub const MAX_SUPPORTED_MINIMUM_LAUNCHER_VERSION: u32 = 21;
+
+/// Warn (never block) when a version JSON asks for a launcher
+/// newer than Aether is known to support. Returns `None` when
+/// the field is absent or within the supported range.
+pub fn minimum_launcher_version_warning(version: &VersionJson) -> Option<String> {
+    let required = version.minimum_launcher_version?;
+    if required <= MAX_SUPPORTED_MINIMUM_LAUNCHER_VERSION {
+        return None;
+    }
+    Some(format!(
+        "a versão {} pede um launcher mais novo (minimumLauncherVersion {required}; o Aether suporta até {MAX_SUPPORTED_MINIMUM_LAUNCHER_VERSION}) — tentando abrir mesmo assim, mas pode falhar; atualize o Aether",
+        version.id
+    ))
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VersionDownloads {
     #[serde(default)]
@@ -573,6 +601,28 @@ mod tests {
         assert_eq!(version.main_class, "net.minecraft.client.main.Main");
         assert_eq!(version.java_version.as_ref().unwrap().major_version, 21);
         assert_eq!(version.libraries.len(), 4);
+    }
+
+    #[test]
+    fn minimum_launcher_version_warning_only_above_supported() {
+        // The fixture (real 1.21.1) asks for 21 — exactly the
+        // supported maximum, so no warning.
+        let mut version = fixture();
+        assert_eq!(version.minimum_launcher_version, Some(21));
+        assert!(minimum_launcher_version_warning(&version).is_none());
+        // Older values (e.g. 1.8.9 asks for 14) and a missing
+        // field are fine too.
+        version.minimum_launcher_version = Some(14);
+        assert!(minimum_launcher_version_warning(&version).is_none());
+        version.minimum_launcher_version = None;
+        assert!(minimum_launcher_version_warning(&version).is_none());
+        // Above the supported maximum: warn, naming the version
+        // and the required value — but the caller must not block
+        // the launch on it (see the launch/install call sites).
+        version.minimum_launcher_version = Some(99);
+        let warning = minimum_launcher_version_warning(&version).unwrap();
+        assert!(warning.contains("1.21.1"), "warning: {warning}");
+        assert!(warning.contains("99"), "warning: {warning}");
     }
 
     #[test]

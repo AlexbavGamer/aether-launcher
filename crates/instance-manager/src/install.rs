@@ -38,8 +38,10 @@ use launcher_core::{
 };
 use launcher_storage::installed_files::{self, InstalledFile};
 use launcher_storage::instances as instance_store;
-use library_resolver::{DownloadKind, extract_exclusions, extract_natives, resolve_libraries};
-use metadata_parser::VersionJson;
+use library_resolver::{
+    DownloadKind, clear_natives_dir, extract_exclusions, extract_natives, resolve_libraries,
+};
+use metadata_parser::{VersionJson, minimum_launcher_version_warning};
 use thiserror::Error;
 use tokio::sync::mpsc;
 use tracing::{info, warn};
@@ -294,6 +296,12 @@ impl VanillaInstaller {
             .await
             .map_err(InstallError::Version)?;
 
+        // G7: warn (never block) when the version asks for a
+        // launcher newer than Aether is known to support.
+        if let Some(warning) = minimum_launcher_version_warning(&version) {
+            warn!("{warning}");
+        }
+
         // Asset index first: it defines the total byte count for
         // honest progress reporting.
         self.check_cancelled(job_id, cancel).await?;
@@ -368,6 +376,11 @@ impl VanillaInstaller {
             .join("versions")
             .join(&version_id)
             .join(format!("{version_id}-natives"));
+        // G5: clear the staging natives directory first —
+        // staging is reused across retries, and files from an
+        // older natives JAR must not survive into the new
+        // extraction. Scoped to this version's directory only.
+        clear_natives_dir(&natives_dir)?;
         let mut native_plans: Vec<(PathBuf, Vec<String>)> = Vec::new();
         for download in &resolved.downloads {
             if download.kind != DownloadKind::Native {

@@ -267,6 +267,43 @@ pub fn extract_natives(
     Ok(extracted)
 }
 
+/// Empty a natives directory before (re-)extraction, so files
+/// from an older natives JAR cannot survive between installs of
+/// the same version. The directory is scoped to the given path
+/// — nothing outside it is touched. A missing directory is fine
+/// (extraction recreates it), and the call is idempotent. A
+/// symlink at the path is removed as a link, never followed.
+///
+/// Call this once before the extraction loop, not inside
+/// `extract_natives`: a version usually has several native JARs
+/// extracted into the same directory, so cleaning per JAR would
+/// delete the previous JAR's files.
+pub fn clear_natives_dir(dir: &Path) -> Result<()> {
+    let meta = match std::fs::symlink_metadata(dir) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(LibraryError::Io(e.to_string())),
+    };
+    if meta.file_type().is_symlink() {
+        // Never follow the link: remove it and recreate an empty
+        // real directory in its place.
+        std::fs::remove_file(dir).map_err(|e| LibraryError::Io(e.to_string()))?;
+        std::fs::create_dir_all(dir).map_err(|e| LibraryError::Io(e.to_string()))?;
+        return Ok(());
+    }
+    if !meta.is_dir() {
+        return Err(LibraryError::Io(format!(
+            "natives path is not a directory: {}",
+            dir.display()
+        )));
+    }
+    // `remove_dir_all` removes links as links, never following
+    // them into their targets.
+    std::fs::remove_dir_all(dir).map_err(|e| LibraryError::Io(e.to_string()))?;
+    std::fs::create_dir_all(dir).map_err(|e| LibraryError::Io(e.to_string()))?;
+    Ok(())
+}
+
 /// Resolve `.` and `..` components lexically, without touching
 /// the filesystem, so a destination can be checked for escape
 /// before any directory is created.
@@ -491,6 +528,81 @@ mod tests {
         let extracted = extract_natives(&jar_path, &dest, &[]).unwrap();
         assert_eq!(extracted, vec![dest.join("libgood.so")]);
         assert!(!dest.join("liblink.so").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clear_natives_dir_empties_and_tolerates_missing() {
+        let dir = std::env::temp_dir().join("aether-natives-test-clear");
+        let _ = std::fs::remove_dir_all(&dir);
+        // Missing is fine.
+        assert!(clear_natives_dir(&dir).is_ok());
+        assert!(!dir.exists());
+        // Files and subdirectories are removed; the directory
+        // itself stays (empty).
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("stale.txt"), b"old").unwrap();
+        std::fs::write(dir.join("sub").join("old.so"), b"old").unwrap();
+        clear_natives_dir(&dir).unwrap();
+        assert!(dir.is_dir());
+        assert!(dir.read_dir().unwrap().next().is_none());
+        // Idempotent on an already-empty directory.
+        assert!(clear_natives_dir(&dir).is_ok());
+        assert!(dir.is_dir());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clear_then_extract_removes_stale_natives() {
+        // G5: extract, plant a stale file, extract again — the
+        // stale file must be gone and the fresh natives there.
+        let dir = std::env::temp_dir().join("aether-natives-test-clear-extract");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let jar_path = dir.join("natives.jar");
+        {
+            let file = std::fs::File::create(&jar_path).unwrap();
+            let mut zip = zip::ZipWriter::new(file);
+            let options = zip::write::SimpleFileOptions::default();
+            zip.start_file("liblwjgl.so", options).unwrap();
+            use std::io::Write;
+            zip.write_all(b"native-bytes").unwrap();
+            zip.finish().unwrap();
+        }
+        let dest = dir.join("out");
+        extract_natives(&jar_path, &dest, &[]).unwrap();
+        assert!(dest.join("liblwjgl.so").exists());
+        // A file from an older natives JAR lingering in the
+        // directory.
+        std::fs::write(dest.join("stale-old.so"), b"old").unwrap();
+        clear_natives_dir(&dest).unwrap();
+        extract_natives(&jar_path, &dest, &[]).unwrap();
+        assert!(!dest.join("stale-old.so").exists());
+        assert_eq!(
+            std::fs::read(dest.join("liblwjgl.so")).unwrap(),
+            b"native-bytes"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn clear_natives_dir_does_not_follow_symlink() {
+        let dir = std::env::temp_dir().join("aether-natives-test-clear-link");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("target");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("keep.txt"), b"keep").unwrap();
+        let link = dir.join("natives");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        clear_natives_dir(&link).unwrap();
+        // The link is gone, replaced by a real empty directory;
+        // the target's contents are untouched.
+        assert!(link.is_dir());
+        assert!(!link.symlink_metadata().unwrap().file_type().is_symlink());
+        assert!(target.join("keep.txt").exists());
+        assert!(link.read_dir().unwrap().next().is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

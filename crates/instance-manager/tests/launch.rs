@@ -177,6 +177,25 @@ fn mark_installed_version(
     )
     .unwrap();
     std::fs::create_dir_all(data_root.join("libraries")).unwrap();
+    // The launch now verifies the installed files exist (G1):
+    // create the fixture's library artifacts too, so a launch
+    // of a properly "installed" instance passes the check. The
+    // files only need to exist — the check is existence-only.
+    let fixture_value: serde_json::Value = serde_json::from_str(fixture).unwrap();
+    if let Some(libraries) = fixture_value.get("libraries").and_then(|l| l.as_array()) {
+        for library in libraries {
+            if let Some(path) = library
+                .get("downloads")
+                .and_then(|d| d.get("artifact"))
+                .and_then(|a| a.get("path"))
+                .and_then(|p| p.as_str())
+            {
+                let lib_path = data_root.join("libraries").join(path);
+                std::fs::create_dir_all(lib_path.parent().unwrap()).unwrap();
+                std::fs::write(&lib_path, b"fake-library").unwrap();
+            }
+        }
+    }
     std::fs::create_dir_all(data_root.join("assets")).unwrap();
     std::fs::create_dir_all(instance_dir.join("minecraft")).unwrap();
     // Persist both records, mirroring what the installer does.
@@ -310,6 +329,39 @@ async fn launch_rejects_not_installed_instance() {
     let instance = create_vanilla(&manager).await;
     let err = manager.launch_instance(instance.id).await.unwrap_err();
     assert!(err.to_string().contains("not installed"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn launch_rejects_missing_client_jar() {
+    // G1: the install record says Installed, but the client JAR
+    // was deleted afterwards (partial wipe, antivirus). The
+    // launch must fail with a clear message naming the missing
+    // file and asking for a reinstall — not spawn the game, and
+    // not fail later with a confusing JVM error. The check runs
+    // before Java resolution, so no Java is needed here.
+    let (root, manager) = setup("missing-jar");
+    let mut instance = create_legacy(&manager).await;
+    mark_installed_legacy(&mut instance, |_| {});
+    let conn = launcher_storage::open(&manager.config().database_path()).unwrap();
+    launcher_storage::instances::update(&conn, &instance).unwrap();
+    let jar = root
+        .join("meta")
+        .join("versions")
+        .join("1.8.9")
+        .join("1.8.9.jar");
+    assert!(jar.is_file());
+    std::fs::remove_file(&jar).unwrap();
+    let err = manager.launch_instance(instance.id).await.unwrap_err();
+    let message = err.to_string();
+    assert!(
+        message.contains("1.8.9.jar"),
+        "the error must name the missing file: {message}"
+    );
+    assert!(
+        message.contains("reinstale"),
+        "the error must ask for a reinstall: {message}"
+    );
     let _ = std::fs::remove_dir_all(&root);
 }
 

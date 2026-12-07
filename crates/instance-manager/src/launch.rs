@@ -35,11 +35,14 @@ use java_manager::{
 use java_runtime::{InstalledRuntime, component_for_major};
 use launch_engine::{
     AuthInfo, GameEvent, GameHandle, GameLogLine, LaunchRequest, build_launch_command, launch,
+    missing_launch_file,
 };
 use launcher_core::{
     EventPayload, InstallStatus, Instance, JobType, LauncherError, Platform, Result, ServerAddress,
 };
-use metadata_parser::{VersionJson, parse_version_json_with_options};
+use metadata_parser::{
+    VersionJson, minimum_launcher_version_warning, parse_version_json_with_options,
+};
 use tokio::sync::RwLock;
 use tokio::sync::mpsc;
 use tracing::{info, warn};
@@ -289,6 +292,37 @@ impl InstanceManager {
             .as_ref()
             .map(|j| j.major_version)
             .unwrap_or(8);
+        // G1: the install record says Installed, but a file can
+        // have disappeared since (partial wipe, antivirus). Check
+        // the files this launch is about to use actually exist on
+        // disk before spending time downloading Java or spawning
+        // the game — a missing file fails here with a clear
+        // message instead of a confusing JVM error. The check
+        // covers exactly the launch classpath (client JAR +
+        // resolved libraries, Forge/NeoForge excepted for the
+        // Vanilla JAR — see `missing_launch_file`).
+        {
+            let layout = self.layout();
+            if let Some(missing) = missing_launch_file(
+                version,
+                &instance,
+                &layout
+                    .version_dir(&instance.game_version)
+                    .join(format!("{}.jar", instance.game_version)),
+                &layout.libraries_root(),
+                Platform::current(),
+            ) {
+                return Err(LauncherError::validation(format!(
+                    "arquivo do jogo não encontrado: {} — a instalação parece incompleta (o arquivo pode ter sido apagado); reinstale esta instância",
+                    missing.display()
+                )));
+            }
+        }
+        // G7: warn (never block) when the version asks for a
+        // launcher newer than Aether is known to support.
+        if let Some(warning) = minimum_launcher_version_warning(version) {
+            warn!(instance_id = %id, "{warning}");
+        }
         // The job is created before the Java resolution, so a
         // runtime download (and any failure before the spawn)
         // shows up on the `Launch` job instead of failing

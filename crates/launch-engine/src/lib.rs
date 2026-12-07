@@ -327,6 +327,77 @@ fn is_classpath_arg(arg: &str) -> bool {
     matches!(arg, "-cp" | "-classpath" | "--class-path")
 }
 
+/// The absolute paths the launch classpath is built from:
+/// the client JAR first, then the platform's library artifacts
+/// in version-JSON order — except for Forge/NeoForge launches,
+/// where the Vanilla client JAR is left out entirely.
+///
+/// Why: Forge/NeoForge launch through the ForgeWrapper, and
+/// FML registers the Forge-patched client JAR as the `minecraft`
+/// module of the game layer (it locates it by the
+/// `.forge_patched_minecraft` marker). BootstrapLauncher also
+/// turns every non-ignored classpath JAR into a module of the
+/// `MC-BOOTSTRAP` layer, and the Vanilla client JAR
+/// (`<mc>.jar`, e.g. `1.20.1.jar`) matches nothing in the
+/// ignore list — the list only covers the Maven-path name
+/// (`minecraft-<mc>-client.jar`), the layout Prism uses. The
+/// Vanilla JAR has no `Automatic-Module-Name` and no
+/// `module-info.class`, so JPMS derives the automatic module
+/// name `_1._20._1` from its file name. The game classes then
+/// exist in two modules at once, and the first mod that reads
+/// a `net.minecraft.*` package fails the launch with
+/// `ResolutionException: Modules minecraft and _1._20._1 export
+/// package ...`. The Vanilla JAR is still the installer's
+/// input (the Maven-path copy under `libraries/`), it is only
+/// kept off the launch classpath here. Vanilla, Fabric and
+/// Quilt keep it: for them it IS the game JAR.
+///
+/// Shared by `build_launch_command` and `missing_launch_file`
+/// so the pre-launch check covers exactly the files the launch
+/// is about to use — the two can never drift apart.
+fn launch_classpath_entries(
+    version: &VersionJson,
+    instance: &Instance,
+    client_jar: &Path,
+    libraries_root: &Path,
+    platform: Platform,
+) -> Vec<PathBuf> {
+    let resolved = resolve_libraries(version, platform);
+    let mut entries: Vec<PathBuf> = Vec::new();
+    if !launches_through_forge(instance) {
+        entries.push(client_jar.to_path_buf());
+    }
+    for entry in &resolved.classpath {
+        entries.push(libraries_root.join(entry));
+    }
+    entries
+}
+
+/// The first launch file missing from disk, if any: the client
+/// JAR (unless the launch goes through Forge/NeoForge, which
+/// uses the Forge-patched client instead) or a resolved library
+/// artifact. Existence only — hashes were already validated at
+/// install time. `None` means every file the launch is about
+/// to use is present.
+///
+/// Deliberately NOT checked here: the natives directory. A
+/// version with no native libraries for the platform has no
+/// natives directory at all, so requiring one would falsely
+/// block it; a missing natives directory for a version that
+/// has natives fails later inside the game (LWJGL error), not
+/// with a misleading "file missing" here.
+pub fn missing_launch_file(
+    version: &VersionJson,
+    instance: &Instance,
+    client_jar: &Path,
+    libraries_root: &Path,
+    platform: Platform,
+) -> Option<PathBuf> {
+    launch_classpath_entries(version, instance, client_jar, libraries_root, platform)
+        .into_iter()
+        .find(|entry| !entry.is_file())
+}
+
 /// Build the full Java command for a launch. Pure and testable:
 /// no process is started here.
 pub fn build_launch_command(request: &LaunchRequest<'_>) -> Result<LaunchCommand> {
@@ -345,43 +416,20 @@ pub fn build_launch_command(request: &LaunchRequest<'_>) -> Result<LaunchCommand
     }
 
     // Classpath: client JAR first, then the platform's library
-    // artifacts in version-JSON order — except for Forge/NeoForge
-    // launches, where the Vanilla client JAR is left out entirely.
-    //
-    // Why: Forge/NeoForge launch through the ForgeWrapper, and
-    // FML registers the Forge-patched client JAR as the `minecraft`
-    // module of the game layer (it locates it by the
-    // `.forge_patched_minecraft` marker). BootstrapLauncher also
-    // turns every non-ignored classpath JAR into a module of the
-    // `MC-BOOTSTRAP` layer, and the Vanilla client JAR
-    // (`<mc>.jar`, e.g. `1.20.1.jar`) matches nothing in the
-    // ignore list — the list only covers the Maven-path name
-    // (`minecraft-<mc>-client.jar`), the layout Prism uses. The
-    // Vanilla JAR has no `Automatic-Module-Name` and no
-    // `module-info.class`, so JPMS derives the automatic module
-    // name `_1._20._1` from its file name. The game classes then
-    // exist in two modules at once, and the first mod that reads
-    // a `net.minecraft.*` package fails the launch with
-    // `ResolutionException: Modules minecraft and _1._20._1 export
-    // package ...`. The Vanilla JAR is still the installer's
-    // input (the Maven-path copy under `libraries/`), it is only
-    // kept off the launch classpath here. Vanilla, Fabric and
-    // Quilt keep it: for them it IS the game JAR.
-    let resolved = resolve_libraries(version, request.platform);
-    let mut classpath_entries: Vec<String> = Vec::new();
-    if !launches_through_forge(instance) {
-        classpath_entries.push(request.client_jar.to_string_lossy().to_string());
-    }
-    for entry in &resolved.classpath {
-        classpath_entries.push(
-            request
-                .libraries_root
-                .join(entry)
-                .to_string_lossy()
-                .to_string(),
-        );
-    }
-    let classpath = classpath_entries.join(path_separator());
+    // artifacts in version-JSON order (see
+    // `launch_classpath_entries` for why Forge/NeoForge launches
+    // leave the Vanilla client JAR out).
+    let classpath = launch_classpath_entries(
+        version,
+        instance,
+        request.client_jar,
+        request.libraries_root,
+        request.platform,
+    )
+    .iter()
+    .map(|entry| entry.to_string_lossy().to_string())
+    .collect::<Vec<_>>()
+    .join(path_separator());
 
     // JVM arguments from the metadata, with placeholders
     // substituted, then memory, then the instance's custom args.
@@ -1216,6 +1264,99 @@ mod tests {
             .unwrap();
         assert!(cp_idx < main_idx);
         assert!(cp_idx + 1 < main_idx);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_launch_file_covers_classpath_entries() {
+        // G1: the install record says Installed, but a file can
+        // disappear afterwards (partial wipe, antivirus). The
+        // check must report the first missing file — client JAR
+        // or a resolved library — and pass when everything is
+        // present. It shares the classpath construction with
+        // `build_launch_command`, so the two can never disagree
+        // about which files a launch needs.
+        let dir = std::env::temp_dir().join("aether-launch-test-missing-file");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let version = fixture_version();
+        let instance = test_instance();
+        let platform = Platform {
+            os: Os::Linux,
+            arch: Arch::X86_64,
+        };
+        let client_jar = dir.join("1.21.1.jar");
+        let libraries_root = dir.join("libraries");
+        // Every file the launch needs: client JAR + the three
+        // libraries that resolve on Linux.
+        std::fs::write(&client_jar, b"fake-client-jar").unwrap();
+        for entry in resolve_libraries(&version, platform).classpath {
+            let path = libraries_root.join(&entry);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"fake-library").unwrap();
+        }
+        assert_eq!(
+            missing_launch_file(&version, &instance, &client_jar, &libraries_root, platform),
+            None
+        );
+        // A missing library is reported by path.
+        let lwjgl = libraries_root.join("org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3.jar");
+        std::fs::remove_file(&lwjgl).unwrap();
+        assert_eq!(
+            missing_launch_file(&version, &instance, &client_jar, &libraries_root, platform),
+            Some(lwjgl.clone())
+        );
+        std::fs::write(&lwjgl, b"fake-library").unwrap();
+        // A missing client JAR is reported first (it is the
+        // first classpath entry).
+        std::fs::remove_file(&client_jar).unwrap();
+        assert_eq!(
+            missing_launch_file(&version, &instance, &client_jar, &libraries_root, platform),
+            Some(client_jar.clone())
+        );
+        std::fs::write(&client_jar, b"fake-client-jar").unwrap();
+        assert_eq!(
+            missing_launch_file(&version, &instance, &client_jar, &libraries_root, platform),
+            None
+        );
+        // Forge/NeoForge launches do not use the Vanilla client
+        // JAR (the Forge-patched client is the game JAR), so a
+        // missing Vanilla JAR must not block them.
+        std::fs::remove_file(&client_jar).unwrap();
+        let forge = instance_with_loader(LoaderType::Forge, "47.2.0");
+        assert_eq!(
+            missing_launch_file(&version, &forge, &client_jar, &libraries_root, platform),
+            None
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_launch_file_legacy_version_has_no_libraries() {
+        // The real 1.8.9 fixture has no libraries at all: the
+        // only file a legacy launch needs is the client JAR.
+        let dir = std::env::temp_dir().join("aether-launch-test-missing-legacy");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = include_str!("../../../tests/fixtures/version-1.8.9.json");
+        let version = parse_version_json(text).expect("fixture must parse");
+        let instance = legacy_instance();
+        let platform = Platform {
+            os: Os::Linux,
+            arch: Arch::X86_64,
+        };
+        let client_jar = dir.join("1.8.9.jar");
+        let libraries_root = dir.join("libraries");
+        std::fs::create_dir_all(&libraries_root).unwrap();
+        assert_eq!(
+            missing_launch_file(&version, &instance, &client_jar, &libraries_root, platform),
+            Some(client_jar.clone())
+        );
+        std::fs::write(&client_jar, b"fake-client-jar").unwrap();
+        assert_eq!(
+            missing_launch_file(&version, &instance, &client_jar, &libraries_root, platform),
+            None
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

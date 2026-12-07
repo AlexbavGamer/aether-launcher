@@ -87,7 +87,9 @@ use launcher_core::{
 };
 use launcher_storage::installed_files::{self, InstalledFile};
 use launcher_storage::instances as instance_store;
-use library_resolver::{DownloadKind, extract_exclusions, extract_natives, resolve_libraries};
+use library_resolver::{
+    DownloadKind, clear_natives_dir, extract_exclusions, extract_natives, resolve_libraries,
+};
 use loader_manager::{
     LoaderManager, LoaderProfile, LoaderVersion, parse_loader_profile, profile_id, sha1_hex,
 };
@@ -967,6 +969,11 @@ impl LoaderInstaller {
             .join("versions")
             .join(&mc_version)
             .join(format!("{mc_version}-natives"));
+        // G5: clear the staging natives directory first —
+        // staging is reused across retries, and files from an
+        // older natives JAR must not survive into the new
+        // extraction. Scoped to this version's directory only.
+        clear_natives_dir(&natives_dir)?;
         let mut native_plans: Vec<(PathBuf, Vec<String>)> = Vec::new();
         for download in &resolved.downloads {
             if download.kind != DownloadKind::Native {
