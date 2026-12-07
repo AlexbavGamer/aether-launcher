@@ -281,6 +281,26 @@ async fn launch_legacy_version_gets_library_path() {
         echoed.contains("1.8.9-natives"),
         "natives dir must be the 1.8.9 shared one: {echoed}"
     );
+    // Same legacy gap for the classpath: the 1.8.9 metadata has
+    // no `-cp`, so without the fallback the JVM starts with no
+    // classpath at all and dies with `Could not find or load main
+    // class net.minecraft.client.main.Main` — even though the
+    // client JAR on disk is intact. The echoed command must
+    // carry exactly one `-cp` with the 1.8.9 client JAR, before
+    // the main class.
+    assert_eq!(
+        echoed.matches(" -cp ").count(),
+        1,
+        "exactly one -cp in the launch command: {echoed}"
+    );
+    assert!(
+        echoed.contains("1.8.9.jar"),
+        "the classpath must carry the 1.8.9 client JAR: {echoed}"
+    );
+    assert!(
+        echoed.find(" -cp ").unwrap() < echoed.find("net.minecraft.client.main.Main").unwrap(),
+        "-cp must come before the main class: {echoed}"
+    );
     let _ = std::fs::remove_dir_all(&root);
 }
 

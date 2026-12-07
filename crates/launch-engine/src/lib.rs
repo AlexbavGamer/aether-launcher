@@ -16,7 +16,10 @@
 //!   `-Djava.library.path=<natives>` when neither the metadata
 //!   nor the instance sets it (legacy versions carry no
 //!   `arguments`, so without this the game never finds its
-//!   natives);
+//!   natives), plus `-cp <classpath>` when neither the metadata
+//!   nor the instance passes a classpath (legacy versions carry
+//!   no `arguments`, so without this the JVM never finds the
+//!   main class);
 //! - game arguments: the version's game arguments with
 //!   authentication and directory placeholders substituted, plus
 //!   the instance's custom game arguments and `--width`/`--height`
@@ -314,6 +317,16 @@ fn is_library_path_arg(arg: &str) -> bool {
     arg == "-Djava.library.path" || arg.starts_with("-Djava.library.path=")
 }
 
+/// `true` when `arg` selects the classpath. The JVM accepts
+/// three spellings (`-cp`, `-classpath`, `--class-path` — the
+/// same three the blocklist in `launcher-core` knows); any of
+/// them counts, so a fallback `-cp` is never appended next to
+/// an existing classpath selector, where the later one would
+/// silently win and discard the earlier classpath.
+fn is_classpath_arg(arg: &str) -> bool {
+    matches!(arg, "-cp" | "-classpath" | "--class-path")
+}
+
 /// Build the full Java command for a launch. Pure and testable:
 /// no process is started here.
 pub fn build_launch_command(request: &LaunchRequest<'_>) -> Result<LaunchCommand> {
@@ -431,6 +444,25 @@ pub fn build_launch_command(request: &LaunchRequest<'_>) -> Result<LaunchCommand
             "-Djava.library.path={}",
             request.natives_dir.to_string_lossy()
         ));
+    }
+
+    // Legacy versions (pre-1.13) carry no `arguments` at all, so
+    // nothing in their metadata passes the classpath to the JVM:
+    // modern version JSON ends `arguments.jvm` with `-cp`
+    // `${classpath}`, but a legacy version has no such entry and
+    // the launch would start with no classpath at all — the JVM
+    // cannot find the main class (`Could not find or load main
+    // class net.minecraft.client.main.Main`, exit code 1 right
+    // after launch). The classpath is already built above
+    // (client JAR + resolved libraries), so pass it explicitly
+    // when no JVM argument already does — never duplicated. `-cp`
+    // (and its synonyms) is blocklisted for untrusted instance
+    // arguments, so an existing one can only come from the
+    // metadata, a loader profile, or a trusted user value, and it
+    // stands as-is.
+    if !args.iter().any(|a| is_classpath_arg(a)) {
+        args.push("-cp".to_string());
+        args.push(classpath.clone());
     }
 
     // Main class.
@@ -1020,6 +1052,13 @@ mod tests {
             !cp.contains("windows-only"),
             "windows-only lib must not be on the Linux classpath"
         );
+        // Exactly one classpath selector: the version declares
+        // `-cp`, so no fallback may be appended next to it.
+        assert_eq!(
+            args.iter().filter(|a| a.as_str() == "-cp").count(),
+            1,
+            "must not duplicate -cp: {args:?}"
+        );
         // Natives directory substituted into the JVM args.
         assert!(args.iter().any(|a| a
             == "-Djava.library.path=/game/.minecraft/versions/1.21.1/1.21.1-natives"));
@@ -1125,6 +1164,58 @@ mod tests {
             !args.iter().any(|a| a.contains("${")),
             "no placeholder may survive: {args:?}"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_command_adds_classpath_for_legacy_versions() {
+        // Regression: a pre-1.13 version (1.8.9) has no
+        // `arguments` in its version JSON, so nothing in its
+        // metadata passes `-cp <classpath>` to the JVM — the
+        // game died at startup with `Could not find or load main
+        // class net.minecraft.client.main.Main` (exit code 1),
+        // even though the client JAR itself is intact. The launch
+        // command must carry exactly one `-cp` with the built
+        // classpath (client JAR first), before the main class.
+        let dir = std::env::temp_dir().join("aether-launch-test-java-legacy-cp");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let java = dir.join("java");
+        std::fs::write(&java, b"").unwrap();
+        let version = legacy_version();
+        let instance = legacy_instance();
+        let auth = AuthInfo::offline("Player");
+        let mut req = request(&version, &instance, &auth);
+        req.java_executable = &java;
+        req.client_jar = Path::new("/game/.minecraft/versions/1.8.9/1.8.9.jar");
+        req.natives_dir = Path::new("/game/.minecraft/versions/1.8.9/1.8.9-natives");
+        let command = build_launch_command(&req).unwrap();
+        let args = &command.args;
+        let cp_positions: Vec<usize> = args
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| a.as_str() == "-cp")
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(
+            cp_positions.len(),
+            1,
+            "a legacy version needs exactly one -cp: {args:?}"
+        );
+        let cp_idx = cp_positions[0];
+        let cp = &args[cp_idx + 1];
+        assert!(
+            cp.starts_with("/game/.minecraft/versions/1.8.9/1.8.9.jar"),
+            "the classpath must start with the client JAR: {cp}"
+        );
+        // The classpath is a JVM argument: it must come before
+        // the main class, not among the game arguments.
+        let main_idx = args
+            .iter()
+            .position(|a| a == "net.minecraft.client.main.Main")
+            .unwrap();
+        assert!(cp_idx < main_idx);
+        assert!(cp_idx + 1 < main_idx);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

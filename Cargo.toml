@@ -73,8 +73,14 @@ zip = "4"
 futures-util = "0.3"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4", "v3", "serde"] }
+# NOTE: `windows-native` is REQUIRED — keyring 3 has no default
+# features, and without it the crate silently falls back to an
+# in-memory mock store on Windows, so Microsoft refresh tokens are
+# lost on every restart and never reach the Windows Credential
+# Manager (found 2026-12-06 after the token kept vanishing).
 keyring = { version = "3", features = [
     "linux-native-sync-persistent",
+    "windows-native",
     "crypto-rust",
     "vendored",
 ] }
