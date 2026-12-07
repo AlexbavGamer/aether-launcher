@@ -42,6 +42,16 @@ pub fn run() {
     launcher_core::crash_log::install_alloc_error_hook(&logs_dir);
     init_logging(&logs_dir);
 
+    // One line per startup: version + commit, so a log file
+    // always says which build produced it. (`AETHER_COMMIT`
+    // comes from build.rs; `CARGO_PKG_VERSION` is the workspace
+    // version synced by `scripts/sync-version.mjs`.)
+    tracing::info!(
+        "Aether Launcher v{} (commit {})",
+        env!("CARGO_PKG_VERSION"),
+        env!("AETHER_COMMIT")
+    );
+
     // Previous-session crash evidence: a heartbeat without a
     // clean-shutdown marker means the last run died
     // unexpectedly — preserve the last step (and log it) before

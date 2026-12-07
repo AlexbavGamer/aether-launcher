@@ -3,7 +3,7 @@ setlocal
 cd /d "%~dp0"
 
 echo ============================================
-echo  Aether Launcher - Pull + Build Frontend + Tauri
+echo  Aether Launcher - Pull + Versao + Build Frontend + Tauri
 echo ============================================
 
 if not exist "frontend\package.json" (
@@ -18,7 +18,7 @@ if not exist "apps\desktop\Cargo.toml" (
     exit /b 1
 )
 
-echo [1/3] Atualizando repositorio (git pull)...
+echo [1/4] Atualizando repositorio (git pull)...
 git pull
 if errorlevel 1 (
     echo ERRO no git pull.
@@ -27,7 +27,17 @@ if errorlevel 1 (
 )
 
 echo.
-echo [2/3] Buildando frontend...
+echo [2/4] Sincronizando versao com o git (0.1.^<numero de commits^>)...
+:: A versao segue o numero de commits: cada commit novo = versao
+:: nova; dois builds do mesmo commit = mesma versao. O script
+:: escreve nos 4 lugares (tauri.conf.json, package.json,
+:: Cargo.toml, version.ts) e so muda o que mudou. Sem git ele
+:: avisa e mantem a versao atual — este passo nunca quebra o
+:: build, entao nao ha checagem de errorlevel aqui.
+call node scripts\sync-version.mjs
+
+echo.
+echo [3/4] Buildando frontend...
 cd frontend || (
     echo ERRO: nao consegui entrar na pasta frontend.
     pause
@@ -50,7 +60,7 @@ if errorlevel 1 (
 )
 
 echo.
-echo [3/3] Buildando Tauri (release)...
+echo [4/4] Buildando Tauri (release)...
 cd ..\apps\desktop || (
     echo ERRO: nao consegui entrar na pasta apps\desktop.
     pause
