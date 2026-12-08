@@ -397,7 +397,8 @@ impl ModpackProvider for ATLauncherClient {
         let packs: Vec<AtlPack> = self.get_json(&url).await?;
         let query = filters.query.trim().to_ascii_lowercase();
         let limit = filters.limit_or_default() as usize;
-        let mut results: Vec<ModpackSummary> = packs
+        let offset = filters.offset_or_default() as usize;
+        let results: Vec<ModpackSummary> = packs
             .iter()
             .filter(|pack| {
                 if !query.is_empty() {
@@ -423,7 +424,8 @@ impl ModpackProvider for ATLauncherClient {
             })
             .map(pack_to_summary)
             .collect();
-        results.truncate(limit);
+        // The v1 API has no pagination: slice locally.
+        let results: Vec<ModpackSummary> = results.into_iter().skip(offset).take(limit).collect();
         info!(
             provider = "atlauncher",
             query = %filters.query,
@@ -626,6 +628,24 @@ mod tests {
             .await
             .unwrap();
         assert!(results.is_empty());
+    }
+
+    #[tokio::test]
+    async fn search_slices_by_offset_and_limit() {
+        // The v1 API has no pagination: page 2 of size 1
+        // skips the first pack (Resonant Rise) and returns
+        // the second (Crazy Craft).
+        let server = FixtureServer::start(routes()).await;
+        let results = client(&server)
+            .search(&SearchFilters {
+                limit: Some(1),
+                offset: Some(1),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].name, "Crazy Craft");
     }
 
     #[tokio::test]

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { AlertTriangle, Download, Search } from "lucide-react";
+import { AlertTriangle, ChevronLeft, ChevronRight, Download, Search } from "lucide-react";
 import { useInstances } from "../hooks/useInstances";
 import { ContentManager } from "../components/instances/ContentManager";
 import { Button } from "../components/common/Button";
@@ -19,6 +19,10 @@ import type {
 
 type Provider = "modrinth" | "curseforge";
 type ListStatus = "loading" | "ready" | "error" | "empty";
+
+/// Results per search page (the backend returns at most
+/// this many; "Próxima" is disabled on a short page).
+const PAGE_SIZE = 20;
 
 const LOADER_LABELS: Record<string, string> = {
   fabric: "Fabric",
@@ -94,6 +98,7 @@ export function Mods() {
   const [results, setResults] = useState<ModSearchResultDto[]>([]);
   const [listStatus, setListStatus] = useState<ListStatus>("loading");
   const [listError, setListError] = useState<string | null>(null);
+  const [page, setPage] = useState(1);
 
   const [selectedMod, setSelectedMod] = useState<ModSearchResultDto | null>(null);
   const [modVersions, setModVersions] = useState<ModVersionDto[]>([]);
@@ -114,7 +119,7 @@ export function Mods() {
     return entry && !entry.configured ? (entry.reason ?? null) : null;
   };
 
-  const search = useCallback(async (kind: Provider, q: string, gv: string, ld: string) => {
+  const search = useCallback(async (kind: Provider, q: string, gv: string, ld: string, p = 1) => {
     setListStatus("loading");
     setListError(null);
     setSelectedMod(null);
@@ -123,7 +128,8 @@ export function Mods() {
         query: q,
         game_version: gv.trim() || null,
         loader: ld || null,
-        limit: 20,
+        limit: PAGE_SIZE,
+        offset: (p - 1) * PAGE_SIZE,
       });
       setResults(data);
       setListStatus(data.length === 0 ? "empty" : "ready");
@@ -157,11 +163,13 @@ export function Mods() {
     if (!selected) return;
     setGameVersion(selected.game_version);
     setLoader(selected.loader_type ?? "");
+    setPage(1);
     void search(
       provider,
       "",
       selected.game_version,
       selected.loader_type ?? "",
+      1,
     );
     // Only the identity of the instance / provider matters
     // here — typing in the filters must not re-search.
@@ -170,7 +178,14 @@ export function Mods() {
 
   async function handleSearch(e: React.FormEvent) {
     e.preventDefault();
-    await search(provider, query, gameVersion, loader);
+    setPage(1);
+    await search(provider, query, gameVersion, loader, 1);
+  }
+
+  async function handlePage(next: number) {
+    if (next < 1) return;
+    setPage(next);
+    await search(provider, query, gameVersion, loader, next);
   }
 
   async function handleSelectMod(mod: ModSearchResultDto) {
@@ -417,7 +432,7 @@ export function Mods() {
               {t("mods.search_error", { error: listError })}{" "}
               <Button
                 size="small"
-                onClick={() => void search(provider, query, gameVersion, loader)}
+                onClick={() => void search(provider, query, gameVersion, loader, page)}
               >
                 {t("mods.retry")}
               </Button>
@@ -438,6 +453,21 @@ export function Mods() {
                   labelContext={t("mods.label_context")}
                 />
               ))}
+            </div>
+          )}
+          {!curseforgeBlocked && (listStatus === "ready" || (listStatus === "empty" && page > 1)) && (
+            <div className="toolbar" style={{ justifyContent: "center", marginTop: 16 }}>
+              <Button size="small" disabled={page <= 1} onClick={() => void handlePage(page - 1)}>
+                <ChevronLeft size={15} /> {t("mods.previous_page")}
+              </Button>
+              <span>{t("mods.page", { page })}</span>
+              <Button
+                size="small"
+                disabled={results.length < PAGE_SIZE}
+                onClick={() => void handlePage(page + 1)}
+              >
+                {t("mods.next_page")} <ChevronRight size={15} />
+              </Button>
             </div>
           )}
         </section>

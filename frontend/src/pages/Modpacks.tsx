@@ -3,6 +3,8 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
   AlertTriangle,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   Download,
   Link2,
@@ -34,6 +36,10 @@ type Provider = ModpackProvider;
 type ExportProvider = "modrinth" | "curseforge";
 type ListStatus = "loading" | "ready" | "error" | "empty";
 
+/// Results per search page (the backend returns at most
+/// this many; "Próxima" is disabled on a short page).
+const PAGE_SIZE = 20;
+
 /**
  * Modpacks (Fase 6): real search on Modrinth and CurseForge,
  * version details, install into a new instance, and ZIP import
@@ -51,6 +57,7 @@ export function Modpacks() {
   const [results, setResults] = useState<ModpackSummaryDto[]>([]);
   const [status, setStatus] = useState<ListStatus>("loading");
   const [error, setError] = useState<string | null>(null);
+  const [page, setPage] = useState(1);
 
   const [selected, setSelected] = useState<ModpackSummaryDto | null>(null);
 
@@ -97,7 +104,7 @@ export function Modpacks() {
     return entry && !entry.configured ? (entry.reason ?? null) : null;
   };
 
-  const search = useCallback(async (kind: Provider, q: string, gv: string, ld: string) => {
+  const search = useCallback(async (kind: Provider, q: string, gv: string, ld: string, p = 1) => {
     setStatus("loading");
     setError(null);
     setSelected(null);
@@ -106,7 +113,8 @@ export function Modpacks() {
         query: q,
         game_version: gv.trim() || null,
         loader: ld || null,
-        limit: 20,
+        limit: PAGE_SIZE,
+        offset: (p - 1) * PAGE_SIZE,
       });
       setResults(data);
       setStatus(data.length === 0 ? "empty" : "ready");
@@ -141,12 +149,20 @@ export function Modpacks() {
 
   // Browse the most downloaded packs when the provider changes.
   useEffect(() => {
-    void search(provider, "", "", "");
+    setPage(1);
+    void search(provider, "", "", "", 1);
   }, [provider, search]);
 
   async function handleSearch(e: React.FormEvent) {
     e.preventDefault();
-    await search(provider, query, gameVersion, loader);
+    setPage(1);
+    await search(provider, query, gameVersion, loader, 1);
+  }
+
+  async function handlePage(next: number) {
+    if (next < 1) return;
+    setPage(next);
+    await search(provider, query, gameVersion, loader, next);
   }
 
   async function handleSelect(pack: ModpackSummaryDto) {
@@ -375,7 +391,7 @@ export function Modpacks() {
       {!curseforgeBlocked && status === "error" && (
         <div className="card state-box error">
           {t("modpacks.search_failed", { error: error ?? "" })}{" "}
-          <Button size="small" onClick={() => void search(provider, query, gameVersion, loader)}>
+          <Button size="small" onClick={() => void search(provider, query, gameVersion, loader, page)}>
             {t("modpacks.retry")}
           </Button>
         </div>
@@ -394,6 +410,21 @@ export function Modpacks() {
               onOpen={() => void handleSelect(pack)}
             />
           ))}
+        </div>
+      )}
+      {!curseforgeBlocked && (status === "ready" || (status === "empty" && page > 1)) && (
+        <div className="toolbar" style={{ justifyContent: "center", marginTop: 16 }}>
+          <Button size="small" disabled={page <= 1} onClick={() => void handlePage(page - 1)}>
+            <ChevronLeft size={15} /> {t("modpacks.previous_page")}
+          </Button>
+          <span>{t("modpacks.page", { page })}</span>
+          <Button
+            size="small"
+            disabled={results.length < PAGE_SIZE}
+            onClick={() => void handlePage(page + 1)}
+          >
+            {t("modpacks.next_page")} <ChevronRight size={15} />
+          </Button>
         </div>
       )}
 

@@ -272,9 +272,10 @@ impl ModpackProvider for CurseForgeClient {
             modpack_manager::ProjectKind::Mod => MODS_CLASS_ID,
         };
         let mut url = format!(
-            "{}/v1/mods/search?gameId={MINECRAFT_GAME_ID}&classId={class_id}&pageSize={}&index=0",
+            "{}/v1/mods/search?gameId={MINECRAFT_GAME_ID}&classId={class_id}&pageSize={}&index={}",
             self.base_url,
-            filters.limit_or_default()
+            filters.limit_or_default(),
+            filters.offset_or_default()
         );
         if !filters.query.trim().is_empty() {
             url.push_str(&format!("&searchFilter={}", url_encode(&filters.query)));
@@ -780,6 +781,61 @@ mod tests {
         let target = seen.lock().unwrap().clone();
         assert!(target.contains("classId=6"), "{target}");
         assert!(!target.contains("classId=4471"), "{target}");
+    }
+
+    #[tokio::test]
+    async fn search_sends_offset_as_index() {
+        // Pagination: page 2 of size 20 asks for index=20;
+        // the default (no offset) asks for index=0.
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        async fn search_with_offset(offset: Option<u32>) -> String {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let seen = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+            let seen_clone = std::sync::Arc::clone(&seen);
+            tokio::spawn(async move {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
+                let mut buf = [0u8; 8192];
+                let Ok(n) = socket.read(&mut buf).await else {
+                    return;
+                };
+                let request = String::from_utf8_lossy(&buf[..n]).to_string();
+                *seen_clone.lock().unwrap() =
+                    request.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let body = serde_json::to_vec(&serde_json::json!({
+                    "data": [],
+                    "pagination": {"index": 0, "pageSize": 20, "resultCount": 0, "totalCount": 0}
+                }))
+                .unwrap();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+                let _ = socket.write_all(&body).await;
+            });
+            let client = CurseForgeClient::with_options(
+                format!("http://127.0.0.1:{}", addr.port()),
+                Some("test-key".to_string()),
+                true,
+            );
+            let filters = SearchFilters {
+                offset,
+                ..Default::default()
+            };
+            let results = client.search(&filters).await.unwrap();
+            assert!(results.is_empty());
+            seen.lock().unwrap().clone()
+        }
+
+        let target = search_with_offset(Some(20)).await;
+        assert!(target.contains("index=20"), "{target}");
+        let target = search_with_offset(None).await;
+        assert!(target.contains("index=0"), "{target}");
     }
 
     #[tokio::test]

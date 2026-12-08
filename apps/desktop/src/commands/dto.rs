@@ -983,6 +983,8 @@ pub struct SearchModpacksRequest {
     pub loader: Option<String>,
     #[serde(default)]
     pub limit: Option<u32>,
+    #[serde(default)]
+    pub offset: Option<u32>,
 }
 
 impl SearchModpacksRequest {
@@ -998,6 +1000,7 @@ impl SearchModpacksRequest {
             game_version: self.game_version,
             loader,
             limit: self.limit,
+            offset: self.offset,
             // The modpack search always looks for modpacks; the
             // mod search sets this to `Mod` before delegating
             // (see `InstanceManager::search_mods`).

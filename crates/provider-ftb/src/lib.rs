@@ -462,13 +462,19 @@ impl ModpackProvider for FTBClient {
             return Ok(Vec::new());
         }
         let limit = filters.limit_or_default();
+        let offset = filters.offset_or_default();
+        // The public search endpoint takes only a max-results
+        // count (no offset): ask for one page past the offset
+        // and slice locally. `/all` returns every id, so the
+        // same slice applies there.
+        let fetch_limit = limit.saturating_add(offset);
         let ids: Vec<u64> = if filters.query.trim().is_empty() {
             let url = format!("{}/public/modpack/all", self.base_url);
             let list: FtbResponse<FtbPackList> = self.get_json(&url).await?;
             list.into_data(&url)?.packs
         } else {
             let url = format!(
-                "{}/public/modpack/search/{limit}?term={}",
+                "{}/public/modpack/search/{fetch_limit}?term={}",
                 self.base_url,
                 url_encode(filters.query.trim())
             );
@@ -486,8 +492,12 @@ impl ModpackProvider for FTBClient {
                 self.read_json_response(response, &url).await?;
             result.into_data(&url)?.packs
         };
-        // One manifest fetch per pack, capped at the limit.
-        let ids: Vec<u64> = ids.into_iter().take(limit as usize).collect();
+        // One manifest fetch per pack, capped at one page.
+        let ids: Vec<u64> = ids
+            .into_iter()
+            .skip(offset as usize)
+            .take(limit as usize)
+            .collect();
         let packs = self.get_packs(&ids).await;
         let mut results: Vec<ModpackSummary> = packs
             .iter()
@@ -714,6 +724,22 @@ mod tests {
             .unwrap();
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].name, "FTB Interactions");
+    }
+
+    #[tokio::test]
+    async fn search_skips_offset_results() {
+        // The fixture lists a single pack id: offset 1 pages
+        // past it, so the page is empty (and no manifest is
+        // fetched for the skipped pack).
+        let server = FixtureServer::start(routes()).await;
+        let results = client(&server)
+            .search(&SearchFilters {
+                offset: Some(1),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert!(results.is_empty());
     }
 
     #[tokio::test]

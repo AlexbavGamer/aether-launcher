@@ -244,11 +244,12 @@ impl ModpackProvider for ModrinthClient {
             "relevance"
         };
         let url = format!(
-            "{}/v2/search?query={}&facets={}&limit={}&index={}",
+            "{}/v2/search?query={}&facets={}&limit={}&offset={}&index={}",
             self.base_url,
             url_encode(&filters.query),
             url_encode(&facets_json),
             filters.limit_or_default(),
+            filters.offset_or_default(),
             index
         );
         let response: SearchResponse = self.get_json(&url).await?;
@@ -738,6 +739,58 @@ mod tests {
         let target = seen.lock().unwrap().clone();
         assert!(target.contains("project_type%3Amod"), "{target}");
         assert!(!target.contains("project_type%3Amodpack"), "{target}");
+    }
+
+    #[tokio::test]
+    async fn search_sends_offset() {
+        // Pagination: page 2 of size 20 asks for offset=20;
+        // the default (no offset) asks for offset=0.
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        async fn search_with_offset(offset: Option<u32>) -> String {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let seen = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+            let seen_clone = std::sync::Arc::clone(&seen);
+            tokio::spawn(async move {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
+                let mut buf = [0u8; 8192];
+                let Ok(n) = socket.read(&mut buf).await else {
+                    return;
+                };
+                let request = String::from_utf8_lossy(&buf[..n]).to_string();
+                *seen_clone.lock().unwrap() =
+                    request.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let body = serde_json::to_vec(&serde_json::json!({
+                    "hits": [],
+                    "offset": 0, "limit": 20, "total_hits": 0
+                }))
+                .unwrap();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+                let _ = socket.write_all(&body).await;
+            });
+            let client =
+                ModrinthClient::with_options(format!("http://127.0.0.1:{}", addr.port()), true);
+            let filters = SearchFilters {
+                offset,
+                ..Default::default()
+            };
+            let results = client.search(&filters).await.unwrap();
+            assert!(results.is_empty());
+            seen.lock().unwrap().clone()
+        }
+
+        let target = search_with_offset(Some(20)).await;
+        assert!(target.contains("offset=20"), "{target}");
+        let target = search_with_offset(None).await;
+        assert!(target.contains("offset=0"), "{target}");
     }
 
     #[tokio::test]

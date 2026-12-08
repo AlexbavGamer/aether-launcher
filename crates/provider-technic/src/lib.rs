@@ -382,6 +382,7 @@ impl ModpackProvider for TechnicClient {
         }
         let query = filters.query.trim();
         let limit = filters.limit_or_default() as usize;
+        let offset = filters.offset_or_default() as usize;
         let response: TechnicSearchResponse = if query.is_empty() {
             let url = format!("{}/trending?build={TECHNIC_BUILD}", self.base_url);
             let response =
@@ -416,7 +417,7 @@ impl ModpackProvider for TechnicClient {
         // Search/trending items carry no Minecraft version or
         // loader, so game_version/loader filters cannot apply
         // here (they apply at version level instead).
-        let mut results: Vec<ModpackSummary> = response
+        let results: Vec<ModpackSummary> = response
             .modpacks
             .into_iter()
             .filter_map(|item| {
@@ -434,7 +435,9 @@ impl ModpackProvider for TechnicClient {
                 })
             })
             .collect();
-        results.truncate(limit);
+        // The search/trending endpoints have no pagination:
+        // slice locally.
+        let results: Vec<ModpackSummary> = results.into_iter().skip(offset).take(limit).collect();
         info!(
             provider = "technic",
             query = %filters.query,
@@ -717,6 +720,25 @@ mod tests {
             .unwrap();
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].project_id, "tekkit-2");
+    }
+
+    #[tokio::test]
+    async fn search_slices_by_offset_and_limit() {
+        // The search/trending endpoints have no pagination:
+        // page 2 of size 1 skips the first hit (tekkit-2)
+        // and returns the second (hexit).
+        let server = FixtureServer::start(routes()).await;
+        let results = client(&server)
+            .search(&SearchFilters {
+                query: "tekkit".to_string(),
+                limit: Some(1),
+                offset: Some(1),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].project_id, "hexit");
     }
 
     #[tokio::test]

@@ -145,6 +145,10 @@ pub struct SearchFilters {
     /// Maximum results (clamped by the provider, 1..=50).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+    /// Results to skip (0-based page offset). Page N of size
+    /// `limit` uses `offset = (N - 1) * limit`; `None` means 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u32>,
     /// What kind of project to search for. Defaults to
     /// modpacks, so existing callers are unchanged; mod search
     /// passes `Mod`.
@@ -155,6 +159,10 @@ pub struct SearchFilters {
 impl SearchFilters {
     pub fn limit_or_default(&self) -> u32 {
         self.limit.unwrap_or(20).clamp(1, 50)
+    }
+
+    pub fn offset_or_default(&self) -> u32 {
+        self.offset.unwrap_or(0)
     }
 }
 

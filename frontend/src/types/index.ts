@@ -383,6 +383,7 @@ export interface SearchModpacksFilters {
   game_version?: string | null;
   loader?: string | null;
   limit?: number | null;
+  offset?: number | null;
 }
 
 /**
