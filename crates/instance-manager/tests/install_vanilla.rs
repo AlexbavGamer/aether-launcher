@@ -88,6 +88,45 @@ fn natives_jar_bytes() -> Vec<u8> {
     buf.into_inner()
 }
 
+/// Windows counterpart of `natives_jar_bytes`: same layout, `lwjgl.dll`
+/// instead of `liblwjgl.so`, so the fixture is installable on Windows too.
+fn natives_windows_jar_bytes() -> Vec<u8> {
+    let mut buf = std::io::Cursor::new(Vec::new());
+    {
+        let mut zip = zip::ZipWriter::new(&mut buf);
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("lwjgl.dll", options).unwrap();
+        zip.write_all(b"native-bytes").unwrap();
+        zip.start_file("META-INF/MANIFEST.MF", options).unwrap();
+        zip.write_all(b"Manifest-Version: 1.0").unwrap();
+        zip.finish().unwrap();
+    }
+    buf.into_inner()
+}
+
+/// Platform-dependent expectations of the fixture: the Windows-only
+/// library is downloaded on Windows (its rule allows only Windows),
+/// so the install records one more file there.
+fn expected_file_count() -> usize {
+    if cfg!(target_os = "windows") { 9 } else { 8 }
+}
+
+fn natives_jar_name() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "lwjgl-3.3.3-natives-windows.jar"
+    } else {
+        "lwjgl-3.3.3-natives-linux.jar"
+    }
+}
+
+fn natives_file_name() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "lwjgl.dll"
+    } else {
+        "liblwjgl.so"
+    }
+}
+
 /// Build the whole fixture world for one server: returns the
 /// manifest bytes. `client_bytes` is what the server serves at
 /// /client.jar, while the metadata carries the sha1 of
@@ -107,6 +146,8 @@ fn build_fixtures(
     let logging = b"logging-jar-bytes".to_vec();
     let lwjgl = b"lwjgl-jar-bytes".to_vec();
     let natives = natives_jar_bytes();
+    let natives_win = natives_windows_jar_bytes();
+    let windows_only = b"windows-jar-bytes".to_vec();
     let asset_a = b"asset-a-bytes".to_vec();
     let asset_b = b"asset-b-bytes".to_vec();
     let hash_a = sha1_hex(&asset_a);
@@ -173,16 +214,21 @@ fn build_fixtures(
                             "sha1": sha1_hex(&natives), "size": natives.len(),
                             "url": format!("{base}/lwjgl-natives.jar"),
                         },
+                        "natives-windows": {
+                            "path": "org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3-natives-windows.jar",
+                            "sha1": sha1_hex(&natives_win), "size": natives_win.len(),
+                            "url": format!("{base}/lwjgl-natives-win.jar"),
+                        },
                     },
                 },
-                "natives": {"linux": "natives-linux"},
+                "natives": {"linux": "natives-linux", "windows": "natives-windows"},
                 "extract": {"exclude": ["META-INF/"]},
             },
             {
                 "name": "com.example:windows-only:1.0.0",
                 "downloads": {"artifact": {
                     "path": "com/example/windows-only/1.0.0/windows-only-1.0.0.jar",
-                    "sha1": "dddddddddddddddddddddddddddddddddddddddd", "size": 10,
+                    "sha1": sha1_hex(&windows_only), "size": windows_only.len(),
                     "url": format!("{base}/windows-only.jar"),
                 }},
                 "rules": [{"action": "allow", "os": {"name": "windows"}}],
@@ -211,6 +257,8 @@ fn build_fixtures(
     server.serve("/logging.jar", logging);
     server.serve("/lwjgl.jar", lwjgl);
     server.serve("/lwjgl-natives.jar", natives);
+    server.serve("/lwjgl-natives-win.jar", natives_win);
+    server.serve("/windows-only.jar", windows_only);
     server.serve(&format!("/resources/{}/{}", &hash_a[..2], hash_a), asset_a);
     server.serve(&format!("/resources/{}/{}", &hash_b[..2], hash_b), asset_b);
     manifest_bytes
@@ -318,13 +366,22 @@ async fn install_vanilla_happy_path() {
     );
     assert!(libs.join("org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3.jar").exists());
     assert!(
-        libs.join("org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3-natives-linux.jar")
+        libs.join("org/lwjgl/lwjgl/3.3.3")
+            .join(natives_jar_name())
             .exists()
     );
-    // Windows-only library must not be downloaded on Linux.
-    assert!(!libs.join("com/example/windows-only").exists());
+    // The Windows-only library is filtered out by its rule on Linux,
+    // and downloaded on Windows.
+    if cfg!(target_os = "windows") {
+        assert!(
+            libs.join("com/example/windows-only/1.0.0/windows-only-1.0.0.jar")
+                .exists()
+        );
+    } else {
+        assert!(!libs.join("com/example/windows-only").exists());
+    }
     // Natives extracted, META-INF excluded.
-    let natives = meta.join("1.21.1-natives/liblwjgl.so");
+    let natives = meta.join("1.21.1-natives").join(natives_file_name());
     assert_eq!(std::fs::read(natives).unwrap(), b"native-bytes");
     assert!(!meta.join("1.21.1-natives/META-INF").exists());
     // Assets by hash.
@@ -332,10 +389,11 @@ async fn install_vanilla_happy_path() {
     let asset_files: Vec<_> = walkdir(&assets_dir.join("objects"));
     assert_eq!(asset_files.len(), 2);
 
-    // installed_files: client + 2 artifacts + 1 native + index + 2 assets + version json.
+    // installed_files: client + 2 artifacts + 1 native + index + 2 assets
+    // + version json (8); on Windows the windows-only artifact adds one.
     let conn = launcher_storage::open(&manager.config().database_path()).unwrap();
     let files = launcher_storage::installed_files::list_for_instance(&conn, &instance.id).unwrap();
-    assert_eq!(files.len(), 8, "files: {files:?}");
+    assert_eq!(files.len(), expected_file_count(), "files: {files:?}");
     assert!(files.iter().any(|f| f.kind == "client_jar"));
     assert!(files.iter().any(|f| f.kind == "version_json"));
     // Shared rows are relative to the data root, not the instance.
@@ -379,12 +437,13 @@ async fn install_vanilla_duplicate_asset_hash() {
     assert_eq!(installed.install_status, InstallStatus::Installed);
 
     // One file on disk per unique hash, one asset row per hash —
-    // same totals as the happy path (8 rows), no duplicate.
+    // same totals as the happy path (8 rows on Linux, 9 on Windows),
+    // no duplicate.
     let asset_files: Vec<_> = walkdir(&root.join("assets").join("objects"));
     assert_eq!(asset_files.len(), 2);
     let conn = launcher_storage::open(&manager.config().database_path()).unwrap();
     let files = launcher_storage::installed_files::list_for_instance(&conn, &instance.id).unwrap();
-    assert_eq!(files.len(), 8, "files: {files:?}");
+    assert_eq!(files.len(), expected_file_count(), "files: {files:?}");
     assert_eq!(files.iter().filter(|f| f.kind == "asset").count(), 2);
     let _ = std::fs::remove_dir_all(&root);
 }
