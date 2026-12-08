@@ -225,8 +225,11 @@ export const api = {
     }),
   getInstanceModpack: (id: string) =>
     invoke<ModpackRecordDto | null>("get_instance_modpack", { id }),
-  generateModpackShareCode: (id: string) =>
-    invoke<ShareCodeDto>("generate_modpack_share_code", { id }),
+  generateModpackShareCode: (id: string, includeOverrides?: boolean) =>
+    invoke<ShareCodeDto>("generate_modpack_share_code", {
+      id,
+      includeOverrides: includeOverrides ?? true,
+    }),
   importModpackFromCode: (code: string, name?: string | null) =>
     invoke<JobDto>("import_modpack_from_code", {
       code,

@@ -1435,19 +1435,24 @@ pub async fn get_instance_modpack(
 }
 
 /// Generate a share code (and `stratus://` link) for an
-/// instance imported from a modpack. The code carries the
-/// pack's name, game version, loader and file list — never
-/// overrides/configs (the DTO warns about that). Fails
-/// honestly when the instance has no import record.
+/// instance imported from a modpack. The code is v2: it
+/// carries the pack's name, game version, loader, file list
+/// and — unless `include_overrides` is false — the
+/// instance's overrides (`config/`, `defaultconfigs/`,
+/// `scripts/`, `kubejs/`) embedded and bzip2-compressed.
+/// `include_overrides` defaults to true; false is the
+/// fallback for packs too big for a code with overrides.
+/// Fails honestly when the instance has no import record.
 #[tauri::command]
 pub async fn generate_modpack_share_code(
     state: State<'_, AppState>,
     id: String,
+    include_overrides: Option<bool>,
 ) -> CmdResult<dto::ShareCodeDto> {
     let id = parse_id(&id)?;
     let outcome = state
         .instances
-        .generate_modpack_share_code(id)
+        .generate_modpack_share_code(id, include_overrides.unwrap_or(true))
         .map_err(map_modpack_err)?;
     Ok(dto::ShareCodeDto::from_outcome(&outcome))
 }

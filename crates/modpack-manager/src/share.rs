@@ -28,17 +28,18 @@
 //! Honest limit: mods are still references only (download URL
 //! / provider ids + SHA-1) — the `.jar` files themselves are
 //! never embedded (size, and most mods forbid redistribution).
-//! Overrides are embedded up to 256 KiB per file and 1 MiB of
+//! Overrides are embedded up to 256 KiB per file and 4 MiB of
 //! decompressed JSON; anything bigger (or a symlink, or an
 //! unreadable file) is left out and reported, and generation
 //! above the total cap fails with a clear error pointing at
-//! the `.mrpack` export. Full fidelity is the `.mrpack`
-//! export (Phase 6); generation warns when overrides were
-//! left out, and the UI says so too.
+//! the `.mrpack` export — or at generating without overrides.
+//! Full fidelity is the `.mrpack` export (Phase 6);
+//! generation warns when overrides were left out, and the UI
+//! says so too.
 //!
 //! Decoding validates everything before the caller creates an
 //! instance or downloads anything: prefix, base64url, codec,
-//! JSON size (<= 256 KiB v1, <= 1 MiB v2), file count
+//! JSON size (<= 256 KiB v1, <= 4 MiB v2), file count
 //! (<= 500), override count (<= 500) and per-file size
 //! (<= 256 KiB), relative paths only, overrides only under
 //! `config/`, `defaultconfigs/`, `scripts/` or `kubejs/`,
@@ -77,12 +78,13 @@ pub const SHARE_FORMAT_VERSION: u32 = 1;
 pub const SHARE_FORMAT_VERSION_V2: u32 = 2;
 /// Maximum decompressed JSON size (256 KiB, per spec).
 pub const MAX_SHARE_JSON_BYTES: usize = 256 * 1024;
-/// Maximum decompressed JSON size for v2 codes (1 MiB).
+/// Maximum decompressed JSON size for v2 codes (4 MiB).
 /// Overrides are text-heavy and compress ~16x with bzip2-9,
-/// so 1 MiB of JSON is roughly 64 KiB of code — still
+/// so 4 MiB of JSON is roughly 250 KiB of code — still
 /// copy-pasteable, and the 1 MiB code-character cap below
-/// stays the hard bound.
-pub const MAX_SHARE_JSON_BYTES_V2: usize = 1024 * 1024;
+/// stays the hard bound. The decode side uses the same
+/// constant, so codes minted at the cap still import.
+pub const MAX_SHARE_JSON_BYTES_V2: usize = 4 * 1024 * 1024;
 /// Maximum files in one code (per spec).
 pub const MAX_SHARE_FILES: usize = 500;
 /// Maximum overrides in one v2 code.
@@ -232,21 +234,85 @@ pub fn encode_share_code(payload: &ShareCodePayload) -> Result<String> {
     ))
 }
 
+/// Format a byte count the way the user-facing share errors
+/// show it (pt-BR): whole MiB without a decimal, one decimal
+/// with a comma otherwise (`5,2 MiB`), KiB below 1 MiB.
+fn format_share_bytes(bytes: usize) -> String {
+    if bytes >= 1024 * 1024 {
+        if bytes % (1024 * 1024) == 0 {
+            format!("{} MiB", bytes / (1024 * 1024))
+        } else {
+            format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0)).replace('.', ",")
+        }
+    } else if bytes >= 1024 {
+        format!("{} KiB", bytes / 1024)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+/// The five largest overrides of a payload, as (path, raw
+/// bytes), for the over-cap error: the user needs to know
+/// what weighs the code down. Ranked by base64 length (a
+/// faithful proxy for raw size); only the top five are
+/// decoded, so building the error never decodes the whole
+/// payload.
+fn largest_overrides(payload: &ShareCodePayload) -> Vec<(String, usize)> {
+    let mut ranked: Vec<&ShareOverride> = payload.overrides.iter().collect();
+    ranked.sort_by_key(|a| std::cmp::Reverse(a.content_b64.len()));
+    ranked
+        .into_iter()
+        .take(5)
+        .filter_map(|o| {
+            URL_SAFE_NO_PAD
+                .decode(&o.content_b64)
+                .ok()
+                .map(|bytes| (o.path.clone(), bytes.len()))
+        })
+        .collect()
+}
+
+/// The actionable over-cap error (pt-BR: it is shown to the
+/// user): the real payload size, the five largest overrides,
+/// and the two ways out — generate the code without
+/// overrides, or the `.mrpack` export.
+fn oversize_error(payload: &ShareCodePayload, json_len: usize) -> String {
+    let mut message = format!(
+        "o pacote tem {} de dados (limite {}), grande demais para um código de compartilhamento",
+        format_share_bytes(json_len),
+        format_share_bytes(MAX_SHARE_JSON_BYTES_V2),
+    );
+    let largest = largest_overrides(payload);
+    if !largest.is_empty() {
+        let listed: Vec<String> = largest
+            .iter()
+            .map(|(path, size)| format!("{path} ({})", format_share_bytes(*size)))
+            .collect();
+        message.push_str(&format!(
+            ". Maiores arquivos de configuração: {}",
+            listed.join(", ")
+        ));
+    }
+    message.push_str(
+        ". Desmarque \"Incluir configurações e scripts\" para gerar o código só com os mods, \
+         ou use a exportação .mrpack para fidelidade total",
+    );
+    message
+}
+
 /// Encode a validated v2 payload as a share code
 /// (`STRATUS2-<base64url(bzip2-9(JSON compacto))>`).
 /// bzip2 level 9 is the best measured ratio on config/script
 /// text (see the module docs); the size error is in pt-BR
-/// because it is shown to the user, pointing at the `.mrpack`
-/// export.
+/// because it is shown to the user, naming the real size, the
+/// heaviest overrides and the two ways out (generate without
+/// overrides, or the `.mrpack` export).
 pub fn encode_share_code_v2(payload: &ShareCodePayload) -> Result<String> {
     validate_payload(payload, SHARE_FORMAT_VERSION_V2)?;
     let json = serde_json::to_vec(payload)
         .map_err(|e| share_err(format!("could not serialize share code payload: {e}")))?;
     if json.len() > MAX_SHARE_JSON_BYTES_V2 {
-        return Err(share_err(format!(
-            "o pacote é grande demais para um código de compartilhamento (limite de {} MiB de dados); use a exportação .mrpack para fidelidade total",
-            MAX_SHARE_JSON_BYTES_V2 / (1024 * 1024)
-        )));
+        return Err(share_err(oversize_error(payload, json.len())));
     }
     let mut encoder = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::best());
     encoder
@@ -748,16 +814,20 @@ pub fn write_share_overrides(game_dir: &Path, overrides: &[ShareOverride]) -> Re
 /// Build a share code from an instance's import record
 /// (`modpack.json`) and its game directory. The code is v2:
 /// it carries the mod list (references only — the `.jar`
-/// files are downloaded on import) and the instance's
-/// overrides (`config/`, `defaultconfigs/`, `scripts/`,
-/// `kubejs/`) embedded and bzip2-compressed. Files that
-/// cannot be represented in a code (no download URL and no
-/// CurseForge ids) are listed in `skipped`, not silently
-/// dropped; overrides that could not be embedded are listed
-/// in `skipped_overrides` and warned about.
+/// files are downloaded on import) and, when
+/// `include_overrides` is true, the instance's overrides
+/// (`config/`, `defaultconfigs/`, `scripts/`, `kubejs/`)
+/// embedded and bzip2-compressed. With `include_overrides`
+/// false no override is collected at all (the code carries
+/// an empty overrides list and no skipped-override warnings).
+/// Files that cannot be represented in a code (no download
+/// URL and no CurseForge ids) are listed in `skipped`, not
+/// silently dropped; overrides that could not be embedded are
+/// listed in `skipped_overrides` and warned about.
 pub fn encode_share_code_for_record(
     record: &ImportedModpack,
     game_dir: &Path,
+    include_overrides: bool,
 ) -> Result<ShareCodeOutcome> {
     let mut files = Vec::new();
     let mut skipped = Vec::new();
@@ -781,7 +851,11 @@ pub fn encode_share_code_for_record(
             None => skipped.push(describe_ref(file)),
         }
     }
-    let (overrides, skipped_overrides) = collect_share_overrides(game_dir);
+    let (overrides, skipped_overrides) = if include_overrides {
+        collect_share_overrides(game_dir)
+    } else {
+        (Vec::new(), Vec::new())
+    };
     let payload = ShareCodePayload {
         format_version: SHARE_FORMAT_VERSION_V2,
         name: record.name.clone(),
@@ -1172,6 +1246,74 @@ mod tests {
     }
 
     #[test]
+    fn v2_payload_around_2mib_encodes() {
+        // Six overrides of ~250 KiB of text each: the compact
+        // JSON is ~2 MiB — over the old 1 MiB cap, under the
+        // new 4 MiB cap. bzip2-9 still keeps the code itself
+        // small (repetitive text compresses hard).
+        let mut p = payload_v2();
+        p.overrides = (0..6)
+            .map(|i| override_text(&format!("config/big-{i}.toml"), &"a = 1\n".repeat(41_667)))
+            .collect();
+        let json = serde_json::to_vec(&p).expect("json");
+        assert!(
+            json.len() > 1024 * 1024 && json.len() < MAX_SHARE_JSON_BYTES_V2,
+            "fixture JSON must sit between the old and new caps: {} bytes",
+            json.len()
+        );
+        let code = encode_share_code_v2(&p).expect("encode ~2 MiB v2 payload");
+        assert!(code.starts_with(SHARE_CODE_PREFIX_V2));
+        assert!(
+            code.len() < MAX_SHARE_CODE_CHARS,
+            "code must stay under the character cap: {} chars",
+            code.len()
+        );
+        let decoded = decode_share_code(&code).expect("decode ~2 MiB v2 code");
+        assert_eq!(decoded, p);
+    }
+
+    #[test]
+    fn rejects_v2_payload_over_4mib_with_actionable_error() {
+        // Thirteen overrides of ~250 KiB of text each: the
+        // compact JSON is ~4.3 MiB, over the 4 MiB cap. The
+        // error must name the real size, the heaviest files
+        // and the two ways out.
+        let mut bad = payload_v2();
+        bad.overrides = (0..13)
+            .map(|i| {
+                override_text(
+                    &format!("config/big-{i:02}.toml"),
+                    &"a = 1\n".repeat(41_667),
+                )
+            })
+            .collect();
+        let json = serde_json::to_vec(&bad).expect("json");
+        assert!(
+            json.len() > MAX_SHARE_JSON_BYTES_V2,
+            "fixture JSON must exceed the cap: {} bytes",
+            json.len()
+        );
+        let err = encode_share_code_v2(&bad).expect_err("over-cap payload must fail");
+        let message = err.to_string();
+        assert!(
+            message.contains("MiB de dados") && message.contains("(limite 4 MiB)"),
+            "error must name the real size and the cap: {message}"
+        );
+        assert!(
+            message.contains("config/big-00.toml") && message.contains("config/big-04.toml"),
+            "error must list the largest overrides: {message}"
+        );
+        assert!(
+            !message.contains("config/big-12.toml"),
+            "error lists at most the five largest overrides: {message}"
+        );
+        assert!(
+            message.contains("Incluir configurações e scripts") && message.contains(".mrpack"),
+            "error must name the two ways out: {message}"
+        );
+    }
+
+    #[test]
     fn bzip2_beats_deflate_on_config_fixture() {
         // Deterministic config/script-like text: the same
         // shapes the fixture bench measured (TOML keys,
@@ -1442,7 +1584,7 @@ mod tests {
             source: None,
         };
         let game_dir = scratch_game_dir("skips-unrepresentable");
-        let outcome = encode_share_code_for_record(&record, &game_dir).expect("encode");
+        let outcome = encode_share_code_for_record(&record, &game_dir, true).expect("encode");
         let _ = std::fs::remove_dir_all(&game_dir);
         assert_eq!(outcome.file_count, 1);
         assert_eq!(outcome.skipped, vec!["mods/orphan.jar"]);
@@ -1498,7 +1640,7 @@ mod tests {
             source: None,
         };
         let game_dir = scratch_game_dir("warns-no-sha1");
-        let outcome = encode_share_code_for_record(&record, &game_dir).expect("encode");
+        let outcome = encode_share_code_for_record(&record, &game_dir, true).expect("encode");
         let _ = std::fs::remove_dir_all(&game_dir);
         assert_eq!(outcome.file_count, 2);
         assert!(outcome.skipped.is_empty());
@@ -1567,7 +1709,7 @@ mod tests {
             unavailable: Vec::new(),
             source: None,
         };
-        let outcome = encode_share_code_for_record(&record, &game_dir).expect("encode");
+        let outcome = encode_share_code_for_record(&record, &game_dir, true).expect("encode");
         assert!(outcome.code.starts_with(SHARE_CODE_PREFIX_V2));
         assert_eq!(outcome.overrides_count, 2);
         assert_eq!(
@@ -1606,6 +1748,63 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&game_dir);
         let _ = std::fs::remove_dir_all(&out_dir);
+    }
+
+    #[test]
+    fn encode_from_record_without_overrides() {
+        // With `include_overrides` false, no override is
+        // collected even when the game directory has them:
+        // the code carries an empty overrides list and no
+        // skipped-override warnings.
+        let game_dir = scratch_game_dir("without-overrides");
+        std::fs::create_dir_all(game_dir.join("config")).expect("config dir");
+        std::fs::write(
+            game_dir.join("config/jei-client.toml"),
+            "# JEI\nshow = true\n",
+        )
+        .expect("config file");
+        std::fs::create_dir_all(game_dir.join("kubejs/server_scripts")).expect("kubejs dir");
+        std::fs::write(
+            game_dir.join("kubejs/server_scripts/recipes.js"),
+            "// recipes\n",
+        )
+        .expect("kubejs file");
+        let record = ImportedModpack {
+            provider: Some(ProviderKind::Modrinth),
+            format: ModpackFormat::Modrinth,
+            project_id: None,
+            version_id: None,
+            name: "Record Pack".to_string(),
+            version: Some("1.0.0".to_string()),
+            game_version: "1.21.1".to_string(),
+            loader: None,
+            files: vec![ModpackFileRef {
+                path: "mods/jei.jar".to_string(),
+                sha1: Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string()),
+                md5: None,
+                size: Some(10),
+                url: Some("https://cdn.modrinth.com/data/jei.jar".to_string()),
+                project_id: None,
+                file_id: None,
+                required: true,
+                unverified: false,
+            }],
+            unavailable: Vec::new(),
+            source: None,
+        };
+        let outcome = encode_share_code_for_record(&record, &game_dir, false).expect("encode");
+        assert!(outcome.code.starts_with(SHARE_CODE_PREFIX_V2));
+        assert_eq!(outcome.overrides_count, 0);
+        assert!(outcome.skipped_overrides.is_empty());
+        assert!(
+            !outcome.warnings.iter().any(|w| w.contains("override")),
+            "warnings: {:?}",
+            outcome.warnings
+        );
+        let decoded = decode_share_code(&outcome.code).expect("decode");
+        assert!(decoded.overrides.is_empty());
+        assert_eq!(decoded.files.len(), 1);
+        let _ = std::fs::remove_dir_all(&game_dir);
     }
 
     #[test]

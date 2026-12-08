@@ -264,11 +264,18 @@ impl InstanceManager {
     /// was imported from a modpack. The code is v2: it carries
     /// the pack's name, game version, loader and file list
     /// (references only — the `.jar` files are downloaded on
-    /// import) and the instance's overrides (`config/`,
-    /// `defaultconfigs/`, `scripts/`, `kubejs/`) embedded and
-    /// bzip2-compressed. An instance without an import record
-    /// has nothing to share.
-    pub fn generate_modpack_share_code(&self, id: Uuid) -> launcher_core::Result<ShareCodeOutcome> {
+    /// import) and, when `include_overrides` is true, the
+    /// instance's overrides (`config/`, `defaultconfigs/`,
+    /// `scripts/`, `kubejs/`) embedded and bzip2-compressed.
+    /// With `include_overrides` false the code carries no
+    /// overrides at all — the fallback for packs too big for
+    /// a code with overrides. An instance without an import
+    /// record has nothing to share.
+    pub fn generate_modpack_share_code(
+        &self,
+        id: Uuid,
+        include_overrides: bool,
+    ) -> launcher_core::Result<ShareCodeOutcome> {
         let record = self.get_instance_modpack(id)?.ok_or_else(|| {
             LauncherError::validation(
                 "this instance was not imported from a modpack, so there is no file list to share",
@@ -276,7 +283,7 @@ impl InstanceManager {
         })?;
         let instance = self.get_instance(id)?;
         let game_dir = crate::layout::SharedLayout::game_dir(&instance);
-        encode_share_code_for_record(&record, &game_dir).map_err(modpack_err)
+        encode_share_code_for_record(&record, &game_dir, include_overrides).map_err(modpack_err)
     }
 
     /// Import a modpack from a share code (or an

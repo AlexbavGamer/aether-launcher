@@ -424,7 +424,7 @@ async fn round_trip_export_generate_code_import() {
     // code is v2, so the overrides the .mrpack carried
     // (`config/pack.cfg`) come along embedded in it.
     let share = manager
-        .generate_modpack_share_code(second.id)
+        .generate_modpack_share_code(second.id, true)
         .expect("generate share code");
     assert!(share.code.starts_with("STRATUS2-"));
     assert_eq!(share.file_count, 1);
@@ -446,6 +446,23 @@ async fn round_trip_export_generate_code_import() {
     assert_eq!(payload.files[0].path, "mods/jei.jar");
     assert_eq!(payload.overrides.len(), 1);
     assert_eq!(payload.overrides[0].path, "config/pack.cfg");
+
+    // 3b. Generate without overrides from the same instance:
+    // same pack and files, no embedded config — the fallback
+    // for packs too big for a code with overrides.
+    let share_no_overrides = manager
+        .generate_modpack_share_code(second.id, false)
+        .expect("generate share code without overrides");
+    assert!(share_no_overrides.code.starts_with("STRATUS2-"));
+    assert_eq!(share_no_overrides.file_count, 1);
+    assert_eq!(share_no_overrides.overrides_count, 0);
+    assert!(share_no_overrides.skipped_overrides.is_empty());
+    assert!(share_no_overrides.warnings.is_empty());
+    let payload_no_overrides =
+        modpack_manager::decode_share_code(&share_no_overrides.code).expect("decode");
+    assert!(payload_no_overrides.overrides.is_empty());
+    assert_eq!(payload_no_overrides.files.len(), 1);
+    assert_eq!(payload_no_overrides.files[0].path, "mods/jei.jar");
 
     // 4. Import from the code: same game, loader, files — and
     // the overrides the .mrpack carried come along in the v2
@@ -501,7 +518,11 @@ async fn generate_code_requires_modpack_record() {
         })
         .await
         .expect("create instance");
-    assert!(manager.generate_modpack_share_code(instance.id).is_err());
+    assert!(
+        manager
+            .generate_modpack_share_code(instance.id, true)
+            .is_err()
+    );
 
     let _ = std::fs::remove_dir_all(&root);
 }

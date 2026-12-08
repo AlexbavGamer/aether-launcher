@@ -513,6 +513,7 @@
   "modpacks.share_before": "Générez un code (et un lien ",
   "modpacks.share_file_count_one": "Code avec {count} fichier.",
   "modpacks.share_file_count_other": "Code avec {count} fichiers.",
+  "modpacks.share_include_overrides": "Inclure les paramètres et les scripts (config/, defaultconfigs/, scripts/, kubejs/)",
   "modpacks.share_instance_label": "Instance du modpack",
   "modpacks.share_middle": ") pour une instance importée d'un modpack, sans serveur : la personne qui reçoit le code importe le même paquet dans une nouvelle instance. Le code contient le nom du paquet, la version de Minecraft, le loader, la liste des fichiers et les paramètres et scripts (config/, defaultconfigs/, scripts/, kubejs/) — ",
   "modpacks.share_none": "Aucune instance importée d'un modpack pour l'instant. Importez un modpack (par recherche, par fichier ou par code) pour pouvoir le partager.",

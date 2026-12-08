@@ -72,6 +72,7 @@ export function Modpacks() {
   // compartilhar; instâncias Vanilla não aparecem aqui.
   const [instances, setInstances] = useState<InstanceDto[]>([]);
   const [shareInstanceId, setShareInstanceId] = useState("");
+  const [shareIncludeOverrides, setShareIncludeOverrides] = useState(true);
   const [shareOutcome, setShareOutcome] = useState<ShareCodeDto | null>(null);
   const [shareError, setShareError] = useState<string | null>(null);
   const [shareBusy, setShareBusy] = useState(false);
@@ -248,7 +249,7 @@ export function Modpacks() {
     setShareError(null);
     setShareOutcome(null);
     try {
-      const outcome = await api.generateModpackShareCode(shareInstanceId);
+      const outcome = await api.generateModpackShareCode(shareInstanceId, shareIncludeOverrides);
       setShareOutcome(outcome);
     } catch (err) {
       setShareError(invokeErrorMessage(err));
@@ -507,6 +508,16 @@ export function Modpacks() {
                   ))}
                 </select>
               </div>
+            </div>
+            <div className="form-row">
+              <label>
+                <input
+                  type="checkbox"
+                  checked={shareIncludeOverrides}
+                  onChange={(e) => setShareIncludeOverrides(e.target.checked)}
+                />{" "}
+                {t("modpacks.share_include_overrides")}
+              </label>
             </div>
             <div className="toolbar" style={{ marginTop: 0 }}>
               <Button variant="primary" type="submit" disabled={shareBusy || !shareInstanceId}>
