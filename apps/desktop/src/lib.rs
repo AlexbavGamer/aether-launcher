@@ -224,6 +224,7 @@ pub fn run() {
             commands::set_default_account,
             commands::remove_account,
             commands::refresh_account,
+            commands::add_offline_account,
             commands::get_provider_status,
             commands::search_modpacks,
             commands::get_modpack_project,

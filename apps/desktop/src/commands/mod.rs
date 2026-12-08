@@ -10,7 +10,7 @@
 //! `begin_device_code_login`, `finish_device_code_login`,
 //! `cancel_device_code_login`, `list_accounts`,
 //! `get_default_account`, `set_default_account`,
-//! `remove_account`, `refresh_account`); Phase 5 adds loaders
+//! `remove_account`, `refresh_account`, `add_offline_account`); Phase 5 adds loaders
 //! (`get_loader_versions`, `install_loader`,
 //! `verify_loader_install`, `remove_loader`); Phase 6 adds
 //! modpacks; Phase 7 adds content management (`list_mods`,
@@ -1205,6 +1205,25 @@ pub async fn finish_device_code_login(state: State<'_, AppState>) -> CmdResult<A
 pub async fn cancel_device_code_login(state: State<'_, AppState>) -> CmdResult<()> {
     state.accounts.cancel_device_code_login().await;
     Ok(())
+}
+
+/// Create an offline account: just a player name, no Microsoft
+/// sign-in. The UUID is the standard offline UUID for the name.
+/// Returns the created account (flagged as default when it is
+/// the first account).
+#[tauri::command]
+pub async fn add_offline_account(
+    state: State<'_, AppState>,
+    name: String,
+) -> CmdResult<AccountDto> {
+    let account = state
+        .accounts
+        .add_offline_account(&name)
+        .await
+        .map_err(map_auth_err)?;
+    let default = state.accounts.default_account().await;
+    let is_default = default.as_ref().map(|a| a.id) == Some(account.id);
+    Ok(AccountDto::from_account(&account, is_default))
 }
 
 /// All signed-in accounts (public profile data only), with the

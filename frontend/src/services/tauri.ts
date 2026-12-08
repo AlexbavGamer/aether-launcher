@@ -221,6 +221,8 @@ export const api = {
     invoke<AccountDto>("set_default_account", { id }),
   removeAccount: (id: string) => invoke<void>("remove_account", { id }),
   refreshAccount: (id: string) => invoke<AccountDto>("refresh_account", { id }),
+  addOfflineAccount: (name: string) =>
+    invoke<AccountDto>("add_offline_account", { name }),
   getProviderStatus: () =>
     invoke<ProviderStatusDto[]>("get_provider_status"),
   searchModpacks: (provider: string, filters: SearchModpacksFilters) =>

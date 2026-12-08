@@ -222,13 +222,13 @@ export interface GameExitedEvent {
   timestamp: string;
 }
 
-/** A signed-in Microsoft account (Fase 4). Never carries a token. */
+/** An account (Microsoft or offline). Never carries a token. */
 export interface AccountDto {
   api_version: number;
   id: string;
   minecraft_uuid: string;
   minecraft_name: string;
-  /** Always `"microsoft"` in Phase 4. */
+  /** `"microsoft"` for Microsoft accounts, `"offline"` for offline accounts. */
   account_type: string;
   skin_url?: string | null;
   /** `active` | `refresh_failed` */

@@ -27,20 +27,51 @@ impl AccountStatus {
     }
 }
 
-/// A signed-in Microsoft account. This is the only thing written
-/// to the accounts file — it contains no tokens.
+/// Account kinds stored in [`Account::account_type`].
+pub const ACCOUNT_TYPE_MICROSOFT: &str = "microsoft";
+pub const ACCOUNT_TYPE_OFFLINE: &str = "offline";
+
+/// A Minecraft player name is 3–16 characters of ASCII letters,
+/// digits and `_` — the same rule the game enforces for names.
+///
+/// Returns the trimmed name, or a pt-BR error explaining the rule.
+pub fn validate_offline_name(name: &str) -> Result<String, crate::error::AuthError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(crate::error::AuthError::InvalidOfflineName(
+            "o nome está vazio".to_string(),
+        ));
+    }
+    if name.chars().count() < 3 || name.chars().count() > 16 {
+        return Err(crate::error::AuthError::InvalidOfflineName(
+            "o nome precisa ter de 3 a 16 caracteres".to_string(),
+        ));
+    }
+    if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Err(crate::error::AuthError::InvalidOfflineName(
+            "o nome só pode ter letras, números e _".to_string(),
+        ));
+    }
+    Ok(name.to_string())
+}
+
+/// A signed-in Microsoft account, or a local offline account.
+/// This is the only thing written to the accounts file — it
+/// contains no tokens.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Account {
     /// Local id of this account record.
     pub id: Uuid,
-    /// Minecraft UUID (from the profile endpoint).
+    /// Minecraft UUID: from the profile endpoint for Microsoft
+    /// accounts, the standard offline UUID for offline accounts.
     pub minecraft_uuid: Uuid,
     /// Minecraft player name.
     pub minecraft_name: String,
-    /// Always `"microsoft"` for now (Phase 4 only supports
-    /// Microsoft accounts).
+    /// `"microsoft"` or `"offline"` (see
+    /// [`ACCOUNT_TYPE_MICROSOFT`] / [`ACCOUNT_TYPE_OFFLINE`]).
     pub account_type: String,
     /// Active skin URL from the profile, if the account has one.
+    /// Always `None` for offline accounts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skin_url: Option<String>,
     pub status: AccountStatus,
@@ -57,13 +88,39 @@ impl Account {
             id: Uuid::new_v4(),
             minecraft_uuid,
             minecraft_name,
-            account_type: "microsoft".to_string(),
+            account_type: ACCOUNT_TYPE_MICROSOFT.to_string(),
             skin_url,
             status: AccountStatus::Active,
             created_at: now,
             updated_at: now,
             last_refreshed_at: Some(now),
         }
+    }
+
+    /// An offline account: just a player name, no password, no
+    /// token and no keyring entry. The UUID is the standard
+    /// offline UUID for the name (`OfflinePlayer:<nome>`, UUID
+    /// v3), so it is stable across restarts and matches what
+    /// offline-mode servers expect. Never refreshes.
+    pub fn new_offline(minecraft_name: String) -> Self {
+        let now = Utc::now();
+        Self {
+            id: Uuid::new_v4(),
+            minecraft_uuid: launch_engine::offline_uuid(&minecraft_name),
+            minecraft_name,
+            account_type: ACCOUNT_TYPE_OFFLINE.to_string(),
+            skin_url: None,
+            status: AccountStatus::Active,
+            created_at: now,
+            updated_at: now,
+            last_refreshed_at: None,
+        }
+    }
+
+    /// Whether this account is a local offline account (`true`)
+    /// or a Microsoft account (`false`).
+    pub fn is_offline(&self) -> bool {
+        self.account_type == ACCOUNT_TYPE_OFFLINE
     }
 }
 

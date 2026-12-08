@@ -6,8 +6,8 @@ import { AccountAvatar } from "../components/common/AccountAvatar";
 import type { AccountDto, DeviceCodeStartDto, LoginStartDto } from "../types";
 
 /**
- * Contas Microsoft (Fase 4, login por OAuth loopback, com
- * device code como alternativa).
+ * Contas (Fase 4, login por OAuth loopback, com
+ * device code como alternativa) e contas offline.
  *
  * "Entrar pelo navegador" (primário) abre o login da Microsoft
  * no navegador do sistema; depois do login, a Microsoft devolve
@@ -20,6 +20,11 @@ import type { AccountDto, DeviceCodeStartDto, LoginStartDto } from "../types";
  * microsoft.com/link em outro aparelho ou aba, e o launcher
  * completa o login sozinho quando a autorização chega. Não usa
  * redirect URI nem PKCE.
+ *
+ * "Criar conta offline" pede só um nome de jogador: sem senha,
+ * sem token, sem keyring. O UUID é o padrão offline do
+ * Minecraft para o nome, e a conta só funciona em singleplayer,
+ * LAN e servidores com `online-mode=false`.
  *
  * Nenhum token é exibido ou guardado na UI: o refresh token
  * fica só no keyring do sistema.
@@ -39,6 +44,7 @@ export function Accounts() {
   const [codeCopied, setCodeCopied] = useState(false);
   const [loginSuccess, setLoginSuccess] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [offlineName, setOfflineName] = useState("");
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -210,6 +216,26 @@ export function Accounts() {
     }
   }
 
+  async function handleAddOffline() {
+    const name = offlineName.trim();
+    if (!name) return;
+    setError(null);
+    setLoginSuccess(null);
+    setBusy("offline");
+    try {
+      const account = await api.addOfflineAccount(name);
+      setOfflineName("");
+      setLoginSuccess(
+        t("accounts.offline_success", { name: account.minecraft_name }),
+      );
+      await refresh();
+    } catch (err) {
+      setError(invokeErrorMessage(err));
+    } finally {
+      setBusy(null);
+    }
+  }
+
   return (
     <div>
       <p>{t("accounts.title")}</p>
@@ -270,11 +296,16 @@ export function Accounts() {
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <strong>{account.minecraft_name}</strong>{" "}
                   {account.is_default && <span className="badge">{t("accounts.badge_default")}</span>}
+                  {account.account_type === "offline" && (
+                    <span className="badge">{t("accounts.offline_badge")}</span>
+                  )}
                   {account.status === "refresh_failed" && (
                     <span className="badge error">{t("accounts.badge_refresh_failed")}</span>
                   )}
                   <div style={{ opacity: 0.75, fontSize: 13 }}>
-                    {t("accounts.microsoft_uuid", { uuid: account.minecraft_uuid })}
+                    {account.account_type === "offline"
+                      ? t("accounts.offline_uuid", { uuid: account.minecraft_uuid })
+                      : t("accounts.microsoft_uuid", { uuid: account.minecraft_uuid })}
                   </div>
                   <div style={{ opacity: 0.75, fontSize: 13 }}>
                     {account.status === "active"
@@ -292,13 +323,15 @@ export function Accounts() {
                       <Check size={14} /> {t("accounts.use_as_default")}
                     </button>
                   )}
-                  <button
-                    className="btn btn-small"
-                    disabled={busy !== null}
-                    onClick={() => void handleRefresh(account.id)}
-                  >
-                    <RefreshCw size={14} /> {t("accounts.refresh")}
-                  </button>
+                  {account.account_type !== "offline" && (
+                    <button
+                      className="btn btn-small"
+                      disabled={busy !== null}
+                      onClick={() => void handleRefresh(account.id)}
+                    >
+                      <RefreshCw size={14} /> {t("accounts.refresh")}
+                    </button>
+                  )}
                   <button
                     className="btn btn-small btn-danger"
                     disabled={busy !== null}
@@ -327,6 +360,42 @@ export function Accounts() {
           >
             {t("accounts.login_device_code")}
           </button>
+        </div>
+
+        <div style={{ marginTop: 24 }}>
+          <h3>{t("accounts.offline_title")}</h3>
+          <p style={{ opacity: 0.75, fontSize: 13 }}>
+            {t("accounts.offline_note")}
+          </p>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleAddOffline();
+            }}
+          >
+            <div className="form-row">
+              <div className="form-field">
+                <label htmlFor="offline-name">{t("accounts.offline_name_label")}</label>
+                <input
+                  id="offline-name"
+                  value={offlineName}
+                  maxLength={16}
+                  onChange={(e) => setOfflineName(e.target.value)}
+                  placeholder={t("accounts.offline_name_placeholder")}
+                  disabled={busy !== null}
+                />
+              </div>
+            </div>
+            <div style={{ marginTop: 12, display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <button
+                type="submit"
+                className="btn"
+                disabled={busy !== null || !offlineName.trim()}
+              >
+                <UserPlus size={16} /> {t("accounts.offline_create")}
+              </button>
+            </div>
+          </form>
         </div>
 
         {deviceCode && (

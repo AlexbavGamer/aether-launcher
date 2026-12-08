@@ -86,6 +86,12 @@ pub enum AuthError {
     #[error("não foi possível renovar o login da Microsoft: {0}")]
     RefreshFailed(String),
 
+    #[error("nome de jogador offline inválido: {0}")]
+    InvalidOfflineName(String),
+
+    #[error("já existe uma conta offline com o nome {0}")]
+    OfflineNameTaken(String),
+
     #[error("não foi possível abrir o navegador: {0}")]
     OpenBrowser(String),
 }

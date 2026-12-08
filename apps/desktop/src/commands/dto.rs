@@ -600,7 +600,7 @@ impl GameLogDto {
     }
 }
 
-/// A Microsoft account (Fase 4). Never carries a token: the
+/// An account (Microsoft or offline). Never carries a token: the
 /// frontend only ever sees public profile data.
 #[derive(Debug, Clone, Serialize)]
 pub struct AccountDto {
@@ -608,7 +608,8 @@ pub struct AccountDto {
     pub id: String,
     pub minecraft_uuid: String,
     pub minecraft_name: String,
-    /// Always `"microsoft"` in Phase 4.
+    /// `"microsoft"` for Microsoft accounts, `"offline"` for
+    /// offline accounts.
     pub account_type: String,
     /// Full 64x64 skin texture URL from the profile — NOT a
     /// headshot. The frontend (`AccountAvatar`) crops the head

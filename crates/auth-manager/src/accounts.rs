@@ -49,7 +49,7 @@ use crate::device_code::{DeviceCodeLogin, DeviceCodeStart};
 use crate::error::{AuthError, Result};
 use crate::flow::{AuthFlow, FullLogin};
 use crate::loopback::{CallbackOutcome, LoopbackLogin};
-use crate::models::{Account, AccountStatus};
+use crate::models::{Account, AccountStatus, validate_offline_name};
 use crate::pkce::{build_authorize_url, generate_state, generate_verifier};
 use crate::store::TokenStore;
 
@@ -485,6 +485,43 @@ impl AccountManager {
         Ok(account)
     }
 
+    /// Create an offline account: just a player name, validated
+    /// as a Minecraft name. The UUID is the standard offline UUID
+    /// for the name; no password, no token and no keyring entry
+    /// are involved. A duplicate name (same offline UUID, or the
+    /// same name ignoring case) is rejected. The account becomes
+    /// the default when it is the first account.
+    pub async fn add_offline_account(&self, name: &str) -> Result<Account> {
+        let name = validate_offline_name(name)?;
+        let uuid = launch_engine::offline_uuid(&name);
+        let mut guard = self.state.lock().await;
+        if guard.accounts.iter().any(|a| {
+            a.minecraft_uuid == uuid
+                || (a.is_offline() && a.minecraft_name.eq_ignore_ascii_case(&name))
+        }) {
+            return Err(AuthError::OfflineNameTaken(name));
+        }
+        let account = Account::new_offline(name);
+        // Persist BEFORE returning, with the same rollback as
+        // `store_login`: a failed write leaves the memory
+        // untouched instead of an account that vanishes on
+        // restart.
+        let old_accounts = guard.accounts.clone();
+        let old_default = guard.default_account_id;
+        guard.accounts.push(account.clone());
+        if guard.default_account_id.is_none() {
+            guard.default_account_id = Some(account.id);
+        }
+        if let Err(err) = Self::write_accounts_file(&self.file_path, &guard) {
+            guard.accounts = old_accounts;
+            guard.default_account_id = old_default;
+            return Err(err);
+        }
+        drop(guard);
+        info!(player = %account.minecraft_name, "offline account added");
+        Ok(account)
+    }
+
     // -- account list ---------------------------------------------
 
     pub async fn list_accounts(&self) -> Vec<Account> {
@@ -538,6 +575,12 @@ impl AccountManager {
         let old_accounts = guard.accounts.clone();
         let old_default = guard.default_account_id;
         let old_session = guard.sessions.remove(&id);
+        let was_offline = guard
+            .accounts
+            .iter()
+            .find(|a| a.id == id)
+            .map(|a| a.is_offline())
+            .unwrap_or(false);
         guard.accounts.retain(|a| a.id != id);
         if guard.default_account_id == Some(id) {
             guard.default_account_id = guard.accounts.first().map(|a| a.id);
@@ -551,11 +594,15 @@ impl AccountManager {
             return Err(err);
         }
         drop(guard);
-        if let Err(err) = self.store.delete_refresh_token(&id) {
-            warn!(
-                account_id = %id,
-                "account removed but its refresh token could not be deleted from secure storage ({err}); the orphaned token is unusable without the account record"
-            );
+        // Offline accounts never had a keyring entry: nothing to
+        // delete.
+        if !was_offline {
+            if let Err(err) = self.store.delete_refresh_token(&id) {
+                warn!(
+                    account_id = %id,
+                    "account removed but its refresh token could not be deleted from secure storage ({err}); the orphaned token is unusable without the account record"
+                );
+            }
         }
         info!(account_id = %id, "account removed");
         Ok(())
@@ -566,7 +613,18 @@ impl AccountManager {
     /// Renew one account's sign-in from its stored refresh token
     /// and update its profile. On failure the account is marked
     /// `refresh_failed` (kept, so the user can sign in again).
+    /// Offline accounts have nothing to renew: the record is
+    /// returned unchanged instead of failing for a missing
+    /// refresh token, and is never marked `refresh_failed`.
     pub async fn refresh_account(&self, id: Uuid) -> Result<Account> {
+        {
+            let guard = self.state.lock().await;
+            if let Some(account) = guard.accounts.iter().find(|a| a.id == id) {
+                if account.is_offline() {
+                    return Ok(account.clone());
+                }
+            }
+        }
         let refresh_token = {
             let guard = self.state.lock().await;
             if !guard.accounts.iter().any(|a| a.id == id) {
@@ -640,6 +698,8 @@ impl AccountManager {
 
     /// The launch session for one account: the cached Minecraft
     /// token while it is still valid, otherwise a refresh first.
+    /// Offline accounts have no token: the session is the name +
+    /// standard offline UUID + token `"0"`.
     pub async fn session_for_account(&self, id: Uuid) -> Result<AuthInfo> {
         {
             let guard = self.state.lock().await;
@@ -648,6 +708,9 @@ impl AccountManager {
                 .iter()
                 .find(|a| a.id == id)
                 .ok_or(AuthError::AccountNotFound(id))?;
+            if account.is_offline() {
+                return Ok(AuthInfo::offline(account.minecraft_name.clone()));
+            }
             if let Some(session) = guard.sessions.get(&id) {
                 if session.is_valid() {
                     return Ok(AuthInfo::microsoft(
@@ -972,6 +1035,177 @@ mod tests {
         );
         assert_eq!(manager.list_accounts().await.len(), 1);
         assert_eq!(manager.default_account().await.map(|a| a.id), Some(id));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn offline_name_validation() {
+        // Valid: 3–16 chars, ASCII letters, digits, `_`.
+        assert_eq!(validate_offline_name("Steve").unwrap(), "Steve");
+        assert_eq!(validate_offline_name("  Alex_99  ").unwrap(), "Alex_99");
+        assert_eq!(validate_offline_name("a_b").unwrap(), "a_b");
+        assert_eq!(
+            validate_offline_name("1234567890123456").unwrap(),
+            "1234567890123456"
+        );
+        // Invalid: empty, too short, too long, space, dash,
+        // non-ASCII.
+        for bad in [
+            "",
+            "  ",
+            "ab",
+            "12345678901234567",
+            "a b",
+            "a-b",
+            "João",
+            "a.b",
+        ] {
+            assert!(
+                validate_offline_name(bad).is_err(),
+                "name {bad:?} must be rejected"
+            );
+        }
+    }
+
+    /// The standard offline UUID, pinned: MD5 of
+    /// `OfflinePlayer:Steve` with the version (3) and variant
+    /// bits set — the same construction the vanilla server uses.
+    #[test]
+    fn offline_uuid_matches_the_standard() {
+        let account = Account::new_offline("Steve".to_string());
+        assert_eq!(
+            account.minecraft_uuid,
+            Uuid::parse_str("5627dd98-e6be-3c21-b8a8-e92344183641").unwrap()
+        );
+        assert_eq!(account.minecraft_uuid, launch_engine::offline_uuid("Steve"));
+        assert_ne!(
+            account.minecraft_uuid,
+            launch_engine::offline_uuid("SomeoneElse")
+        );
+    }
+
+    fn fresh_manager(dir: &Path) -> AccountManager {
+        AccountManager::new(
+            dir,
+            Arc::new(MemoryTokenStore::new()) as Arc<dyn TokenStore>,
+        )
+    }
+
+    fn temp_dir() -> PathBuf {
+        std::env::temp_dir().join(format!("stratus-offline-test-{}", Uuid::new_v4()))
+    }
+
+    #[tokio::test]
+    async fn add_offline_account_creates_record_without_token() {
+        let dir = temp_dir();
+        let store = Arc::new(MemoryTokenStore::new());
+        let manager = AccountManager::new(&dir, store.clone() as Arc<dyn TokenStore>);
+        let account = manager.add_offline_account("Steve_99").await.unwrap();
+        assert_eq!(account.account_type, "offline");
+        assert!(account.is_offline());
+        assert_eq!(account.minecraft_name, "Steve_99");
+        assert_eq!(
+            account.minecraft_uuid,
+            launch_engine::offline_uuid("Steve_99")
+        );
+        assert_eq!(account.skin_url, None);
+        assert_eq!(account.status, AccountStatus::Active);
+        assert_eq!(account.last_refreshed_at, None);
+        // First account becomes the default.
+        assert_eq!(
+            manager.default_account().await.map(|a| a.id),
+            Some(account.id)
+        );
+        // No token was stored anywhere.
+        assert_eq!(store.get_refresh_token(&account.id).unwrap(), None);
+        // The file on disk carries the offline record.
+        let text = std::fs::read_to_string(manager.accounts_file_path()).unwrap();
+        assert!(text.contains("\"offline\""), "file: {text}");
+        assert!(text.contains("Steve_99"), "file: {text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn add_offline_account_rejects_duplicate_names() {
+        let dir = temp_dir();
+        let manager = fresh_manager(&dir);
+        manager.add_offline_account("Steve").await.unwrap();
+        // Same name again, and the same name in another case,
+        // both map to the same offline player.
+        assert!(manager.add_offline_account("Steve").await.is_err());
+        assert!(manager.add_offline_account("steve").await.is_err());
+        assert!(manager.add_offline_account("STEVE").await.is_err());
+        // A different name is fine.
+        assert!(manager.add_offline_account("Alex").await.is_ok());
+        assert_eq!(manager.list_accounts().await.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn offline_account_persists_and_reloads() {
+        let dir = temp_dir();
+        let created = fresh_manager(&dir)
+            .add_offline_account("Steve")
+            .await
+            .unwrap();
+        // A new manager on the same directory reloads the record.
+        let reloaded = fresh_manager(&dir);
+        let accounts = reloaded.list_accounts().await;
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(accounts[0], created);
+        assert_eq!(
+            reloaded.default_account().await.map(|a| a.id),
+            Some(created.id)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn offline_session_uses_name_uuid_and_token_zero() {
+        let dir = temp_dir();
+        let manager = fresh_manager(&dir);
+        let account = manager.add_offline_account("Steve").await.unwrap();
+        let session = manager.default_session().await.unwrap().unwrap();
+        assert_eq!(session.player_name, "Steve");
+        assert_eq!(
+            session.uuid,
+            Uuid::parse_str("5627dd98-e6be-3c21-b8a8-e92344183641").unwrap()
+        );
+        assert_eq!(session.access_token, "0");
+        assert_eq!(session.user_type, "legacy");
+        // Same through the per-account path.
+        let direct = manager.session_for_account(account.id).await.unwrap();
+        assert_eq!(direct, session);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn refresh_account_ignores_offline() {
+        let dir = temp_dir();
+        let manager = fresh_manager(&dir);
+        let account = manager.add_offline_account("Steve").await.unwrap();
+        // No token exists for the account, yet the refresh
+        // succeeds and leaves the record untouched (never
+        // `refresh_failed`).
+        let refreshed = manager.refresh_account(account.id).await.unwrap();
+        assert_eq!(refreshed, account);
+        assert_eq!(refreshed.status, AccountStatus::Active);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn remove_offline_account_works() {
+        let dir = temp_dir();
+        let manager = fresh_manager(&dir);
+        let offline = manager.add_offline_account("Steve").await.unwrap();
+        let other = manager.add_offline_account("Alex").await.unwrap();
+        manager.remove_account(offline.id).await.unwrap();
+        assert_eq!(manager.list_accounts().await.len(), 1);
+        // The default moved to the remaining account.
+        assert_eq!(
+            manager.default_account().await.map(|a| a.id),
+            Some(other.id)
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
