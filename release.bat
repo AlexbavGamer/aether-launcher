@@ -56,7 +56,7 @@ if not errorlevel 1 (
     echo.
     echo AVISO: a arvore tem alteracoes nao commitadas:
     git status --short
-    echo A tag vai apontar para o HEAD atual (sem as alteracoes locais).
+    echo A tag vai apontar para o HEAD atual, sem incluir as alteracoes locais.
     echo.
 )
 
