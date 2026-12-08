@@ -141,6 +141,34 @@ erro de código do launcher. O prazo de aprovação é da Microsoft/Mojang e
 não é controlável pelo projeto. Sem essa aprovação, a tela de Contas fica
 com o estado honesto "não configurado / aguardando aprovação".
 
+**Atualização 2026-12-08:** o formulário foi enviado em 2026-12-05
+~20:14 -03 e os logs do launcher no Windows indicam que a aprovação
+veio — `aether.log` registra "account added" 6 vezes, a última em
+2026-12-06 12:46 -03 (ou seja, o login chegou a completar a cadeia
+até o perfil do Minecraft). Falta a confirmação do usuário e o
+e-mail da Mojang. Se um login voltar a responder 403 em
+`api.minecraftservices.com`, esta seção continua sendo a explicação
+e o formulário não deve ser reenviado sem antes conferir o erro
+(`AuthError::MinecraftNotApproved`, testado em
+`crates/auth-manager/tests/flow_fixtures.rs`).
+
+## Verificação contra o código (2026-12-08)
+
+Valores conferidos em `crates/auth-manager/src/config.rs` (constantes
+`DEFAULT_MICROSOFT_CLIENT_ID`, `AUTHORIZE_URL`, `TOKEN_URL`,
+`DEVICECODE_URL`, `XBOX_LIVE_URL`, `XSTS_URL`, `MINECRAFT_LOGIN_URL`,
+`MINECRAFT_PROFILE_URL`, `SCOPE`, `REDIRECT_URI`,
+`LOOPBACK_REDIRECT_BASE`, `MINECRAFT_API_APPROVAL_URL`): todos
+idênticos a este documento. Timeout do login pendente: 10 minutos
+(`PENDING_LOGIN_TIMEOUT`, `crates/auth-manager/src/accounts.rs`).
+Página de sucesso do loopback: "Login concluído"
+(`SUCCESS_PAGE`, `crates/auth-manager/src/loopback.rs`). Device
+code: `expired_token`/`access_denied` encerram o login
+(`AuthError::DeviceCodeExpired`/`DeviceCodeDenied`,
+`crates/auth-manager/src/device_code.rs`); `slow_down` soma 5 s ao
+intervalo. O redirect do XErr (ex.: `signup.live.com`) chega ao
+usuário como ação (`crates/auth-manager/src/flow.rs`).
+
 ## Fontes
 
 - Microsoft Learn, "How to add a redirect URI": plataforma Mobile and

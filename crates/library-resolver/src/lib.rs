@@ -194,7 +194,12 @@ pub fn extract_natives(
         let entry = archive
             .by_index(i)
             .map_err(|e| LibraryError::Archive(e.to_string()))?;
-        let name = entry.name().to_string();
+        let name = entry
+            .name()
+            .map_err(|e| {
+                LibraryError::Archive(format!("could not read archive entry {i} name: {e}"))
+            })?
+            .to_string();
         if entry.is_dir()
             || exclude
                 .iter()

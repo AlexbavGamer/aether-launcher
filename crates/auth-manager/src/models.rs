@@ -106,7 +106,7 @@ impl MinecraftProfile {
         let hex = self.id.trim();
         if hex.len() != 32 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
             return Err(crate::error::AuthError::InvalidResponse(format!(
-                "the Minecraft profile returned an invalid id: {hex}"
+                "o perfil do Minecraft devolveu um id inválido: {hex}"
             )));
         }
         let dashed = format!(
@@ -119,7 +119,7 @@ impl MinecraftProfile {
         );
         Uuid::parse_str(&dashed).map_err(|e| {
             crate::error::AuthError::InvalidResponse(format!(
-                "the Minecraft profile returned an invalid id: {e}"
+                "o perfil do Minecraft devolveu um id inválido: {e}"
             ))
         })
     }

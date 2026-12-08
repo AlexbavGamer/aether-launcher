@@ -763,7 +763,8 @@ mod tests {
 
     #[test]
     fn managed_runtime_is_detected() {
-        let dir = std::env::temp_dir().join("stratus-java-test-managed");
+        let dir =
+            std::env::temp_dir().join(format!("stratus-java-test-managed-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let bin = dir
             .join("java")
@@ -820,7 +821,8 @@ mod tests {
 
     #[test]
     fn detect_with_fake_java_home() {
-        let dir = std::env::temp_dir().join("stratus-java-test-home");
+        let dir =
+            std::env::temp_dir().join(format!("stratus-java-test-home-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let bin = dir.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
@@ -846,7 +848,8 @@ mod tests {
 
     #[test]
     fn detect_skips_broken_candidates() {
-        let dir = std::env::temp_dir().join("stratus-java-test-broken");
+        let dir =
+            std::env::temp_dir().join(format!("stratus-java-test-broken-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let bin = dir.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
@@ -871,7 +874,10 @@ mod tests {
 
     #[test]
     fn is_managed_java_path_only_inside_runtimes_dir() {
-        let dir = std::env::temp_dir().join("stratus-java-test-managed-path");
+        let dir = std::env::temp_dir().join(format!(
+            "stratus-java-test-managed-path-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         let managed_java = dir
             .join("java")
@@ -921,7 +927,10 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn managed_detection_ignores_system_java() {
-        let dir = std::env::temp_dir().join("stratus-java-test-managed-only");
+        let dir = std::env::temp_dir().join(format!(
+            "stratus-java-test-managed-only-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         let system_home = dir.join("system-jdk");
         let system_bin = system_home.join("bin");

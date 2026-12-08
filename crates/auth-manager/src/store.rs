@@ -28,7 +28,9 @@ fn keyring_entry(account_id: &Uuid) -> Result<keyring::Entry> {
         KEYRING_SERVICE,
         &format!("microsoft-refresh-token:{account_id}"),
     )
-    .map_err(|e| AuthError::SecureStorage(format!("could not open the OS keyring: {e}")))
+    .map_err(|e| {
+        AuthError::SecureStorage(format!("não foi possível abrir o keyring do sistema: {e}"))
+    })
 }
 
 /// OS secure storage (production). On Linux this needs a Secret
@@ -46,7 +48,7 @@ impl TokenStore for KeyringTokenStore {
             Ok(password) => Ok(Some(password)),
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(err) => Err(AuthError::SecureStorage(format!(
-                "could not read the refresh token from the OS keyring: {err}"
+                "não foi possível ler o refresh token do keyring do sistema: {err}"
             ))),
         }
     }
@@ -55,7 +57,7 @@ impl TokenStore for KeyringTokenStore {
         let entry = keyring_entry(account_id)?;
         entry.set_password(refresh_token).map_err(|e| {
             AuthError::SecureStorage(format!(
-                "could not save the refresh token to the OS keyring: {e}"
+                "não foi possível salvar o refresh token no keyring do sistema: {e}"
             ))
         })
     }
@@ -65,7 +67,7 @@ impl TokenStore for KeyringTokenStore {
         match entry.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(err) => Err(AuthError::SecureStorage(format!(
-                "could not remove the refresh token from the OS keyring: {err}"
+                "não foi possível remover o refresh token do keyring do sistema: {err}"
             ))),
         }
     }
@@ -88,7 +90,9 @@ impl TokenStore for MemoryTokenStore {
         Ok(self
             .tokens
             .lock()
-            .map_err(|e| AuthError::Storage(format!("token store lock poisoned: {e}")))?
+            .map_err(|e| {
+                AuthError::Storage(format!("o bloqueio do token store está envenenado: {e}"))
+            })?
             .get(account_id)
             .cloned())
     }
@@ -96,7 +100,9 @@ impl TokenStore for MemoryTokenStore {
     fn set_refresh_token(&self, account_id: &Uuid, refresh_token: &str) -> Result<()> {
         self.tokens
             .lock()
-            .map_err(|e| AuthError::Storage(format!("token store lock poisoned: {e}")))?
+            .map_err(|e| {
+                AuthError::Storage(format!("o bloqueio do token store está envenenado: {e}"))
+            })?
             .insert(*account_id, refresh_token.to_string());
         Ok(())
     }
@@ -104,7 +110,9 @@ impl TokenStore for MemoryTokenStore {
     fn delete_refresh_token(&self, account_id: &Uuid) -> Result<()> {
         self.tokens
             .lock()
-            .map_err(|e| AuthError::Storage(format!("token store lock poisoned: {e}")))?
+            .map_err(|e| {
+                AuthError::Storage(format!("o bloqueio do token store está envenenado: {e}"))
+            })?
             .remove(account_id);
         Ok(())
     }

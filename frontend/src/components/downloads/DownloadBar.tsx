@@ -88,7 +88,15 @@ export function DownloadBar({
       <button
         type="button"
         aria-label={t("jobs.cancel_download_aria")}
-        onClick={() => void api.cancelJob(job.id).then(onChanged)}
+        onClick={() =>
+          void api
+            .cancelJob(job.id)
+            .then(onChanged)
+            .catch(() => {
+              // The job already finished (or is gone): the job
+              // list refreshes through events anyway.
+            })
+        }
       >
         <X size={16} />
       </button>

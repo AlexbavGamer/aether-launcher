@@ -592,7 +592,12 @@ export function Library({
         setInstanceActionError(t("library.no_modpack_to_export"));
         return;
       }
-      const exported = await api.exportModpack(instance.id, "modrinth");
+      // Export in the pack's own format when Stratus can write
+      // it; anything else (zip / share-code origin) exports as
+      // Modrinth, like before.
+      const provider =
+        record.provider === "curseforge" ? "curseforge" : "modrinth";
+      const exported = await api.exportModpack(instance.id, provider);
       setInstanceActionMessage(
         exported.skipped.length > 0
           ? t("library.modpack_exported_with_skipped", {
@@ -748,7 +753,7 @@ export function Library({
           <div className="card state-box error">
             {t("library.load_instances_error", { error: error ?? "" })}
             <div className="toolbar" style={{ justifyContent: "center" }}>
-              <Button onClick={refresh}>{t("library.retry")}</Button>
+              <Button onClick={() => void refresh()}>{t("library.retry")}</Button>
             </div>
           </div>
         )}

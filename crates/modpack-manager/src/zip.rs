@@ -19,8 +19,13 @@
 use std::io::{Cursor, Read, Seek};
 use std::path::{Path, PathBuf};
 
+use launcher_core::LoaderType;
+
 use crate::error::{ModpackError, Result};
-use crate::manifest::{ParsedModpack, parse_manifest, parse_modlist_html, validate_relative_path};
+use crate::manifest::{
+    ParsedModpack, TechnicZipLoader, parse_forge_install_profile, parse_manifest,
+    parse_modlist_html, parse_technic_version_json, validate_relative_path,
+};
 
 /// Safety limits for a modpack archive.
 pub const MAX_ENTRIES: usize = 10_000;
@@ -109,7 +114,12 @@ fn inspect_archive_inner<R: Read + Seek>(
         let mut entry = archive.by_index(i).map_err(|e| {
             ModpackError::InvalidZip(format!("could not read archive entry {i}: {e}"))
         })?;
-        let name = entry.name().to_string();
+        let name = entry
+            .name()
+            .map_err(|e| {
+                ModpackError::InvalidZip(format!("could not read archive entry {i} name: {e}"))
+            })?
+            .to_string();
         // A-1: directory entries (`overrides/`) end in `/`, which
         // `validate_relative_path` rejects (empty segment). Skip
         // directories before validating, as `extract_overrides`
@@ -251,6 +261,160 @@ pub fn extract_archive_file(path: &Path, destination: &Path) -> Result<Vec<PathB
     extract_overrides_inner(archive, "", destination, &Limits::default())
 }
 
+/// Largest `bin/modpack.jar` read while inspecting a Technic
+/// single-zip pack (a Forge installer jar is ~6 MB).
+pub const MAX_TECHNIC_MODPACK_JAR_BYTES: u64 = 64 * 1024 * 1024;
+/// Largest `bin/version.json` / `install_profile.json` read
+/// while inspecting a Technic single-zip pack (both are small
+/// JSON documents).
+pub const MAX_TECHNIC_JSON_BYTES: u64 = 1024 * 1024;
+
+/// What a Technic single-zip pack says about its loader (see
+/// `inspect_technic_zip_file`).
+#[derive(Debug, Clone, Default)]
+pub struct TechnicZipInfo {
+    /// Loader evidence from `bin/version.json` (Fabric) or from
+    /// `bin/modpack.jar` (Forge). `None` when the zip carries
+    /// neither file — the pack then has no identifiable loader
+    /// and must not be launched as Vanilla silently.
+    pub loader: Option<TechnicZipLoader>,
+    /// `bin/modpack.jar` present: the Forge-patched jar, even
+    /// when its version could not be determined (a universal
+    /// jar ≤1.12.2 carries no version).
+    pub has_modpack_jar: bool,
+}
+
+/// Inspect a Technic single-zip pack (a pack without Solder,
+/// installed from its `url` zip) for loader evidence. The
+/// Platform API reports no loader for these packs, so the zip
+/// itself is the only source — see the Solder docs
+/// (`docs.solder.io/guides/adding-mods/`):
+///
+/// - `bin/modpack.jar` is the Forge jar (universal ≤1.12.2,
+///   installer 1.13+). Its presence means Forge; the version
+///   comes from the installer's `install_profile.json` when
+///   present, and is unknown otherwise (a universal jar's
+///   manifest carries no version — verified against Forge
+///   1.12.2-14.23.5.2860: `Tweak-Class` is there, a version
+///   is not).
+/// - `bin/version.json` is the Fabric case: a version document
+///   whose `id`, `mainClass` and `arguments` name the loader
+///   and the launch arguments.
+///
+/// Only the entry names plus the two small JSON documents are
+/// read — the archive is never extracted and `bin/modpack.jar`
+/// is never executed; a nested jar over the size cap, or one
+/// that is not a readable ZIP, keeps the Forge-kind evidence
+/// with an unknown version instead of failing the inspection.
+pub fn inspect_technic_zip_file(path: &Path) -> Result<TechnicZipInfo> {
+    let file = std::fs::File::open(path)
+        .map_err(|e| ModpackError::InvalidZip(format!("could not open archive file: {e}")))?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|e| ModpackError::InvalidZip(format!("could not open archive as ZIP: {e}")))?;
+    let limits = Limits::default();
+    let count = archive.len();
+    if count > limits.max_entries {
+        return Err(ModpackError::InvalidZip(format!(
+            "archive has {count} entries, more than the limit of {}",
+            limits.max_entries
+        )));
+    }
+    let mut version_json: Option<String> = None;
+    let mut modpack_jar_size: Option<u64> = None;
+    for i in 0..count {
+        let mut entry = archive.by_index(i).map_err(|e| {
+            ModpackError::InvalidZip(format!("could not read archive entry {i}: {e}"))
+        })?;
+        let name = entry
+            .name()
+            .map_err(|e| {
+                ModpackError::InvalidZip(format!("could not read archive entry {i} name: {e}"))
+            })?
+            .to_string();
+        if entry.is_dir() || is_symlink(&entry) {
+            continue;
+        }
+        // Only the two loader files matter here; anything else
+        // is game content, read at install time.
+        if name != "bin/version.json" && name != "bin/modpack.jar" {
+            continue;
+        }
+        let size = entry.size();
+        if name == "bin/version.json" {
+            if size > MAX_TECHNIC_JSON_BYTES {
+                continue;
+            }
+            let mut text = String::new();
+            let mut limited = (&mut entry).take(size + 1);
+            if limited.read_to_string(&mut text).is_ok() && (text.len() as u64) <= size {
+                version_json = Some(text);
+            }
+        } else if size <= MAX_TECHNIC_MODPACK_JAR_BYTES {
+            modpack_jar_size = Some(size);
+        }
+    }
+    let has_modpack_jar = modpack_jar_size.is_some();
+    // `bin/version.json` (Fabric) wins over `bin/modpack.jar`:
+    // a pack ships one loader, and the version document is the
+    // precise statement of it.
+    if let Some(text) = version_json
+        && let Some(loader) = parse_technic_version_json(&text)
+    {
+        return Ok(TechnicZipInfo {
+            loader: Some(loader),
+            has_modpack_jar,
+        });
+    }
+    if has_modpack_jar {
+        let version = read_technic_modpack_jar_forge_version(&mut archive);
+        return Ok(TechnicZipInfo {
+            loader: Some(TechnicZipLoader {
+                kind: LoaderType::Forge,
+                version,
+                main_class: None,
+                game_args: Vec::new(),
+                jvm_args: Vec::new(),
+            }),
+            has_modpack_jar: true,
+        });
+    }
+    Ok(TechnicZipInfo::default())
+}
+
+/// Read the Forge version out of a `bin/modpack.jar` entry:
+/// the installer jar (1.13+) carries `install_profile.json`
+/// with the full version id; the universal jar (≤1.12.2) does
+/// not, so its version is `None`. A jar that cannot be read
+/// as a ZIP is not an error here — the Forge-kind evidence
+/// stands, only the version is unknown.
+fn read_technic_modpack_jar_forge_version<R: Read + Seek>(
+    archive: &mut zip::ZipArchive<R>,
+) -> Option<String> {
+    let mut entry = archive.by_name("bin/modpack.jar").ok()?;
+    let size = entry.size();
+    if size > MAX_TECHNIC_MODPACK_JAR_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    let mut limited = (&mut entry).take(size + 1);
+    if limited.read_to_end(&mut bytes).is_err() || (bytes.len() as u64) > size {
+        return None;
+    }
+    drop(entry);
+    let mut nested = zip::ZipArchive::new(Cursor::new(bytes)).ok()?;
+    let mut profile = nested.by_name("install_profile.json").ok()?;
+    let profile_size = profile.size();
+    if profile_size > MAX_TECHNIC_JSON_BYTES {
+        return None;
+    }
+    let mut text = String::new();
+    let mut limited = (&mut profile).take(profile_size + 1);
+    if limited.read_to_string(&mut text).is_err() || (text.len() as u64) > profile_size {
+        return None;
+    }
+    parse_forge_install_profile(&text).map(|loader| loader.version)
+}
+
 /// Directory at the root of a CurseForge export ZIP that may
 /// hold the pack's profile artwork (a single image). Only
 /// CurseForge packs have it — `.mrpack` files do not.
@@ -307,7 +471,12 @@ fn extract_profile_image_inner<R: Read + Seek>(
         let entry = archive.by_index(i).map_err(|e| {
             ModpackError::InvalidZip(format!("could not read archive entry {i}: {e}"))
         })?;
-        let name = entry.name().to_string();
+        let name = entry
+            .name()
+            .map_err(|e| {
+                ModpackError::InvalidZip(format!("could not read archive entry {i} name: {e}"))
+            })?
+            .to_string();
         let Some(relative) = name.strip_prefix(&prefix) else {
             continue;
         };
@@ -391,7 +560,12 @@ fn extract_overrides_inner<R: Read + Seek>(
         let mut entry = archive.by_index(i).map_err(|e| {
             ModpackError::InvalidZip(format!("could not read archive entry {i}: {e}"))
         })?;
-        let name = entry.name().to_string();
+        let name = entry
+            .name()
+            .map_err(|e| {
+                ModpackError::InvalidZip(format!("could not read archive entry {i} name: {e}"))
+            })?
+            .to_string();
         let Some(relative) = name.strip_prefix(prefix) else {
             continue;
         };
@@ -766,5 +940,132 @@ mod tests {
             );
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// Write a zip to a temp file and inspect it as a Technic
+    /// single-zip pack.
+    fn inspect_technic(entries: &[(&str, &[u8])]) -> TechnicZipInfo {
+        let bytes = build_zip(entries);
+        let dir = std::env::temp_dir().join("stratus-modpack-test-technic-zip");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("pack.zip");
+        std::fs::write(&path, &bytes).unwrap();
+        let info = inspect_technic_zip_file(&path).expect("technic zip inspection");
+        let _ = std::fs::remove_dir_all(&dir);
+        info
+    }
+
+    #[test]
+    fn technic_zip_forge_installer_jar_identifies_version() {
+        // A 1.13+ pack ships the Forge *installer* jar as
+        // `bin/modpack.jar`; its `install_profile.json` states
+        // the full version id.
+        let installer_jar = build_zip(&[(
+            "install_profile.json",
+            br#"{"spec":1,"profile":"forge","version":"1.20.1-forge-47.2.0","minecraft":"1.20.1"}"#,
+        )]);
+        let info = inspect_technic(&[
+            ("bin/modpack.jar", &installer_jar),
+            ("mods/mod.jar", b"jar"),
+            ("config/test.cfg", b"cfg"),
+        ]);
+        assert!(info.has_modpack_jar);
+        let loader = info.loader.expect("forge loader");
+        assert_eq!(loader.kind, LoaderType::Forge);
+        assert_eq!(loader.version.as_deref(), Some("47.2.0"));
+        assert_eq!(
+            loader.as_loader(),
+            Some(launcher_core::Loader {
+                kind: LoaderType::Forge,
+                version: "47.2.0".to_string()
+            })
+        );
+    }
+
+    #[test]
+    fn technic_zip_forge_universal_jar_has_unknown_version() {
+        // A ≤1.12.2 pack ships the Forge *universal* jar: its
+        // manifest names the tweak class but no version
+        // (verified against Forge 1.12.2-14.23.5.2860), so the
+        // loader kind is known and the version honestly is not.
+        let universal_jar = build_zip(&[(
+            "META-INF/MANIFEST.MF",
+            b"Manifest-Version: 1.0\nTweak-Class: net.minecraftforge.fml.common.launcher.FMLTweaker\n",
+        )]);
+        let info = inspect_technic(&[
+            ("bin/modpack.jar", &universal_jar),
+            ("mods/mod.jar", b"jar"),
+        ]);
+        assert!(info.has_modpack_jar);
+        let loader = info.loader.expect("forge loader");
+        assert_eq!(loader.kind, LoaderType::Forge);
+        assert!(loader.version.is_none());
+        assert!(loader.as_loader().is_none());
+    }
+
+    #[test]
+    fn technic_zip_fabric_version_json_identifies_loader() {
+        // The Solder-documented Fabric case: `bin/version.json`
+        // names the loader, the main class and the arguments.
+        let info = inspect_technic(&[
+            (
+                "bin/version.json",
+                br#"{"id":"fabric-loader-0.16.9-1.21.1","mainClass":"net.fabricmc.loader.impl.launch.knot.KnotClient","arguments":{"game":["--foo"],"jvm":["-Xmx2G"]}}"#,
+            ),
+            ("mods/mod.jar", b"jar"),
+        ]);
+        assert!(!info.has_modpack_jar);
+        let loader = info.loader.expect("fabric loader");
+        assert_eq!(loader.kind, LoaderType::Fabric);
+        assert_eq!(loader.version.as_deref(), Some("0.16.9"));
+        assert_eq!(
+            loader.main_class.as_deref(),
+            Some("net.fabricmc.loader.impl.launch.knot.KnotClient")
+        );
+        assert_eq!(loader.game_args, vec!["--foo"]);
+        assert_eq!(loader.jvm_args, vec!["-Xmx2G"]);
+    }
+
+    #[test]
+    fn technic_zip_without_loader_files_has_no_loader() {
+        // No `bin/modpack.jar`, no `bin/version.json`: the pack
+        // has no identifiable loader — the importer must not
+        // silently launch it as Vanilla.
+        let info = inspect_technic(&[("mods/mod.jar", b"jar"), ("config/test.cfg", b"cfg")]);
+        assert!(!info.has_modpack_jar);
+        assert!(info.loader.is_none());
+    }
+
+    #[test]
+    fn technic_zip_version_json_wins_over_modpack_jar() {
+        // Both loader files present (should not happen in a
+        // well-formed pack): the precise version document wins.
+        let installer_jar = build_zip(&[(
+            "install_profile.json",
+            br#"{"version":"1.20.1-forge-47.2.0"}"#,
+        )]);
+        let info = inspect_technic(&[
+            ("bin/modpack.jar", &installer_jar),
+            (
+                "bin/version.json",
+                br#"{"id":"fabric-loader-0.16.9-1.21.1"}"#,
+            ),
+        ]);
+        assert!(info.has_modpack_jar);
+        let loader = info.loader.expect("fabric loader");
+        assert_eq!(loader.kind, LoaderType::Fabric);
+        assert_eq!(loader.version.as_deref(), Some("0.16.9"));
+    }
+
+    #[test]
+    fn technic_zip_garbage_is_rejected() {
+        let dir = std::env::temp_dir().join("stratus-modpack-test-technic-garbage");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("pack.zip");
+        std::fs::write(&path, b"this is not a zip").unwrap();
+        assert!(inspect_technic_zip_file(&path).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

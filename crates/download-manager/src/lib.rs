@@ -115,7 +115,7 @@ fn redirect_policy(allow_insecure: bool) -> Policy {
             && url.scheme() == "http"
             && matches!(
                 url.host_str(),
-                Some("127.0.0.1") | Some("localhost") | Some("::1")
+                Some("127.0.0.1") | Some("localhost") | Some("[::1]")
             )
         {
             return attempt.follow();

@@ -22,10 +22,10 @@
 //!   <https://docs.solder.io/api/read/builds/>) — versions and
 //!   files, at the `solder` URL the Platform pack reports
 //!   (default `https://solder.technicpack.net/api/`):
-//!   - `GET {solder}/api/modpack/{slug}` — `recommended`,
+//!   - `GET {solder}/modpack/{slug}` — `recommended`,
 //!     `latest`, `builds[]` (oldest first — this client
 //!     reverses them so versions come newest first).
-//!   - `GET {solder}/api/modpack/{slug}/{version}` — the
+//!   - `GET {solder}/modpack/{slug}/{version}` — the
 //!     build object (`minecraft`, `forge`, `mods[]` with per
 //!     -mod ZIP `url` + `md5` + `filesize`), parsed by
 //!     `modpack_manager::parse_technic_build`.
@@ -36,11 +36,20 @@
 //!
 //! **Single-zip packs** (no Solder, `url` set) have one
 //! version — the pack's `version` — whose install is the zip
-//! itself, extracted over the game directory. The loader is
-//! not known for these packs (a `bin/modpack.jar` inside the
-//! zip is not wired to Stratus's launcher), so the install
-//! completes but the game may launch as vanilla — see
-//! docs/07. Nothing here is copied from another launcher.
+//! itself, extracted over the game directory. The Platform
+//! API reports no loader for these packs, so the loader used
+//! to be unknown and the instance launched as Vanilla with
+//! the pack's mods ignored — the `bin/modpack.jar` inside
+//! the zip sat unused. The loader is now identified from the
+//! zip itself (`modpack_manager::inspect_technic_zip_file`):
+//! `bin/modpack.jar` is the Forge jar (the version comes
+//! from the installer jar's `install_profile.json` when
+//! present; a universal jar ≤1.12.2 carries no version, so
+//! only the Forge kind is known) and `bin/version.json` is
+//! the Fabric case (loader, main class and arguments). The
+//! inspection runs after the archive is downloaded, in the
+//! import preparation — see `inspect_technic_zip_file`.
+//! Nothing here is copied from another launcher.
 
 use async_trait::async_trait;
 use modpack_manager::{
@@ -81,7 +90,7 @@ fn redirect_policy(allow_insecure: bool) -> reqwest::redirect::Policy {
         if allow_insecure
             && matches!(
                 url.host_str(),
-                Some("127.0.0.1") | Some("localhost") | Some("::1")
+                Some("127.0.0.1") | Some("localhost") | Some("[::1]")
             )
         {
             return attempt.follow();
@@ -131,12 +140,22 @@ impl TechnicClient {
         if url.starts_with("https://") {
             return Ok(());
         }
-        if self.allow_insecure
-            && (url.starts_with("http://127.0.0.1")
-                || url.starts_with("http://localhost")
-                || url.starts_with("http://[::1]"))
-        {
-            return Ok(());
+        if self.allow_insecure {
+            // Loopback `http://` is the test exception (local
+            // fixture servers have no TLS) — but the host must
+            // be exactly a loopback host. A plain prefix match
+            // would also accept `http://127.0.0.1.evil.com/...`:
+            // plain HTTP to an attacker host.
+            if let Ok(parsed) = reqwest::Url::parse(url) {
+                if parsed.scheme() == "http"
+                    && matches!(
+                        parsed.host_str(),
+                        Some("127.0.0.1") | Some("localhost") | Some("[::1]")
+                    )
+                {
+                    return Ok(());
+                }
+            }
         }
         Err(ModpackError::Network {
             provider: "technic".to_string(),
@@ -176,6 +195,12 @@ impl TechnicClient {
         if status.as_u16() == 404 {
             return Err(ModpackError::NotFound(url.to_string()));
         }
+        if status.as_u16() == 429 {
+            return Err(ModpackError::Provider {
+                provider: "technic".to_string(),
+                message: "Technic rate limit reached (HTTP 429) — try again later".to_string(),
+            });
+        }
         if !status.is_success() {
             return Err(ModpackError::Http {
                 provider: "technic".to_string(),
@@ -198,6 +223,12 @@ impl TechnicClient {
         let status = response.status();
         if status.as_u16() == 404 {
             return Err(ModpackError::NotFound(url.to_string()));
+        }
+        if status.as_u16() == 429 {
+            return Err(ModpackError::Provider {
+                provider: "technic".to_string(),
+                message: "Technic rate limit reached (HTTP 429) — try again later".to_string(),
+            });
         }
         if !status.is_success() {
             return Err(ModpackError::Http {
@@ -361,6 +392,7 @@ fn pack_to_summary(pack: &TechnicPack) -> ModpackSummary {
         // The loader is only known from the Solder build at
         // install time.
         loaders: Vec::new(),
+        legacy: false,
     }
 }
 
@@ -432,6 +464,7 @@ impl ModpackProvider for TechnicClient {
                     downloads: None,
                     game_versions: Vec::new(),
                     loaders: Vec::new(),
+                    legacy: false,
                 })
             })
             .collect();
@@ -549,11 +582,15 @@ impl ModpackProvider for TechnicClient {
                         "Technic pack '{project_id}' has neither a Solder server nor a direct download URL"
                     )));
                 };
-                if !url.starts_with("https://") {
-                    return Err(ModpackError::Unsupported(format!(
+                // Same rule as `check_url` (HTTPS, or loopback
+                // `http://` when the client allows insecure),
+                // but keeping this branch's `Unsupported` error
+                // for a pack that simply has no usable URL.
+                self.check_url(&url).map_err(|_| {
+                    ModpackError::Unsupported(format!(
                         "Technic pack '{project_id}' has no HTTPS download URL"
-                    )));
-                }
+                    ))
+                })?;
                 let game_version = pack.minecraft.clone().unwrap_or_default();
                 if game_version.is_empty() {
                     return Err(ModpackError::Manifest(format!(
@@ -595,6 +632,37 @@ mod tests {
     /// accepts so one test can make several requests.
     struct FixtureServer {
         base_url: String,
+    }
+
+    #[test]
+    fn check_url_rejects_loopback_prefix_spoof() {
+        // Even with `allow_insecure`, only exact loopback
+        // hosts may use plain `http://` — a prefix match would
+        // also accept `http://127.0.0.1.evil.com/...`.
+        let insecure = TechnicClient::with_options("http://127.0.0.1:9".to_string(), true);
+        assert!(
+            insecure
+                .check_url("https://cdn.example.com/pack.zip")
+                .is_ok()
+        );
+        assert!(insecure.check_url("http://127.0.0.1:8080/pack.zip").is_ok());
+        assert!(insecure.check_url("http://localhost:8080/pack.zip").is_ok());
+        assert!(insecure.check_url("http://[::1]:8080/pack.zip").is_ok());
+        assert!(
+            insecure
+                .check_url("http://127.0.0.1.evil.com/pack.zip")
+                .is_err()
+        );
+        assert!(
+            insecure
+                .check_url("http://localhost.evil.com/pack.zip")
+                .is_err()
+        );
+        assert!(insecure.check_url("http://example.com/pack.zip").is_err());
+        // Production client: no `http://` at all.
+        let strict = TechnicClient::new();
+        assert!(strict.check_url("https://cdn.example.com/pack.zip").is_ok());
+        assert!(strict.check_url("http://127.0.0.1:8080/pack.zip").is_err());
     }
 
     impl FixtureServer {
@@ -827,6 +895,38 @@ mod tests {
             client(&server).get_project("nope").await,
             Err(ModpackError::NotFound(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn rate_limit_is_a_provider_error() {
+        // A 429 must say "rate limit" instead of surfacing as
+        // a bare HTTP status.
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buf = [0u8; 8192];
+            let Ok(_) = socket.read(&mut buf).await else {
+                return;
+            };
+            let body = r#"{"error":"too many requests"}"#;
+            let response = format!(
+                "HTTP/1.1 429 Too Many Requests\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        });
+        let client = TechnicClient::with_options(format!("http://127.0.0.1:{}", addr.port()), true);
+        let err = client.search(&SearchFilters::default()).await.unwrap_err();
+        assert!(
+            matches!(err, ModpackError::Provider { ref message, .. } if message.contains("429")),
+            "{err}"
+        );
     }
 
     #[tokio::test]

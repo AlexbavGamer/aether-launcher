@@ -9,7 +9,9 @@
 //! any instance is created) and export round-trips.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::io::Write;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use instance_manager::{
@@ -17,8 +19,11 @@ use instance_manager::{
     profile_image_data_url,
 };
 use launcher_config::AppConfig;
-use launcher_core::{InstallStatus, JobState};
-use modpack_manager::{ModpackManager, ProviderKind};
+use launcher_core::{InstallStatus, JobState, Loader, LoaderType};
+use modpack_manager::{
+    InstallArchive, InstallPlan, ModpackError, ModpackFile, ModpackFormat, ModpackManager,
+    ModpackProvider, ModpackSummary, ModpackVersion, ParsedModpack, ProviderKind, SearchFilters,
+};
 use serde_json::json;
 use sha1::{Digest, Sha1};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -650,5 +655,289 @@ async fn import_oversized_zip_is_rejected_without_reading_it() {
         .await;
     assert!(result.is_err(), "oversized archive must be rejected");
     assert!(manager.list_instances().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Fake Technic provider: a single-zip pack whose Platform
+/// record carries no loader — the zip itself (served by the
+/// fixture server) is the only loader evidence. The trait is
+/// `#[async_trait]`, and `async-trait` is not a dev-dependency
+/// of this crate, so the methods are written in the exact
+/// desugared form async-trait 0.1.92 generates: one lifetime
+/// per reference, each bounded by `'async_trait`, plus
+/// `Self: Sync + 'async_trait`.
+struct FakeTechnicProvider {
+    base_url: String,
+}
+
+impl ModpackProvider for FakeTechnicProvider {
+    fn kind(&self) -> ProviderKind {
+        ProviderKind::Technic
+    }
+
+    fn is_configured(&self) -> bool {
+        true
+    }
+
+    fn search<'life0, 'life1, 'async_trait>(
+        &'life0 self,
+        _filters: &'life1 SearchFilters,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = modpack_manager::Result<Vec<ModpackSummary>>> + Send + 'async_trait,
+        >,
+    >
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        Self: Sync + 'async_trait,
+    {
+        Box::pin(async move { Ok(Vec::new()) })
+    }
+
+    fn get_project<'life0, 'life1, 'async_trait>(
+        &'life0 self,
+        _project_id: &'life1 str,
+    ) -> Pin<Box<dyn Future<Output = modpack_manager::Result<ModpackSummary>> + Send + 'async_trait>>
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        Self: Sync + 'async_trait,
+    {
+        Box::pin(async move {
+            Ok(ModpackSummary {
+                provider: ProviderKind::Technic,
+                project_id: "test-pack".to_string(),
+                slug: None,
+                name: "Technic Test Pack".to_string(),
+                summary: None,
+                icon_url: None,
+                downloads: None,
+                legacy: false,
+                game_versions: vec!["1.21.1".to_string()],
+                loaders: Vec::new(),
+            })
+        })
+    }
+
+    fn get_versions<'life0, 'life1, 'life2, 'async_trait>(
+        &'life0 self,
+        _project_id: &'life1 str,
+        _game_version: Option<&'life2 str>,
+        _loader: Option<LoaderType>,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = modpack_manager::Result<Vec<ModpackVersion>>> + Send + 'async_trait,
+        >,
+    >
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        'life2: 'async_trait,
+        Self: Sync + 'async_trait,
+    {
+        Box::pin(async move {
+            Ok(vec![ModpackVersion {
+                provider: ProviderKind::Technic,
+                project_id: "test-pack".to_string(),
+                version_id: "1.0.0".to_string(),
+                version_number: "1.0.0".to_string(),
+                name: None,
+                game_versions: vec!["1.21.1".to_string()],
+                loaders: Vec::new(),
+                // No single downloadable file: the import goes
+                // through the install manifest (single-zip path).
+                files: Vec::new(),
+                date_published: None,
+            }])
+        })
+    }
+
+    fn get_file<'life0, 'life1, 'life2, 'async_trait>(
+        &'life0 self,
+        project_id: &'life1 str,
+        file_id: &'life2 str,
+    ) -> Pin<Box<dyn Future<Output = modpack_manager::Result<ModpackFile>> + Send + 'async_trait>>
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        'life2: 'async_trait,
+        Self: Sync + 'async_trait,
+    {
+        let message = format!("{project_id}/{file_id}");
+        Box::pin(async move { Err(ModpackError::NotFound(message)) })
+    }
+
+    fn install_manifest<'life0, 'life1, 'life2, 'async_trait>(
+        &'life0 self,
+        _project_id: &'life1 str,
+        version_id: &'life2 str,
+    ) -> Pin<Box<dyn Future<Output = modpack_manager::Result<InstallPlan>> + Send + 'async_trait>>
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        'life2: 'async_trait,
+        Self: Sync + 'async_trait,
+    {
+        let url = format!("{}/pack.zip", self.base_url);
+        let version_id = version_id.to_string();
+        Box::pin(async move {
+            Ok(InstallPlan {
+                // As the real Technic provider does for a
+                // single-zip pack: no loader (the Platform API
+                // reports none), the zip is the archive.
+                manifest: ParsedModpack {
+                    format: ModpackFormat::Technic,
+                    name: "Technic Test Pack".to_string(),
+                    version: Some(version_id),
+                    game_version: "1.21.1".to_string(),
+                    loader: None,
+                    files: Vec::new(),
+                    overrides_dir: String::new(),
+                    modlist_names: Vec::new(),
+                },
+                overrides_archive: Some(InstallArchive {
+                    url,
+                    sha1: None,
+                    size: None,
+                }),
+            })
+        })
+    }
+}
+
+/// A Technic single-zip pack: `bin/version.json` names a
+/// Fabric loader (the Platform API reports no loader), plus
+/// one config file to prove the archive was extracted over
+/// the game directory.
+fn build_technic_zip() -> Vec<u8> {
+    let version_json = r#"{
+        "id": "fabric-loader-0.16.9-1.21.1",
+        "mainClass": "net.fabricmc.loader.impl.launch.knot.KnotClient",
+        "arguments": {"game": [], "jvm": []}
+    }"#;
+    let mut buf = std::io::Cursor::new(Vec::new());
+    {
+        let mut zip = zip::ZipWriter::new(&mut buf);
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("bin/version.json", options).unwrap();
+        zip.write_all(version_json.as_bytes()).unwrap();
+        zip.start_file("config/technic.cfg", options).unwrap();
+        zip.write_all(b"technic=true").unwrap();
+        zip.finish().unwrap();
+    }
+    buf.into_inner()
+}
+
+/// A Technic single-zip pack with a Forge universal jar
+/// (`bin/modpack.jar`) and no `bin/version.json`: the Forge
+/// version cannot be determined from the archive.
+fn build_technic_zip_universal() -> Vec<u8> {
+    let mut buf = std::io::Cursor::new(Vec::new());
+    {
+        let mut zip = zip::ZipWriter::new(&mut buf);
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("bin/modpack.jar", options).unwrap();
+        zip.write_all(b"fake forge universal jar").unwrap();
+        zip.start_file("config/technic.cfg", options).unwrap();
+        zip.write_all(b"technic=true").unwrap();
+        zip.finish().unwrap();
+    }
+    buf.into_inner()
+}
+
+#[tokio::test]
+async fn import_technic_single_zip_detects_loader_from_archive() {
+    let server = FixtureServer::start().await;
+    build_vanilla_fixtures(&server);
+    server.serve("/pack.zip", build_technic_zip());
+    let (root, manager) = setup("technic-loader", &server).await;
+    let registry = Arc::new(
+        ModpackManager::new().with_provider(Arc::new(FakeTechnicProvider {
+            base_url: server.base_url.clone(),
+        })),
+    );
+    let manager = manager.with_modpack_manager(registry);
+
+    let job = manager
+        .import_modpack(ImportModpackRequest {
+            source: ImportSource::Provider {
+                provider: ProviderKind::Technic,
+                project_id: "test-pack".to_string(),
+                version_id: "1.0.0".to_string(),
+            },
+            name: Some("Technic Test".to_string()),
+        })
+        .await
+        .expect("provider import starts");
+    // The loader is decided at prepare time, before the job
+    // runs: the instance already carries it.
+    let instances = manager.list_instances().unwrap();
+    assert_eq!(instances.len(), 1);
+    let expected = Loader {
+        kind: LoaderType::Fabric,
+        version: "0.16.9".to_string(),
+    };
+    assert_eq!(instances[0].loader, Some(expected.clone()));
+    assert_eq!(instances[0].modpack.as_ref().unwrap().provider, "technic");
+
+    let job = wait_for_job(&manager, job.id).await;
+    assert_eq!(job.state, JobState::Completed, "job error: {:?}", job.error);
+    let instance = manager.get_instance(instances[0].id).unwrap();
+    assert_eq!(instance.loader, Some(expected.clone()));
+    // The import record carries the same loader (it is what
+    // the Library / export round-trip reads).
+    let record = manager
+        .get_instance_modpack(instance.id)
+        .unwrap()
+        .expect("modpack record");
+    assert_eq!(record.loader, Some(expected));
+    // The archive itself was extracted over the game dir.
+    let mc = root
+        .join("instances")
+        .join("technic-test")
+        .join("minecraft");
+    assert_eq!(
+        std::fs::read_to_string(mc.join("config/technic.cfg")).unwrap(),
+        "technic=true"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A Forge universal jar (`bin/modpack.jar`, ≤1.12.2) carries no
+/// version: the import must fail with an actionable error
+/// instead of installing the pack as Vanilla in silence.
+#[tokio::test]
+async fn import_technic_single_zip_unknown_forge_version_fails() {
+    let server = FixtureServer::start().await;
+    build_vanilla_fixtures(&server);
+    server.serve("/pack.zip", build_technic_zip_universal());
+    let (root, manager) = setup("technic-universal", &server).await;
+    let registry = Arc::new(
+        ModpackManager::new().with_provider(Arc::new(FakeTechnicProvider {
+            base_url: server.base_url.clone(),
+        })),
+    );
+    let manager = manager.with_modpack_manager(registry);
+
+    let err = manager
+        .import_modpack(ImportModpackRequest {
+            source: ImportSource::Provider {
+                provider: ProviderKind::Technic,
+                project_id: "test-pack".to_string(),
+                version_id: "1.0.0".to_string(),
+            },
+            name: Some("Technic Universal".to_string()),
+        })
+        .await
+        .expect_err("universal Forge jar without a version must fail the import");
+    let text = err.to_string();
+    assert!(text.contains("Forge"), "error must name Forge: {text}");
+    assert!(
+        text.contains("versão"),
+        "error must explain the version cannot be determined: {text}"
+    );
+    // No instance was created for the failed import.
+    assert_eq!(manager.list_instances().unwrap().len(), 0);
     let _ = std::fs::remove_dir_all(&root);
 }

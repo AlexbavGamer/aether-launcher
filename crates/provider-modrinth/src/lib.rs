@@ -57,7 +57,7 @@ fn redirect_policy(allow_insecure: bool) -> reqwest::redirect::Policy {
         if allow_insecure
             && matches!(
                 url.host_str(),
-                Some("127.0.0.1") | Some("localhost") | Some("::1")
+                Some("127.0.0.1") | Some("localhost") | Some("[::1]")
             )
         {
             return attempt.follow();
@@ -166,6 +166,12 @@ impl ModrinthClient {
         let status = response.status();
         if status.as_u16() == 404 {
             return Err(ModpackError::NotFound(url.to_string()));
+        }
+        if status.as_u16() == 429 {
+            return Err(ModpackError::Provider {
+                provider: "modrinth".to_string(),
+                message: "Modrinth rate limit reached (HTTP 429) — try again later".to_string(),
+            });
         }
         if !status.is_success() {
             return Err(ModpackError::Http {
@@ -417,6 +423,7 @@ impl SearchHit {
                 .iter()
                 .filter_map(|c| parse_loader(c))
                 .collect(),
+            legacy: false,
         }
     }
 }
@@ -457,6 +464,7 @@ impl ProjectResponse {
                 .iter()
                 .filter_map(|l| parse_loader(l))
                 .collect(),
+            legacy: false,
         }
     }
 }
@@ -791,6 +799,39 @@ mod tests {
         assert!(target.contains("offset=20"), "{target}");
         let target = search_with_offset(None).await;
         assert!(target.contains("offset=0"), "{target}");
+    }
+
+    #[tokio::test]
+    async fn rate_limit_is_a_provider_error() {
+        // A 429 must say "rate limit" instead of surfacing as
+        // a bare HTTP status.
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buf = [0u8; 8192];
+            let Ok(_) = socket.read(&mut buf).await else {
+                return;
+            };
+            let body = r#"{"error":"too many requests"}"#;
+            let response = format!(
+                "HTTP/1.1 429 Too Many Requests\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        });
+        let client =
+            ModrinthClient::with_options(format!("http://127.0.0.1:{}", addr.port()), true);
+        let err = client.search(&SearchFilters::default()).await.unwrap_err();
+        assert!(
+            matches!(err, ModpackError::Provider { ref message, .. } if message.contains("429")),
+            "{err}"
+        );
     }
 
     #[tokio::test]

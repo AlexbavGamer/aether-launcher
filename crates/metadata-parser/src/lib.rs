@@ -402,7 +402,18 @@ fn validate_artifact(library: &str, artifact: &Artifact, allow_insecure: bool) -
     if artifact.size == 0 {
         return Err(invalid(format!("library {library} has size 0")));
     }
-    if artifact.path.trim().is_empty() || artifact.path.contains("..") {
+    // D-1: an artifact path is always a `/`-separated relative
+    // Maven path. `Path::join` with an absolute path discards
+    // the libraries root, so an absolute path (or a Windows
+    // drive / backslash separator) here would write outside it
+    // at install time — `..` alone was already rejected, but
+    // `/tmp/evil.jar` and `C:\evil.jar` were not.
+    if artifact.path.trim().is_empty()
+        || artifact.path.contains("..")
+        || artifact.path.contains(['\\', '\0'])
+        || artifact.path.starts_with('/')
+        || is_windows_drive_path(&artifact.path)
+    {
         return Err(invalid(format!(
             "library {library} has an unsafe artifact path: {}",
             artifact.path
@@ -415,6 +426,12 @@ fn validate_artifact(library: &str, artifact: &Artifact, allow_insecure: bool) -
         ))
     })?;
     Ok(())
+}
+
+/// `true` for a Windows drive path (`C:/...` or `C:...`).
+fn is_windows_drive_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
 /// A SHA-1 digest must be 40 lowercase hex characters.
@@ -451,6 +468,10 @@ pub fn validate_https_url(url: &str) -> Result<()> {
 }
 
 /// Split `group:artifact:version[:classifier]` into its parts.
+/// A part is one segment of the Maven path built from it, so it
+/// must not contain a path separator (`/`, `\`), NUL, or be `.`
+/// / `..` — a coordinate like `..:x:1` would otherwise build a
+/// path that escapes the libraries root it is joined onto.
 pub fn parse_library_name(name: &str) -> Option<(String, String, String)> {
     let mut parts = name.split(':');
     let group = parts.next()?;
@@ -459,7 +480,19 @@ pub fn parse_library_name(name: &str) -> Option<(String, String, String)> {
     if group.is_empty() || artifact.is_empty() || version.is_empty() {
         return None;
     }
+    if !is_safe_coordinate_part(group)
+        || !is_safe_coordinate_part(artifact)
+        || !is_safe_coordinate_part(version)
+    {
+        return None;
+    }
     Some((group.to_string(), artifact.to_string(), version.to_string()))
+}
+
+/// `true` when a Maven coordinate part cannot smuggle a path
+/// segment: no separator, no NUL, not `.` / `..`.
+fn is_safe_coordinate_part(part: &str) -> bool {
+    !part.is_empty() && part != "." && part != ".." && !part.contains(['/', '\\', '\0'])
 }
 
 /// Does this rule apply to the platform? An OS condition that names
@@ -740,5 +773,41 @@ mod tests {
         );
         assert_eq!(parse_library_name("bad-name"), None);
         assert_eq!(parse_library_name("a::1"), None);
+        // D-1: a coordinate part is one path segment — a `/`,
+        // `\` or `..` in it would escape the libraries root
+        // the Maven path is joined onto.
+        assert_eq!(parse_library_name("..:x:1"), None);
+        assert_eq!(parse_library_name("a/b:c:1"), None);
+        assert_eq!(parse_library_name("a:b:1/../2"), None);
+        assert_eq!(parse_library_name("a:b:1\\2"), None);
+    }
+
+    #[test]
+    fn unsafe_artifact_paths_are_rejected() {
+        // D-1: `..` was already rejected, but an absolute path
+        // or a backslash separator was not — and `Path::join`
+        // with an absolute path discards the libraries root.
+        for bad in [
+            "/tmp/evil.jar",
+            "C:\\evil.jar",
+            "C:/evil.jar",
+            "a\\b\\c.jar",
+            "../evil.jar",
+            "a/../../evil.jar",
+        ] {
+            let mut version = fixture();
+            version.libraries[0]
+                .downloads
+                .as_mut()
+                .unwrap()
+                .artifact
+                .as_mut()
+                .unwrap()
+                .path = bad.to_string();
+            assert!(
+                validate_version_json(&version).is_err(),
+                "{bad} should be rejected"
+            );
+        }
     }
 }

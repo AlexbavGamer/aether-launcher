@@ -83,7 +83,7 @@ use java_runtime::component_for_major;
 use launcher_config::AppConfig;
 use launcher_core::{
     EventPayload, InstallStatus, Instance, InstanceChange, JobError, JobState, JobType,
-    LauncherError, Loader, LoaderType, Platform,
+    LauncherError, Loader, LoaderType, Platform, is_valid_loader_version,
 };
 use launcher_storage::installed_files::{self, InstalledFile};
 use launcher_storage::instances as instance_store;
@@ -331,6 +331,16 @@ impl InstanceManager {
                 "loader version must not be empty",
             ));
         }
+        // D-1: the version is embedded in profile ids and meta
+        // URLs — a `/` or `\` would escape the profile directory
+        // or change the fetched URL. (The installer also checks
+        // the version against the upstream list before touching
+        // any path, but this fails fast with a clear error.)
+        if !is_valid_loader_version(version.trim()) {
+            return Err(LauncherError::validation(format!(
+                "loader version '{version}' is not a valid loader version"
+            )));
+        }
         if let Some(existing) = &instance.loader {
             if existing.kind == kind
                 && existing.version == version
@@ -482,6 +492,17 @@ impl InstanceManager {
         let loader = instance.loader.clone().ok_or_else(|| {
             LauncherError::validation("this instance has no loader installed or selected")
         })?;
+        // D-1, defence in depth: the stored version predates the
+        // validation (or came from a manifest), and `profile_id`
+        // embeds it in the directory this function deletes — a
+        // `/` or `\` in it would escape `meta/versions/`. Refuse
+        // instead of building a path from it.
+        if !is_valid_loader_version(loader.version.trim()) {
+            return Err(LauncherError::validation(format!(
+                "the stored loader version '{}' is not valid; refusing to remove the loader",
+                loader.version
+            )));
+        }
         {
             let launches = self.launches.read().await;
             if let Some(handle) = launches.get(&id) {

@@ -42,8 +42,12 @@ export function Downloads() {
     return true;
   });
 
-  const refresh = useCallback(async () => {
-    setStatus("loading");
+  // `silent` is for event-driven refreshes (job-progress fires
+  // often): they update the list without flashing the loading
+  // skeletons. Initial load and the manual Refresh button use
+  // the visible loading state.
+  const refresh = useCallback(async (silent = false) => {
+    if (!silent) setStatus("loading");
     try {
       const data = await api.getDownloadJobs();
       setJobs(data);
@@ -59,7 +63,7 @@ export function Downloads() {
     const events = ["job-created", "job-progress", "job-stage-changed", "job-completed", "job-failed", "job-cancelled"];
     const unlistens: Array<() => void> = [];
     for (const event of events) {
-      void onStratusEvent(event, () => void refresh()).then((fn) => unlistens.push(fn));
+      void onStratusEvent(event, () => void refresh(true)).then((fn) => unlistens.push(fn));
     }
     return () => unlistens.forEach((fn) => fn());
   }, [refresh]);
@@ -107,7 +111,7 @@ export function Downloads() {
             </button>
           ))}
         </div>
-        <Button onClick={refresh}>{t("downloads.refresh")}</Button>
+        <Button onClick={() => void refresh()}>{t("downloads.refresh")}</Button>
         <Button
           onClick={() => void handleClearFinished()}
           disabled={counts.done === 0 || clearBusy}
@@ -153,7 +157,7 @@ export function Downloads() {
       )}
       <div className="grid">
         {visibleJobs.map((job) => (
-          <DownloadCard key={job.id} job={job} onChanged={refresh} />
+          <DownloadCard key={job.id} job={job} onChanged={() => void refresh(true)} />
         ))}
       </div>
     </div>

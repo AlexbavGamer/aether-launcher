@@ -35,6 +35,18 @@ pub fn parse_coordinates(name: &str) -> Option<MavenCoordinates> {
     if group.is_empty() || artifact.is_empty() || version.is_empty() {
         return None;
     }
+    // D-1: every part becomes one segment of the Maven path
+    // built from the coordinate — a `/` or `\` would add
+    // segments, and `.` / `..` would escape the libraries root
+    // the path is joined onto. Real Maven coordinates never
+    // contain them.
+    if !part_is_safe(group)
+        || !part_is_safe(artifact)
+        || !part_is_safe(version)
+        || classifier.is_some_and(|c| !part_is_safe(c))
+    {
+        return None;
+    }
     if group.contains('@') || artifact.contains('@') {
         return None;
     }
@@ -71,6 +83,12 @@ pub fn parse_coordinates(name: &str) -> Option<MavenCoordinates> {
         classifier.map(str::to_string),
         extension,
     ))
+}
+
+/// `true` when a Maven coordinate part cannot smuggle a path
+/// segment: no separator, no NUL, not `.` / `..`.
+fn part_is_safe(part: &str) -> bool {
+    !part.is_empty() && part != "." && part != ".." && !part.contains(['/', '\\', '\0'])
 }
 
 /// Split one colon-separated coordinate part on `@extension`.
@@ -178,6 +196,15 @@ mod tests {
         assert_eq!(maven_path("bad-name"), None);
         assert_eq!(maven_path("a::1"), None);
         assert_eq!(maven_path("a:b:c:d:e"), None);
+        // D-1: a coordinate part is one path segment — a `/`,
+        // `\` or `..` in it would escape the libraries root
+        // the Maven path is joined onto.
+        assert_eq!(maven_path("..:x:1"), None);
+        assert_eq!(maven_path("a/b:c:1"), None);
+        assert_eq!(maven_path("a:b:1/../2"), None);
+        assert_eq!(maven_path("a:b:1\\2"), None);
+        assert_eq!(maven_path("a:b:1:.."), None);
+        assert_eq!(maven_path("a:b:1:api/../../x"), None);
     }
 
     #[test]

@@ -184,6 +184,13 @@ pub struct ModpackSummary {
     /// Total downloads, when the provider reports it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub downloads: Option<u64>,
+    /// `true` when the provider marks this pack as a legacy
+    /// pack (FTB `meta.isLegacy` — an old pack carried over
+    /// into the current FTB API). Other providers report
+    /// `false`; the flag only marks the pack, it never hides
+    /// it — legacy packs install like any other.
+    #[serde(default)]
+    pub legacy: bool,
     /// Minecraft versions the pack's versions support.
     #[serde(default)]
     pub game_versions: Vec<String>,

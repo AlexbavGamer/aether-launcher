@@ -194,7 +194,18 @@ fn sha1_file_sync(path: &Path) -> Option<String> {
         }
         hasher.update(&buf[..n]);
     }
-    Some(format!("{:x}", hasher.finalize()))
+    // No `{:x}` on the digest output: `sha1` 0.11's output
+    // type has no `LowerHex` impl (the dependency upgrade
+    // broke the two `format!("{:x}", ...)` calls in this
+    // file); the manual hex encoding is the pattern the rest
+    // of the workspace already uses.
+    Some(
+        hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+    )
 }
 
 /// Move a file, falling back to copy+delete when a rename fails
@@ -624,7 +635,13 @@ fn merge_game_content(
 pub(crate) fn sha1_of(bytes: &[u8]) -> String {
     let mut hasher = Sha1::new();
     hasher.update(bytes);
-    format!("{:x}", hasher.finalize())
+    // See `sha1_file_sync`: no `{:x}` on the digest output
+    // since the `sha1` 0.11 upgrade.
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 #[cfg(test)]

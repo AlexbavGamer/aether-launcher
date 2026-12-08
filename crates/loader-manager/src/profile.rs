@@ -247,7 +247,18 @@ fn validate_artifact(name: &str, artifact: &Artifact, allow_insecure: bool) -> R
             ))
         })?;
     }
-    if artifact.path.trim().is_empty() || artifact.path.contains("..") {
+    // D-1: an artifact path is always a `/`-separated relative
+    // Maven path. `Path::join` with an absolute path discards
+    // the libraries root, so an absolute path (or a Windows
+    // drive / backslash separator) here would write outside it
+    // at install time — `..` alone was already rejected, but
+    // `/tmp/evil.jar` and `C:\evil.jar` were not.
+    if artifact.path.trim().is_empty()
+        || artifact.path.contains("..")
+        || artifact.path.contains(['\\', '\0'])
+        || artifact.path.starts_with('/')
+        || is_windows_drive_path(&artifact.path)
+    {
         return Err(LoaderError::Validation(format!(
             "library {name} has an unsafe artifact path: {}",
             artifact.path
@@ -260,6 +271,12 @@ fn validate_artifact(name: &str, artifact: &Artifact, allow_insecure: bool) -> R
         ))
     })?;
     Ok(())
+}
+
+/// `true` for a Windows drive path (`C:/...` or `C:...`).
+fn is_windows_drive_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
 /// Download URLs must be HTTPS; `http://` loopback URLs are only
@@ -503,6 +520,40 @@ mod tests {
         let text = include_str!("../../../tests/fixtures/loaders/forge-version-1.20.1-47.2.0.json");
         let profile = parse_loader_profile(text, false).unwrap();
         assert!(profile.tweakers.is_empty());
+    }
+
+    #[test]
+    fn absolute_artifact_path_is_rejected() {
+        // D-1: `..` was already rejected, but an absolute path
+        // or a backslash separator was not — and `Path::join`
+        // with an absolute path discards the libraries root at
+        // install time.
+        for bad in [
+            "/tmp/evil.jar",
+            "C:\\evil.jar",
+            "C:/evil.jar",
+            "a\\b\\c.jar",
+        ] {
+            let text = serde_json::to_string(&serde_json::json!({
+                "id": "x",
+                "inheritsFrom": "1.21.1",
+                "mainClass": "Main",
+                "libraries": [{
+                    "name": "a:b:1",
+                    "downloads": {"artifact": {
+                        "path": bad,
+                        "sha1": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "size": 1,
+                        "url": "https://example.com/a.jar"
+                    }}
+                }]
+            }))
+            .unwrap();
+            assert!(
+                parse_loader_profile(&text, false).is_err(),
+                "{bad} should be rejected"
+            );
+        }
     }
 
     #[test]

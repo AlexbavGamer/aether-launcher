@@ -213,7 +213,12 @@ pub fn inspect_backup(bytes: &[u8]) -> Result<InspectedBackup> {
         let mut entry = archive.by_index(i).map_err(|e| {
             ModError::InvalidArchive(format!("could not read backup entry {i}: {e}"))
         })?;
-        let name = entry.name().to_string();
+        let name = entry
+            .name()
+            .map_err(|e| {
+                ModError::InvalidArchive(format!("could not read backup entry {i} name: {e}"))
+            })?
+            .to_string();
         let validated = validate_zip_path(&name)?;
         if entry.is_dir() {
             entries.push(validated);
@@ -291,7 +296,12 @@ pub fn extract_backup(bytes: &[u8], dest: &Path) -> Result<Vec<PathBuf>> {
         let mut entry = archive.by_index(i).map_err(|e| {
             ModError::InvalidArchive(format!("could not read backup entry {i}: {e}"))
         })?;
-        let name = entry.name().to_string();
+        let name = entry
+            .name()
+            .map_err(|e| {
+                ModError::InvalidArchive(format!("could not read backup entry {i} name: {e}"))
+            })?
+            .to_string();
         if name == "backup.json" || name == "instance.json" {
             continue;
         }

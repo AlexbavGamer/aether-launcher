@@ -397,7 +397,14 @@ fn inspect_world_zip(bytes: &[u8]) -> Result<String> {
         let entry = archive.by_index(i).map_err(|e| {
             ModError::InvalidArchive(format!("could not read world archive entry {i}: {e}"))
         })?;
-        let name = entry.name().to_string();
+        let name = entry
+            .name()
+            .map_err(|e| {
+                ModError::InvalidArchive(format!(
+                    "could not read world archive entry {i} name: {e}"
+                ))
+            })?
+            .to_string();
         validate_zip_path(&name)?;
         if entry.is_dir() {
             continue;
@@ -454,7 +461,14 @@ fn extract_world_zip(bytes: &[u8], dest: &Path) -> Result<()> {
         let mut entry = archive.by_index(i).map_err(|e| {
             ModError::InvalidArchive(format!("could not read world archive entry {i}: {e}"))
         })?;
-        let name = entry.name().to_string();
+        let name = entry
+            .name()
+            .map_err(|e| {
+                ModError::InvalidArchive(format!(
+                    "could not read world archive entry {i} name: {e}"
+                ))
+            })?
+            .to_string();
         let relative = validate_zip_path(&name)?;
         if entry.is_dir() || is_symlink(&entry) {
             continue;

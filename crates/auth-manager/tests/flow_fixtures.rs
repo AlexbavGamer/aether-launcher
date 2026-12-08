@@ -104,10 +104,18 @@ fn respond_for(
 }
 
 /// A minimal HTTP/1.1 fixture server on a loopback port.
-/// Returns the base URL and the bodies of every request the
+/// Returns the base URL, the bodies of every request the
 /// fixture token endpoint received (so tests can assert the code
-/// exchange sent the loopback redirect URI).
-async fn spawn_server(scenario: Scenario) -> (String, Arc<Mutex<Vec<String>>>) {
+/// exchange sent the loopback redirect URI) and the headers of
+/// every request, as `(path, headers)` pairs (so tests can
+/// assert the Xbox calls sent `x-xbl-contract-version: 1`).
+async fn spawn_server(
+    scenario: Scenario,
+) -> (
+    String,
+    Arc<Mutex<Vec<String>>>,
+    Arc<Mutex<Vec<(String, String)>>>,
+) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     // Counts profile calls so a scenario can answer differently
@@ -115,6 +123,8 @@ async fn spawn_server(scenario: Scenario) -> (String, Arc<Mutex<Vec<String>>>) {
     let profile_hits = Arc::new(AtomicUsize::new(0));
     let token_bodies = Arc::new(Mutex::new(Vec::new()));
     let token_bodies_out = Arc::clone(&token_bodies);
+    let request_headers = Arc::new(Mutex::new(Vec::new()));
+    let request_headers_out = Arc::clone(&request_headers);
     tokio::spawn(async move {
         loop {
             let Ok((mut socket, _)) = listener.accept().await else {
@@ -122,6 +132,7 @@ async fn spawn_server(scenario: Scenario) -> (String, Arc<Mutex<Vec<String>>>) {
             };
             let profile_hits = Arc::clone(&profile_hits);
             let token_bodies = Arc::clone(&token_bodies);
+            let request_headers = Arc::clone(&request_headers);
             tokio::spawn(async move {
                 let mut buf = Vec::new();
                 let mut chunk = [0u8; 4096];
@@ -158,6 +169,7 @@ async fn spawn_server(scenario: Scenario) -> (String, Arc<Mutex<Vec<String>>>) {
                     })
                     .unwrap_or(0);
                 let header_end = text.find("\r\n\r\n").map(|i| i + 4).unwrap_or(text.len());
+                let headers = text[..header_end].to_string();
                 let mut body = text[header_end..].to_string();
                 while body.len() < content_length {
                     let Ok(n) = socket.read(&mut chunk).await else {
@@ -171,6 +183,10 @@ async fn spawn_server(scenario: Scenario) -> (String, Arc<Mutex<Vec<String>>>) {
                 if path == "/token" {
                     token_bodies.lock().unwrap().push(body.clone());
                 }
+                request_headers
+                    .lock()
+                    .unwrap()
+                    .push((path.clone(), headers));
                 let (status, payload) = respond_for(scenario, &path, &body, &profile_hits);
                 let reason = if status == 200 {
                     "OK"
@@ -192,6 +208,7 @@ async fn spawn_server(scenario: Scenario) -> (String, Arc<Mutex<Vec<String>>>) {
     (
         format!("http://127.0.0.1:{}", addr.port()),
         token_bodies_out,
+        request_headers_out,
     )
 }
 
@@ -259,7 +276,7 @@ async fn begin_and_callback(manager: &AccountManager) -> LoginStart {
 
 #[tokio::test]
 async fn full_login_flow_stores_account_and_tokens() {
-    let (base, token_bodies) = spawn_server(Scenario::Success).await;
+    let (base, token_bodies, request_headers) = spawn_server(Scenario::Success).await;
     let (manager, store) = manager_for(&base);
     let start = begin_and_callback(&manager).await;
     let account = manager.finish_login().await.unwrap();
@@ -287,6 +304,25 @@ async fn full_login_flow_stores_account_and_tokens() {
         !exchange.contains("nativeclient"),
         "the exchange must not use the legacy redirect: {exchange}"
     );
+    // Both Xbox calls sent the documented contract-version
+    // header (AU-5a): Microsoft Learn documents
+    // `x-xbl-contract-version: 1` on `user/authenticate` and
+    // `xsts/authorize`.
+    for endpoint in ["/xbox", "/xsts"] {
+        let headers = {
+            let seen = request_headers.lock().unwrap();
+            seen.iter()
+                .find(|(path, _)| path == endpoint)
+                .map(|(_, headers)| headers.clone())
+                .unwrap_or_default()
+        };
+        assert!(
+            headers
+                .to_ascii_lowercase()
+                .contains("x-xbl-contract-version: 1"),
+            "{endpoint} must send x-xbl-contract-version: 1: {headers}"
+        );
+    }
     assert_eq!(
         account.minecraft_uuid.to_string(),
         "069a79f4-44e9-4726-a5be-fca90e38aaf5"
@@ -334,20 +370,27 @@ async fn full_login_flow_stores_account_and_tokens() {
 
 #[tokio::test]
 async fn xsts_xerr_is_explained() {
-    let (base, _token_bodies) = spawn_server(Scenario::XErr).await;
+    let (base, _token_bodies, _request_headers) = spawn_server(Scenario::XErr).await;
     let (manager, _store) = manager_for(&base);
     let _start = begin_and_callback(&manager).await;
     let err = manager.finish_login().await.unwrap_err();
     assert!(
-        err.to_string().contains("no Xbox Live account"),
+        err.to_string().contains("não tem uma conta do Xbox Live"),
         "unexpected error: {err}"
+    );
+    // AU-5d: the XErr body also carries a `Redirect` to the page
+    // that fixes the problem (signup.live.com for 6233) — it
+    // must reach the user as an action, not be dropped.
+    assert!(
+        err.to_string().contains("https://signup.live.com/signup"),
+        "the XSTS redirect must be shown to the user: {err}"
     );
     assert!(manager.list_accounts().await.is_empty());
 }
 
 #[tokio::test]
 async fn minecraft_403_is_not_approved_not_a_bug() {
-    let (base, _token_bodies) = spawn_server(Scenario::NotApproved).await;
+    let (base, _token_bodies, _request_headers) = spawn_server(Scenario::NotApproved).await;
     let (manager, _store) = manager_for(&base);
     let _start = begin_and_callback(&manager).await;
     let err = manager.finish_login().await.unwrap_err();
@@ -361,7 +404,7 @@ async fn minecraft_403_is_not_approved_not_a_bug() {
 
 #[tokio::test]
 async fn profile_404_means_no_game() {
-    let (base, _token_bodies) = spawn_server(Scenario::NoGame).await;
+    let (base, _token_bodies, _request_headers) = spawn_server(Scenario::NoGame).await;
     let (manager, _store) = manager_for(&base);
     let _start = begin_and_callback(&manager).await;
     let err = manager.finish_login().await.unwrap_err();
@@ -373,7 +416,7 @@ async fn profile_404_means_no_game() {
 
 #[tokio::test]
 async fn refresh_rotates_tokens_and_updates_session() {
-    let (base, _token_bodies) = spawn_server(Scenario::Refresh).await;
+    let (base, _token_bodies, _request_headers) = spawn_server(Scenario::Refresh).await;
     let (manager, store) = manager_for(&base);
     let _start = begin_and_callback(&manager).await;
     let account = manager.finish_login().await.unwrap();
@@ -395,7 +438,7 @@ async fn refresh_rotates_tokens_and_updates_session() {
 
 #[tokio::test]
 async fn refresh_without_rotated_token_keeps_old_token() {
-    let (base, _token_bodies) = spawn_server(Scenario::RefreshNoRotation).await;
+    let (base, _token_bodies, _request_headers) = spawn_server(Scenario::RefreshNoRotation).await;
     let (manager, store) = manager_for(&base);
     let _start = begin_and_callback(&manager).await;
     let account = manager.finish_login().await.unwrap();
@@ -418,12 +461,12 @@ async fn refresh_without_rotated_token_keeps_old_token() {
 
 #[tokio::test]
 async fn xsts_uhs_mismatch_is_rejected() {
-    let (base, _token_bodies) = spawn_server(Scenario::UhsMismatch).await;
+    let (base, _token_bodies, _request_headers) = spawn_server(Scenario::UhsMismatch).await;
     let (manager, _store) = manager_for(&base);
     let _start = begin_and_callback(&manager).await;
     let err = manager.finish_login().await.unwrap_err();
     assert!(
-        err.to_string().contains("different user hashes"),
+        err.to_string().contains("hashes de usuário diferentes"),
         "unexpected error: {err}"
     );
     assert!(manager.list_accounts().await.is_empty());
@@ -431,7 +474,8 @@ async fn xsts_uhs_mismatch_is_rejected() {
 
 #[tokio::test]
 async fn refresh_to_a_different_account_is_rejected() {
-    let (base, _token_bodies) = spawn_server(Scenario::RefreshDifferentAccount).await;
+    let (base, _token_bodies, _request_headers) =
+        spawn_server(Scenario::RefreshDifferentAccount).await;
     let (manager, store) = manager_for(&base);
     let _start = begin_and_callback(&manager).await;
     let account = manager.finish_login().await.unwrap();
@@ -464,7 +508,7 @@ async fn refresh_to_a_different_account_is_rejected() {
 
 #[tokio::test]
 async fn finish_without_begin_fails() {
-    let (base, _token_bodies) = spawn_server(Scenario::Success).await;
+    let (base, _token_bodies, _request_headers) = spawn_server(Scenario::Success).await;
     let (manager, _store) = manager_for(&base);
     let err = manager.finish_login().await.unwrap_err();
     assert!(matches!(err, AuthError::NoPendingLogin));
@@ -472,7 +516,7 @@ async fn finish_without_begin_fails() {
 
 #[tokio::test]
 async fn callback_without_state_is_ignored_then_cancel() {
-    let (base, _token_bodies) = spawn_server(Scenario::Success).await;
+    let (base, _token_bodies, _request_headers) = spawn_server(Scenario::Success).await;
     let (manager, _store) = manager_for(&base);
     let start = manager.begin_login().await.unwrap();
     let for_task = Arc::clone(&manager);
@@ -490,7 +534,7 @@ async fn callback_without_state_is_ignored_then_cancel() {
 
 #[tokio::test]
 async fn callback_with_wrong_state_is_ignored_then_cancel() {
-    let (base, _token_bodies) = spawn_server(Scenario::Success).await;
+    let (base, _token_bodies, _request_headers) = spawn_server(Scenario::Success).await;
     let (manager, _store) = manager_for(&base);
     let start = manager.begin_login().await.unwrap();
     let for_task = Arc::clone(&manager);
@@ -511,7 +555,7 @@ async fn callback_with_wrong_state_is_ignored_then_cancel() {
 
 #[tokio::test]
 async fn second_begin_cancels_first_login() {
-    let (base, _token_bodies) = spawn_server(Scenario::Success).await;
+    let (base, _token_bodies, _request_headers) = spawn_server(Scenario::Success).await;
     let (manager, _store) = manager_for(&base);
     let first = manager.begin_login().await.unwrap();
     // A second login gets a fresh port and `state` — and the

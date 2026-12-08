@@ -36,8 +36,9 @@ use tracing::info;
 pub use error::{ModpackError, Result};
 pub use export::{ExportOutcome, build_curseforge_export, build_modrinth_export};
 pub use manifest::{
-    ATLAUNCHER_DOWNLOAD_BASE, ModpackFileRef, ModpackFormat, ParsedModpack,
-    parse_atlauncher_configs, parse_ftb_version, parse_manifest, parse_technic_build,
+    ATLAUNCHER_DOWNLOAD_BASE, ModpackFileRef, ModpackFormat, ParsedModpack, TechnicZipLoader,
+    parse_atlauncher_configs, parse_forge_install_profile, parse_ftb_version, parse_manifest,
+    parse_technic_build, parse_technic_version_json,
 };
 pub use model::{
     InstallArchive, InstallPlan, ModpackFile, ModpackProvider, ModpackSummary, ModpackVersion,
@@ -56,9 +57,10 @@ pub use share::{
     parsed_modpack_from_share_code, share_link, write_share_overrides,
 };
 pub use zip::{
-    InspectedArchive, MAX_PROFILE_IMAGE_BYTES, PROFILE_IMAGE_DIR, PROFILE_IMAGE_EXTENSIONS,
+    InspectedArchive, MAX_PROFILE_IMAGE_BYTES, MAX_TECHNIC_JSON_BYTES,
+    MAX_TECHNIC_MODPACK_JAR_BYTES, PROFILE_IMAGE_DIR, PROFILE_IMAGE_EXTENSIONS, TechnicZipInfo,
     extract_archive_file, extract_overrides, extract_overrides_file, extract_profile_image_file,
-    inspect_archive, inspect_archive_file, is_profile_image_extension,
+    inspect_archive, inspect_archive_file, inspect_technic_zip_file, is_profile_image_extension,
 };
 
 /// Registry of modpack providers. Holds one client per provider

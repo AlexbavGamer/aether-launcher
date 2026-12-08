@@ -555,9 +555,17 @@ pub fn validate_relative_path(path: &str) -> Option<String> {
     if normalized.is_empty()
         || normalized.starts_with('/')
         || normalized.contains('\0')
-        || normalized
-            .split('/')
-            .any(|seg| seg.is_empty() || seg == ".." || seg == ".")
+        || normalized.split('/').any(|seg| {
+            // Windows strips trailing spaces and dots from
+            // every path component (`.. ` and `.. .` both
+            // become `..` there), so a segment that *trims*
+            // to ``, `.` or `..` is a traversal on Windows
+            // even though it looks harmless here. A trailing
+            // dot on a real name (`config.`) is harmless and
+            // stays allowed.
+            let trimmed = seg.trim_end_matches([' ', '.']);
+            trimmed.is_empty() || trimmed == ".." || trimmed == "." || is_windows_reserved_name(seg)
+        })
     {
         return None;
     }
@@ -567,6 +575,43 @@ pub fn validate_relative_path(path: &str) -> Option<String> {
         return None;
     }
     Some(normalized)
+}
+
+/// Windows reserved device names (`CON`, `PRN`, `AUX`, `NUL`,
+/// `COM1`–`COM9`, `LPT1`–`LPT9`, any extension, any case): a
+/// component with one of these names does not name a file on
+/// Windows — `NUL` silently discards writes, `CON` writes to
+/// the console. Reject them so a path that validates here
+/// also names a real file there. (`COM10`/`LPT10` and names
+/// like `console` are not reserved and stay allowed.)
+fn is_windows_reserved_name(segment: &str) -> bool {
+    let stem = segment.split('.').next().unwrap_or("");
+    let stem = stem.trim_end_matches([' ', '.']);
+    matches!(
+        stem.to_ascii_lowercase().as_str(),
+        "con"
+            | "prn"
+            | "aux"
+            | "nul"
+            | "com1"
+            | "com2"
+            | "com3"
+            | "com4"
+            | "com5"
+            | "com6"
+            | "com7"
+            | "com8"
+            | "com9"
+            | "lpt1"
+            | "lpt2"
+            | "lpt3"
+            | "lpt4"
+            | "lpt5"
+            | "lpt6"
+            | "lpt7"
+            | "lpt8"
+            | "lpt9"
+    )
 }
 
 fn is_sha1(value: &str) -> bool {
@@ -1002,6 +1047,175 @@ pub fn parse_technic_build(text: &str, pack_name: &str, version: &str) -> Result
     })
 }
 
+// ----------------------------------------------------------------
+// Technic single-zip packs (`bin/modpack.jar` / `bin/version.json`)
+// ----------------------------------------------------------------
+
+/// Loader evidence found inside a Technic single-zip pack (see
+/// `crate::zip::inspect_technic_zip_file`). The pack's Platform
+/// object carries no loader at all, so the zip itself is the
+/// only source:
+///
+/// - `bin/modpack.jar` is the Forge jar (universal ≤1.12.2,
+///   installer 1.13+), so its presence means Forge — but a
+///   universal jar's manifest carries no version, so `version`
+///   is `None` there and only the installer jar's
+///   `install_profile.json` states one;
+/// - `bin/version.json` is the Fabric case (per the Solder
+///   docs): a version document whose `id` names the loader,
+///   with the `mainClass` and `arguments` the launch needs.
+///
+/// A `version` of `None` is honest, not a default: no loader
+/// version is ever invented from the Minecraft version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TechnicZipLoader {
+    pub kind: LoaderType,
+    /// Loader version when the zip states one.
+    pub version: Option<String>,
+    /// Main class from `bin/version.json`, when present.
+    pub main_class: Option<String>,
+    /// Plain (unruled) game arguments from `bin/version.json`.
+    pub game_args: Vec<String>,
+    /// Plain (unruled) JVM arguments from `bin/version.json`.
+    pub jvm_args: Vec<String>,
+}
+
+impl TechnicZipLoader {
+    /// The installable loader, when the version is known.
+    /// `None` when only the loader kind is known (a Forge
+    /// universal jar): the importer must not install a guessed
+    /// version.
+    pub fn as_loader(&self) -> Option<Loader> {
+        self.version.clone().map(|version| Loader {
+            kind: self.kind,
+            version,
+        })
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct TechnicVersionJson {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default, rename = "mainClass")]
+    main_class: Option<String>,
+    #[serde(default)]
+    arguments: Option<TechnicVersionArguments>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TechnicVersionArguments {
+    #[serde(default)]
+    game: Vec<TechnicVersionArgument>,
+    #[serde(default)]
+    jvm: Vec<TechnicVersionArgument>,
+}
+
+/// A version-JSON argument: either a plain string or a ruled
+/// object (rules are feature-guarded and never apply here, so
+/// only plain strings are kept — the same rule the launch
+/// engine applies to version arguments).
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum TechnicVersionArgument {
+    Plain(String),
+    // The ruled object is accepted (so untagged deserialization
+    // does not fail on it) but its content is never kept:
+    // `IgnoredAny` consumes it without storing anything.
+    Ruled(serde::de::IgnoredAny),
+}
+
+/// Parse a `bin/version.json` from a Technic single-zip pack
+/// into loader evidence. The `id` names the loader:
+///
+/// - `fabric-loader-<version>-<mc>` → Fabric `<version>`;
+/// - `quilt-loader-<version>-<mc>` → Quilt `<version>`;
+/// - `<mc>-forge-<version>` → Forge `<version>`;
+/// - `<mc>-neoforge-<version>` → NeoForge `<version>`.
+///
+/// Anything else (an id that names no loader Stratus can
+/// install, or a missing/empty id) is `None` — the pack then
+/// has no identifiable loader.
+pub fn parse_technic_version_json(text: &str) -> Option<TechnicZipLoader> {
+    let doc: TechnicVersionJson = serde_json::from_str(text).ok()?;
+    let id = doc.id.as_deref().unwrap_or("").trim();
+    if id.is_empty() {
+        return None;
+    }
+    let (kind, version) = loader_from_version_json_id(id)?;
+    let plain = |args: &[TechnicVersionArgument]| {
+        args.iter()
+            .filter_map(|a| match a {
+                TechnicVersionArgument::Plain(s) => Some(s.clone()),
+                TechnicVersionArgument::Ruled(_) => None,
+            })
+            .collect()
+    };
+    let (game_args, jvm_args) = match &doc.arguments {
+        Some(arguments) => (plain(&arguments.game), plain(&arguments.jvm)),
+        None => (Vec::new(), Vec::new()),
+    };
+    Some(TechnicZipLoader {
+        kind,
+        version: Some(version),
+        main_class: doc.main_class.filter(|c| !c.trim().is_empty()),
+        game_args,
+        jvm_args,
+    })
+}
+
+/// Split a version-JSON `id` into a loader kind + version.
+/// Returns `None` when the id names no loader (or the version
+/// / Minecraft part is missing or invalid).
+fn loader_from_version_json_id(id: &str) -> Option<(LoaderType, String)> {
+    for (prefix, kind) in [
+        ("fabric-loader-", LoaderType::Fabric),
+        ("quilt-loader-", LoaderType::Quilt),
+    ] {
+        if let Some(rest) = id.strip_prefix(prefix) {
+            // `<loader-version>-<mc>`: the Minecraft version
+            // is the last segment.
+            let (version, mc) = rest.rsplit_once('-')?;
+            if version.is_empty() || !is_valid_game_version(mc) {
+                return None;
+            }
+            return Some((kind, version.to_string()));
+        }
+    }
+    for (infix, kind) in [
+        ("-forge-", LoaderType::Forge),
+        ("-neoforge-", LoaderType::NeoForge),
+    ] {
+        if let Some((mc, version)) = id.split_once(infix)
+            && is_valid_game_version(mc)
+            && !version.trim().is_empty()
+        {
+            return Some((kind, version.trim().to_string()));
+        }
+    }
+    None
+}
+
+/// Parse a Forge installer jar's `install_profile.json` into a
+/// loader. The profile's `version` is the full version id,
+/// e.g. `1.20.1-forge-47.2.0`; the Forge version is the part
+/// after `-forge-`. A profile without a Forge version id is
+/// `None`.
+pub fn parse_forge_install_profile(text: &str) -> Option<Loader> {
+    #[derive(Debug, Deserialize)]
+    struct InstallProfile {
+        #[serde(default)]
+        version: Option<String>,
+    }
+    let profile: InstallProfile = serde_json::from_str(text).ok()?;
+    let id = profile.version.as_deref().unwrap_or("").trim();
+    let (kind, version) = loader_from_version_json_id(id)?;
+    if kind != LoaderType::Forge {
+        return None;
+    }
+    Some(Loader { kind, version })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1141,6 +1355,48 @@ mod tests {
         assert_eq!(validate_relative_path("C:/evil"), None);
         assert_eq!(validate_relative_path("mods//dup"), None);
         assert_eq!(validate_relative_path(""), None);
+        // Windows strips trailing spaces and dots from every
+        // path component, so `.. ` and `.. .` are `..` there:
+        // they must be rejected here, not only literal `..`.
+        for bad in [
+            "mods/.. /evil.jar",
+            "mods/.. /.. /evil.jar",
+            "mods/.. ./evil.jar",
+            "mods/.../evil.jar",
+            "mods/. /evil.jar",
+            "mods/ /evil.jar",
+            "config/.. /evil.toml",
+        ] {
+            assert_eq!(validate_relative_path(bad), None, "{bad} must be rejected");
+        }
+        // Windows reserved device names (any case, any
+        // extension) never name a real file there.
+        for bad in [
+            "mods/nul.jar",
+            "mods/NUL.jar",
+            "mods/con.jar",
+            "mods/CON.toml",
+            "mods/aux.txt",
+            "mods/com1.jar",
+            "mods/lpt9.jar",
+        ] {
+            assert_eq!(validate_relative_path(bad), None, "{bad} must be rejected");
+        }
+        // Near-misses stay allowed: a trailing dot on a real
+        // name, `COM10`/`LPT10`, and names that merely contain
+        // a reserved word.
+        for good in [
+            "mods/jei.",
+            "mods/com10.jar",
+            "mods/lpt10.jar",
+            "mods/console.jar",
+            "mods/nulled.jar",
+        ] {
+            assert!(
+                validate_relative_path(good).is_some(),
+                "{good} must be accepted"
+            );
+        }
     }
 
     // Fixtures mirror the live shapes (field names and values
@@ -1286,5 +1542,71 @@ mod tests {
             Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
         );
         assert!(parsed.files[0].sha1.is_none());
+    }
+
+    #[test]
+    fn technic_version_json_ids() {
+        // Fabric (the Solder-documented `bin/version.json`
+        // case): loader + main class + plain arguments; ruled
+        // arguments are dropped.
+        let fabric = parse_technic_version_json(
+            r#"{"id":"fabric-loader-0.16.9-1.21.1","mainClass":"net.fabricmc.loader.impl.launch.knot.KnotClient",
+                "arguments":{"game":["--quickPlayMultiplayer","localhost:25565"],"jvm":["-Dfabric.log.level=info", {"rules":[{"action":"allow"}],"value":"-Xmx2G"}]}}"#,
+        )
+        .expect("fabric version.json");
+        assert_eq!(fabric.kind, LoaderType::Fabric);
+        assert_eq!(fabric.version.as_deref(), Some("0.16.9"));
+        assert_eq!(
+            fabric.main_class.as_deref(),
+            Some("net.fabricmc.loader.impl.launch.knot.KnotClient")
+        );
+        assert_eq!(
+            fabric.game_args,
+            vec!["--quickPlayMultiplayer", "localhost:25565"]
+        );
+        assert_eq!(fabric.jvm_args, vec!["-Dfabric.log.level=info"]);
+        assert_eq!(
+            fabric.as_loader(),
+            Some(Loader {
+                kind: LoaderType::Fabric,
+                version: "0.16.9".to_string()
+            })
+        );
+        // Forge / NeoForge version ids.
+        let forge = parse_technic_version_json(r#"{"id":"1.20.1-forge-47.2.0"}"#)
+            .expect("forge version.json");
+        assert_eq!(forge.kind, LoaderType::Forge);
+        assert_eq!(forge.version.as_deref(), Some("47.2.0"));
+        let neoforge = parse_technic_version_json(r#"{"id":"1.21.1-neoforge-21.1.133"}"#)
+            .expect("neoforge version.json");
+        assert_eq!(neoforge.kind, LoaderType::NeoForge);
+        assert_eq!(neoforge.version.as_deref(), Some("21.1.133"));
+        // No loader in the id, or no id at all: no evidence.
+        assert!(parse_technic_version_json(r#"{"id":"1.21.1"}"#).is_none());
+        assert!(
+            parse_technic_version_json(r#"{"mainClass":"net.minecraft.client.main.Main"}"#)
+                .is_none()
+        );
+        assert!(parse_technic_version_json("not json").is_none());
+    }
+
+    #[test]
+    fn forge_install_profile_versions() {
+        // Real installer shape (verified against Forge
+        // 1.20.1-47.2.0): `version` is the full version id.
+        let loader = parse_forge_install_profile(
+            r#"{"spec":1,"profile":"forge","version":"1.20.1-forge-47.2.0","minecraft":"1.20.1"}"#,
+        )
+        .expect("forge install profile");
+        assert_eq!(
+            loader,
+            Loader {
+                kind: LoaderType::Forge,
+                version: "47.2.0".to_string()
+            }
+        );
+        assert!(parse_forge_install_profile(r#"{"version":"1.21.1"}"#).is_none());
+        assert!(parse_forge_install_profile(r#"{}"#).is_none());
+        assert!(parse_forge_install_profile("not json").is_none());
     }
 }

@@ -31,6 +31,7 @@ use download_manager::{DownloadManager, DownloadProgress, DownloadRequest};
 use launcher_core::Platform;
 use liblzma::read::XzDecoder;
 use reqwest::StatusCode;
+use reqwest::redirect::Policy;
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 use tracing::{info, warn};
@@ -106,6 +107,32 @@ pub fn java_executable_path(runtime_dir: &Path) -> PathBuf {
     }
 }
 
+/// Redirect policy: never follow a redirect to a non-HTTPS URL.
+/// The default reqwest policy follows up to 10 redirects,
+/// including https→http downgrades; the SHA-1 check mitigates
+/// that for hashed manifests, but not for the index itself.
+/// With `allow_insecure`, an `http://` loopback redirect is
+/// still followed so local fixture servers keep working in
+/// tests.
+fn redirect_policy(allow_insecure: bool) -> Policy {
+    Policy::custom(move |attempt| {
+        let url = attempt.url();
+        if url.scheme() == "https" {
+            return attempt.follow();
+        }
+        if allow_insecure
+            && url.scheme() == "http"
+            && matches!(
+                url.host_str(),
+                Some("127.0.0.1") | Some("localhost") | Some("[::1]")
+            )
+        {
+            return attempt.follow();
+        }
+        attempt.stop()
+    })
+}
+
 /// Downloads Mojang Java runtimes and tracks installed ones.
 #[derive(Debug, Clone)]
 pub struct JavaRuntimeManager {
@@ -144,9 +171,17 @@ impl JavaRuntimeManager {
         allow_insecure: bool,
         downloads: DownloadManager,
     ) -> Self {
+        // D-2: never follow a redirect to a non-HTTPS URL — the
+        // reqwest default follows https→http downgrades, and the
+        // runtime index (the root of trust for every manifest
+        // hash below) is itself unhashed. Same policy as the
+        // download/version/loader clients; `allow_insecure` still
+        // permits `http://` loopback redirects so local fixture
+        // servers keep working in tests.
         let client = reqwest::Client::builder()
             .user_agent("StratusLauncher/0.1.0")
             .timeout(Duration::from_secs(30))
+            .redirect(redirect_policy(allow_insecure))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         Self {
@@ -199,7 +234,7 @@ impl JavaRuntimeManager {
 
     async fn get_bytes(&self, url: &str) -> Result<Vec<u8>> {
         self.check_url(url)?;
-        let response =
+        let mut response =
             self.client
                 .get(url)
                 .send()
@@ -221,19 +256,33 @@ impl JavaRuntimeManager {
                 status: status.as_u16(),
             });
         }
-        let bytes = response
-            .bytes()
+        // D-3: read the body in chunks with a hard cap instead of
+        // `response.bytes()`: an unbounded body would be fully
+        // buffered in memory before anyone checked its size.
+        if let Some(len) = response.content_length() {
+            if len > MAX_JSON_BYTES as u64 {
+                return Err(JavaRuntimeError::Parse(format!(
+                    "response from {url} exceeds the {MAX_JSON_BYTES} byte limit"
+                )));
+            }
+        }
+        let mut body: Vec<u8> = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
             .await
             .map_err(|e| JavaRuntimeError::Network {
                 url: url.to_string(),
                 message: e.to_string(),
-            })?;
-        if bytes.len() > MAX_JSON_BYTES {
-            return Err(JavaRuntimeError::Parse(format!(
-                "response from {url} exceeds the {MAX_JSON_BYTES} byte limit"
-            )));
+            })?
+        {
+            if body.len() + chunk.len() > MAX_JSON_BYTES {
+                return Err(JavaRuntimeError::Parse(format!(
+                    "response from {url} exceeds the {MAX_JSON_BYTES} byte limit"
+                )));
+            }
+            body.extend_from_slice(&chunk);
         }
-        Ok(bytes.to_vec())
+        Ok(body)
     }
 
     /// Fetch the runtime index. A fresh cache is returned without
@@ -928,6 +977,161 @@ mod tests {
         let dest2 = dir.join("out2.bin");
         assert!(decompress_lzma(&src, &dest2, 4, 1024).is_err());
         assert!(!dest2.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Tiny HTTP server for the `get_bytes` tests: serves a
+    /// fixed raw response per path.
+    struct TestServer {
+        base_url: String,
+        routes: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>>,
+    }
+
+    impl TestServer {
+        async fn start() -> Self {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            use tokio::net::TcpListener;
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let routes = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::<
+                String,
+                Vec<u8>,
+            >::new()));
+            let r = routes.clone();
+            tokio::spawn(async move {
+                loop {
+                    let Ok((mut socket, _)) = listener.accept().await else {
+                        return;
+                    };
+                    let r = r.clone();
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 8192];
+                        let Ok(n) = socket.read(&mut buf).await else {
+                            return;
+                        };
+                        let request = String::from_utf8_lossy(&buf[..n]).to_string();
+                        let path = request.split_whitespace().nth(1).unwrap_or("/").to_string();
+                        let response = r
+                            .lock()
+                            .unwrap()
+                            .get(&path)
+                            .cloned()
+                            .unwrap_or_else(|| {
+                                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+                            });
+                        let _ = socket.write_all(&response).await;
+                    });
+                }
+            });
+            Self {
+                base_url: format!("http://127.0.0.1:{}", addr.port()),
+                routes,
+            }
+        }
+
+        fn serve(&self, path: &str, response: Vec<u8>) {
+            self.routes
+                .lock()
+                .unwrap()
+                .insert(path.to_string(), response);
+        }
+    }
+
+    fn test_manager(name: &str, server: &TestServer) -> (PathBuf, JavaRuntimeManager) {
+        let dir = std::env::temp_dir().join(format!("stratus-java-runtime-test-{name}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let manager = JavaRuntimeManager::with_index_url(
+            dir.clone(),
+            format!("{}/index.json", server.base_url),
+            true,
+        );
+        (dir, manager)
+    }
+
+    #[tokio::test]
+    async fn get_bytes_follows_loopback_redirect_but_not_http_downgrade() {
+        // D-2: the index client must follow a loopback `http://`
+        // redirect in tests, but never a redirect to a non-HTTPS
+        // (non-loopback) URL — a downgrade would let a tampered
+        // index through, and the index is the unhashed root of
+        // trust for every manifest hash.
+        let server = TestServer::start().await;
+        server.serve(
+            "/real",
+            b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nreal".to_vec(),
+        );
+        server.serve(
+            "/redir",
+            format!(
+                "HTTP/1.1 302 Found\r\nLocation: {}/real\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                server.base_url
+            )
+            .into_bytes(),
+        );
+        server.serve(
+            "/evil",
+            b"HTTP/1.1 302 Found\r\nLocation: http://example.com/x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+        );
+        let (dir, manager) = test_manager("redirect", &server);
+        let bytes = manager
+            .get_bytes(&format!("{}/redir", server.base_url))
+            .await
+            .unwrap();
+        assert_eq!(bytes, b"real");
+        let err = manager
+            .get_bytes(&format!("{}/evil", server.base_url))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, JavaRuntimeError::Http { status: 302, .. }),
+            "a redirect to plain http must be stopped, not followed: {err}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn get_bytes_rejects_oversize_content_length() {
+        // D-3: a response that announces more than
+        // MAX_JSON_BYTES fails fast, before any body is read.
+        let server = TestServer::start().await;
+        let mut response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            MAX_JSON_BYTES + 1
+        )
+        .into_bytes();
+        response.extend_from_slice(b"tiny");
+        server.serve("/big", response);
+        let (dir, manager) = test_manager("oversize-len", &server);
+        let err = manager
+            .get_bytes(&format!("{}/big", server.base_url))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, JavaRuntimeError::Parse(_)),
+            "unexpected error: {err}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn get_bytes_aborts_oversize_stream() {
+        // D-3: with no Content-Length, the stream itself must
+        // abort as soon as it grows past MAX_JSON_BYTES — the
+        // old `response.bytes()` buffered the whole body first.
+        let server = TestServer::start().await;
+        let mut response = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".to_vec();
+        response.resize(response.len() + MAX_JSON_BYTES + 1024, b'x');
+        server.serve("/stream", response);
+        let (dir, manager) = test_manager("oversize-stream", &server);
+        let err = manager
+            .get_bytes(&format!("{}/stream", server.base_url))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, JavaRuntimeError::Parse(_)),
+            "unexpected error: {err}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

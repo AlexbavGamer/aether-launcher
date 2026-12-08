@@ -288,6 +288,7 @@
   "instances.status_not_installed": "Non installée",
   "jobs.cancel": "Annuler",
   "jobs.cancel_download_aria": "Annuler le téléchargement",
+  "jobs.cancel_error": "Impossible d'annuler : {error}",
   "jobs.created_at": "Créé le {date}",
   "jobs.downloading": "Téléchargement : {label}",
   "jobs.eta_hours": "~{hours} h {minutes} min restantes",

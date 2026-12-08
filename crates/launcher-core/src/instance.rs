@@ -286,7 +286,14 @@ fn is_false(value: &bool) -> bool {
 /// - `-Xrunjdwp`, `-Xdebug` — open a JDWP debug agent;
 /// - `-XX:OnError`, `-XX:OnOutOfMemoryError` — run an arbitrary
 ///   command on JVM failure;
-/// - `-Djava.library.path` — redirect native library loading.
+/// - `-Djava.library.path`, `-Dorg.lwjgl.librarypath`,
+///   `-Djna.library.path` — redirect native library loading
+///   (LWJGL 3 resolves its natives from `org.lwjgl.librarypath`,
+///   JNA from `jna.library.path` — the same hole as
+///   `java.library.path`, just under another name);
+/// - `-Djava.ext.dirs`, `-Djava.endorsed.dirs` — extension
+///   directories whose JARs the JVM loads automatically
+///   (Java 8).
 ///
 /// Everything else passes: `-Xms`/`-Xmx`, `-XX:+UseG1GC`,
 /// `-D...` properties and plain game arguments (`--server`,
@@ -323,8 +330,17 @@ pub fn is_dangerous_launch_argument(arg: &str) -> bool {
     if arg.starts_with("-XX:OnError") || arg.starts_with("-XX:OnOutOfMemoryError") {
         return true;
     }
-    // `-Djava.library.path` redirects native library loading.
-    if name == "-Djava.library.path" {
+    // `-Djava.library.path` redirects native library loading —
+    // and so do the LWJGL 3 / JNA equivalents, and the Java 8
+    // extension directories (whose JARs load automatically).
+    if matches!(
+        name,
+        "-Djava.library.path"
+            | "-Dorg.lwjgl.librarypath"
+            | "-Djna.library.path"
+            | "-Djava.ext.dirs"
+            | "-Djava.endorsed.dirs"
+    ) {
         return true;
     }
     false
@@ -415,6 +431,23 @@ fn is_release_version(version: &str) -> bool {
         .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
 }
 
+/// Validate a loader version string (Fabric/Quilt/Forge/
+/// NeoForge) as published by the loader meta APIs: `0.16.9`,
+/// `47.2.0`, `21.1.133`, `20.2.3-beta`. Only alphanumerics and
+/// `.`/`-`/`_`/`+`, starting with an alphanumeric — the version
+/// is embedded in profile ids (`fabric-loader-<v>-<mc>`,
+/// `neoforge-<v>`) and in meta URLs, so a `/` or `\` would
+/// escape the profile directory (`remove_loader` deletes it)
+/// or change the fetched URL. A version of only dots, or with
+/// a path separator, is never a real loader version.
+pub fn is_valid_loader_version(version: &str) -> bool {
+    let mut chars = version.chars();
+    if !matches!(chars.next(), Some(c) if c.is_ascii_alphanumeric()) {
+        return false;
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -475,6 +508,45 @@ mod tests {
     }
 
     #[test]
+    fn loader_version_validation() {
+        // Real loader versions from the meta APIs.
+        for valid in [
+            "0.16.9",
+            "0.27.1",
+            "47.2.0",
+            "21.1.133",
+            "20.2.3-beta",
+            "10.13.4.1614",
+            "1.0+build",
+            "0.15.4_mixin",
+        ] {
+            assert!(is_valid_loader_version(valid), "{valid} should be valid");
+        }
+        // D-1: a path separator (or a version of only dots)
+        // would escape the profile directory the version is
+        // embedded in — and is never a real loader version.
+        for invalid in [
+            "",
+            ".",
+            "..",
+            "../evil",
+            "../../..",
+            "47.2.0/../../x",
+            "47.2.0\\..\\x",
+            "47.2.0/x",
+            " 47.2.0",
+            "47.2.0 ",
+            "47.2.0!",
+            "47.2.0:1",
+        ] {
+            assert!(
+                !is_valid_loader_version(invalid),
+                "{invalid} should be invalid"
+            );
+        }
+    }
+
+    #[test]
     fn dangerous_launch_arguments_are_detected() {
         // S-2: every code-execution / classpath-hijack vector.
         for dangerous in [
@@ -493,6 +565,10 @@ mod tests {
             "-XX:OnError=touch /tmp/pwned",
             "-XX:OnOutOfMemoryError=killall java",
             "-Djava.library.path=/tmp/evil",
+            "-Dorg.lwjgl.librarypath=/tmp/evil",
+            "-Djna.library.path=/tmp/evil",
+            "-Djava.ext.dirs=/tmp/evil",
+            "-Djava.endorsed.dirs=/tmp/evil",
         ] {
             assert!(
                 is_dangerous_launch_argument(dangerous),

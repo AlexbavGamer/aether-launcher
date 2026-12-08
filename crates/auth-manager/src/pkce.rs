@@ -49,7 +49,7 @@ pub fn build_authorize_url(
     redirect_uri: &str,
 ) -> Result<String> {
     let mut url = Url::parse(&config.authorize_url)
-        .map_err(|e| AuthError::InvalidResponse(format!("invalid authorize URL: {e}")))?;
+        .map_err(|e| AuthError::InvalidResponse(format!("URL de autorização inválida: {e}")))?;
     url.query_pairs_mut()
         .append_pair("client_id", &config.client_id)
         .append_pair("response_type", "code")
@@ -74,7 +74,7 @@ pub fn extract_code_and_state(input: &str) -> Result<(String, Option<String>)> {
     let input = input.trim();
     if input.is_empty() {
         return Err(AuthError::InvalidCode(
-            "no authorization code was received".to_string(),
+            "nenhum código de autorização foi recebido".to_string(),
         ));
     }
     if input.contains("code=") || input.contains("error=") || input.starts_with("http") {
@@ -86,7 +86,7 @@ pub fn extract_code_and_state(input: &str) -> Result<(String, Option<String>)> {
             format!("https://localhost/?{input}")
         };
         let url = Url::parse(&url_text).map_err(|e| {
-            AuthError::InvalidCode(format!("could not parse the redirect URL: {e}"))
+            AuthError::InvalidCode(format!("não foi possível ler a URL de retorno: {e}"))
         })?;
         let mut code: Option<String> = None;
         let mut state: Option<String> = None;
@@ -101,7 +101,7 @@ pub fn extract_code_and_state(input: &str) -> Result<(String, Option<String>)> {
                         .map(|(_, v)| v.into_owned())
                         .unwrap_or_default();
                     return Err(AuthError::InvalidCode(format!(
-                        "Microsoft returned an error: {value} {description}"
+                        "a Microsoft retornou um erro: {value} {description}"
                     )));
                 }
                 _ => {}
@@ -111,14 +111,14 @@ pub fn extract_code_and_state(input: &str) -> Result<(String, Option<String>)> {
             Some(code) if !code.trim().is_empty() => code,
             _ => {
                 return Err(AuthError::InvalidCode(
-                    "the redirect URL has no authorization code".to_string(),
+                    "a URL de retorno não trouxe um código de autorização".to_string(),
                 ));
             }
         };
         return match state {
             Some(state) if !state.trim().is_empty() => Ok((code, Some(state))),
             _ => Err(AuthError::InvalidCode(
-                "the redirect URL has no state parameter; the full redirect URL (with code and state) is required"
+                "a URL de retorno não tem o parâmetro state; é preciso a URL de retorno completa (com código e state)"
                     .to_string(),
             )),
         };
@@ -126,7 +126,7 @@ pub fn extract_code_and_state(input: &str) -> Result<(String, Option<String>)> {
     // A bare code (or anything else without `code=`/`state=`)
     // cannot prove it belongs to the login in progress.
     Err(AuthError::InvalidCode(
-        "the full redirect URL (it carries code and state) is required; a bare code is not accepted"
+        "é preciso a URL de retorno completa (ela traz código e state); um código avulso não é aceito"
             .to_string(),
     ))
 }
@@ -215,13 +215,13 @@ mod tests {
         // A bare code carries no `state`, so it cannot be tied to
         // the pending login (AU-3).
         let err = extract_code_and_state("AUTH-CODE-123").unwrap_err();
-        assert!(err.to_string().contains("full redirect URL"));
+        assert!(err.to_string().contains("URL de retorno completa"));
     }
 
     #[test]
     fn extract_code_url_without_state_is_rejected() {
         let err = extract_code_and_state("http://localhost:54321?code=AUTH-CODE-123").unwrap_err();
-        assert!(err.to_string().contains("no state parameter"));
+        assert!(err.to_string().contains("não tem o parâmetro state"));
     }
 
     #[test]

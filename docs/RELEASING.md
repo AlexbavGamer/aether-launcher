@@ -24,8 +24,11 @@ na página da release e roda.
 atualizações sozinho (documentado, sem endpoint ou chaves
 inventadas). Quem quiser a versão nova baixa da release.
 
-O repositório é privado: a release só aparece para quem tem acesso
-a ele.
+O repositório é **público** desde 2026-12-07
+(`AlexbavGamer/stratus-launcher`): a release aparece para
+qualquer pessoa. Versão atual: **0.1.69** (head `09f2138e`,
+commit 69) — a próxima release é a tag **`v0.1.69`** (via
+`release.bat`, que calcula a tag pelo número de commits).
 
 ## 2. Versão: quem manda é a tag
 
@@ -70,9 +73,11 @@ O script:
    workflow "Release".
 
 Antes de rodar: `git pull` (para a tag apontar para o HEAD atual)
-e confira que o CI da `main` está verde (o workflow de release
-não roda testes — a tag deve apontar para um commit já validado
-pelo CI).
+e confira que o CI da `main` está verde. O workflow de release
+também roda um gate de testes e lint antes de buildar (job `test`
+em `.github/workflows/release.yml`): se os testes falharem, nada
+é publicado — mas o CI verde continua sendo o sinal de que a tag
+aponta para um commit são.
 
 ### 3.2. Via tag manual
 
@@ -94,10 +99,11 @@ Para testar o workflow sem publicar nada:
 1. No GitHub: Actions → **Release** → **Run workflow**.
 2. Preencha `version` (ex.: `0.1.123`, sem o `v`), deixe `draft`
    marcado e rode.
-3. O workflow builda e cria a release como **rascunho** (não
-   publicada): revise os anexos e as notas, e publique o rascunho
-   na interface do GitHub quando estiver certo. Publicar o
-   rascunho cria a tag `v0.1.123` no commit atual.
+3. O workflow roda o gate de testes antes de buildar e cria a
+   release como **rascunho** (não publicada): revise os anexos e
+   as notas, e publique o rascunho na interface do GitHub quando
+   estiver certo. Publicar o rascunho cria a tag `v0.1.123` no
+   commit atual.
 
 ## 4. O que o workflow faz
 
@@ -107,8 +113,9 @@ e `workflow_dispatch` — **nunca** dispara em push comum na `main`):
 | Job | O que faz |
 | --- | --- |
 | `prepare` | Calcula versão e tag (da tag ou do input do dispatch) e valida o formato `0.1.N`. Tag push publica de verdade (`draft: false`); dispatch cria rascunho por padrão. |
-| `build` (matriz) | Windows (`windows-latest`) e Linux (`ubuntu-24.04`), espelhando o setup do `build.yml`: Node 24, Rust stable, cache, dependências do Tauri no Linux, Tauri CLI, `npm ci`, `scripts/set-version.mjs <versão>`, `npm run build`, `cargo tauri build` (Windows: `--bundles nsis,msi`; Linux: `--bundles deb,appimage`). |
-| `release` | Baixa os artefatos dos dois builds e cria a GitHub Release (`softprops/action-gh-release@v3`) com as notas geradas pelo GitHub a partir dos commits — nada de changelog inventado. |
+| `test` (gate) | Roda **antes** dos builds, só no Linux (`ubuntu-24.04`): `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` e `npm run build`. Sem `continue-on-error`: se qualquer passo falhar, os builds nem começam e nada é publicado. |
+| `build` (matriz) | Windows (`windows-latest`) e Linux (`ubuntu-24.04`), espelhando o setup do `build.yml`: Node 24, Rust stable, cache, dependências do Tauri no Linux, Tauri CLI, `npm ci`, `scripts/set-version.mjs <versão>`, `npm run build`, `cargo tauri build` (Windows: `--bundles nsis,msi`; Linux: `--bundles deb,appimage`). Só roda se `prepare` e `test` passarem (`needs: [prepare, test]`). |
+| `release` | Baixa os artefatos dos dois builds, gera um arquivo `.sha256` ao lado de cada binário (`sha256sum`, dos bytes exatos que serão publicados) e cria a GitHub Release (`softprops/action-gh-release@v3`) com as notas geradas pelo GitHub a partir dos commits — nada de changelog inventado. |
 
 Permissão mínima: o workflow roda com `contents: read`; só o job
 `release` tem `contents: write`.
@@ -120,13 +127,41 @@ Permissão mínima: o workflow roda com `contents: read`; só o job
 | Windows | `stratus-launcher.exe` (o exe direto, que é como se roda hoje), `*.msi` (instalador MSI), `*-setup.exe` (instalador NSIS) |
 | Linux | `*.deb`, `*.AppImage` |
 
-Os nomes dos arquivos trazem a versão (ex.:
+Cada binário leva um arquivo de checksum ao lado, com o mesmo
+nome + `.sha256` (ex.: `stratus-launcher_0.1.123_amd64.deb.sha256`),
+no formato do `sha256sum` (`"<hash>  <arquivo>"`). Para conferir
+um download:
+
+```
+sha256sum -c <arquivo>.sha256
+```
+
+(os dois arquivos precisam estar no mesmo diretório). Os nomes
+dos arquivos trazem a versão (ex.:
 `stratus-launcher_0.1.123_amd64.deb`). Se algum anexo faltar, o
 workflow falha (`fail_on_unmatched_files: true`) em vez de
-publicar uma release incompleta.
+publicar uma release incompleta. O GitHub ainda anexa
+automaticamente os dois arquivos de código-fonte (`.zip` e
+`.tar.gz`); eles não são binários do launcher.
+
+A release mais recente publicada é a **v0.1.65** (2026-12-08,
+5 binários + 2 arquivos de fonte = 7 anexos) — cortada antes
+do gate de testes e dos checksums existirem, então ela não tem
+arquivos `.sha256`.
 
 ## 6. Se algo der errado
 
+- **Workflow falhou no gate de testes (`test`):** nenhum build
+  rodou e nada foi publicado — é o comportamento esperado. Corrija
+  a falha (rode o mesmo conjunto localmente: `cargo fmt --check`,
+  `cargo clippy --workspace --all-targets -- -D warnings`,
+  `cargo test --workspace`, `npm run build` — nesta VM o teste é
+  `cargo test --workspace --exclude stratus-launcher-desktop`,
+  porque o crate do desktop não compila aqui; ver AUDIT.md, B-1),
+  faça um commit novo (o número de commits muda, então a próxima
+  versão é outra) e corte a release de novo. Não apague a tag para
+  "tentar de novo no mesmo commit": a tag aponta para o commit com
+  o teste quebrado; o gate vai falhar igual.
 - **Workflow falhou no build:** corrija o problema, apague a tag
   (`git tag -d v0.1.123` + `git push origin :v0.1.123`) e corte a
   release de novo. Se a release já foi criada (rascunho ou

@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { api, invokeErrorMessage } from "../../services/tauri";
 import type { JobDto } from "../../types";
 import { Button } from "../common/Button";
@@ -32,6 +33,7 @@ export function DownloadCard({
   const cancellable = job.state === "queued" || job.state === "running";
   const { speed, etaSeconds } = useJobSpeed(job);
   const stateKey = STATE_LABEL_KEY[job.state];
+  const [cancelError, setCancelError] = useState<string | null>(null);
   return (
     <article className="card">
       <h2>{job.label ?? job.job_type}</h2>
@@ -74,6 +76,11 @@ export function DownloadCard({
       <p>
         {t("jobs.created_at", { date: new Date(job.created_at).toLocaleString() })}
       </p>
+      {cancelError && (
+        <p style={{ color: "var(--error)" }}>
+          {t("jobs.cancel_error", { error: cancelError })}
+        </p>
+      )}
       {cancellable && (
         <div className="toolbar">
           <Button
@@ -82,7 +89,7 @@ export function DownloadCard({
               api
                 .cancelJob(job.id)
                 .then(onChanged)
-                .catch((err: unknown) => alert(invokeErrorMessage(err)))
+                .catch((err: unknown) => setCancelError(invokeErrorMessage(err)))
             }
           >
             {t("jobs.cancel")}

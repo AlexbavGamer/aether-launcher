@@ -508,6 +508,19 @@ fn validate_payload(payload: &ShareCodePayload, expected_version: u32) -> Result
             payload.files.len()
         )));
     }
+    // A path listed twice is malformed: the downloader (and
+    // the override writer below) would let the last entry
+    // silently win, so the code's content would depend on
+    // order instead of being explicit.
+    let mut seen_files = std::collections::HashSet::new();
+    for file in &payload.files {
+        if !seen_files.insert(file.path.as_str()) {
+            return Err(share_err(format!(
+                "share code lists file '{}' more than once",
+                file.path
+            )));
+        }
+    }
     for file in &payload.files {
         validate_share_file(file)?;
     }
@@ -521,6 +534,15 @@ fn validate_payload(payload: &ShareCodePayload, expected_version: u32) -> Result
             "share code has {} overrides, over the {MAX_SHARE_OVERRIDES} override limit",
             payload.overrides.len()
         )));
+    }
+    let mut seen_overrides = std::collections::HashSet::new();
+    for o in &payload.overrides {
+        if !seen_overrides.insert(o.path.as_str()) {
+            return Err(share_err(format!(
+                "share code lists override '{}' more than once",
+                o.path
+            )));
+        }
     }
     for o in &payload.overrides {
         validate_share_override(o)?;
@@ -679,10 +701,24 @@ fn is_https_url(value: &str) -> bool {
     if lower.starts_with("https://") {
         return true;
     }
-    lower.starts_with("http://")
-        && (lower.starts_with("http://127.0.0.1")
-            || lower.starts_with("http://localhost")
-            || lower.starts_with("http://[::1]"))
+    let Some(rest) = lower.strip_prefix("http://") else {
+        return false;
+    };
+    // Loopback `http://` is the codebase-wide test exception
+    // (local fixture servers have no TLS) — but the host must
+    // be exactly a loopback host. A plain prefix match would
+    // also accept `http://127.0.0.1.evil.com/...`: plain HTTP
+    // to an attacker host.
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    // Strip any userinfo (`user@host`): the host is what is
+    // actually connected to.
+    let hostport = authority.rsplit('@').next().unwrap_or("");
+    let host = match hostport.strip_prefix('[') {
+        // IPv6 literal: `[::1]` or `[::1]:port`.
+        Some(inner) => inner.split(']').next().unwrap_or(""),
+        None => hostport.split(':').next().unwrap_or(""),
+    };
+    matches!(host, "127.0.0.1" | "localhost" | "::1")
 }
 
 /// Collect the shareable overrides of an instance from its
@@ -700,6 +736,14 @@ pub fn collect_share_overrides(game_dir: &Path) -> (Vec<ShareOverride>, Vec<Stri
     let mut skipped = Vec::new();
     for root in SHARE_OVERRIDE_ROOTS {
         let root_dir = game_dir.join(root);
+        // A symlinked root (`config` -> elsewhere) would make
+        // `read_dir` follow it and leak host files into the
+        // code as `config/...`: never follow it, list it as
+        // skipped instead.
+        if std::fs::symlink_metadata(&root_dir).is_ok_and(|md| md.file_type().is_symlink()) {
+            skipped.push(root.to_string());
+            continue;
+        }
         let mut stack = vec![root_dir];
         while let Some(dir) = stack.pop() {
             let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -790,12 +834,34 @@ fn display_override_path(game_dir: &Path, path: &Path) -> String {
 /// allowed roots, content size, SHA-1) before anything is
 /// written; the content is data, never executed. Returns the
 /// written paths. Used by the share-code import pipeline.
+///
+/// Containment is checked twice: lexically (the validated
+/// relative path cannot escape `game_dir` by construction)
+/// and on the real filesystem — a pre-existing symlink in an
+/// intermediate component (`config` -> elsewhere) would make
+/// `create_dir_all` and the write follow it out of the game
+/// directory, so the canonical parent must stay under the
+/// canonical game directory, and a symlink at the destination
+/// itself is refused outright.
 pub fn write_share_overrides(game_dir: &Path, overrides: &[ShareOverride]) -> Result<Vec<PathBuf>> {
+    // The game directory may not exist yet (a fresh instance):
+    // create it first, so the canonical path below resolves.
+    std::fs::create_dir_all(game_dir)
+        .map_err(|e| share_err(format!("could not create game directory: {e}")))?;
+    let canonical_game = game_dir
+        .canonicalize()
+        .map_err(|e| share_err(format!("could not resolve game directory: {e}")))?;
     let mut written = Vec::new();
     for o in overrides {
         let rel = validate_override_path(&o.path)?;
         let bytes = decode_override_content(o)?;
         let dest = game_dir.join(&rel);
+        if !dest.starts_with(game_dir) {
+            return Err(share_err(format!(
+                "share code override '{}' escapes the game directory",
+                o.path
+            )));
+        }
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent).map_err(|e| {
                 share_err(format!(
@@ -803,6 +869,24 @@ pub fn write_share_overrides(game_dir: &Path, overrides: &[ShareOverride]) -> Re
                     o.path
                 ))
             })?;
+            let canonical_parent = parent.canonicalize().map_err(|e| {
+                share_err(format!(
+                    "could not resolve directory for override '{}': {e}",
+                    o.path
+                ))
+            })?;
+            if !canonical_parent.starts_with(&canonical_game) {
+                return Err(share_err(format!(
+                    "share code override '{}' escapes the game directory",
+                    o.path
+                )));
+            }
+        }
+        if std::fs::symlink_metadata(&dest).is_ok_and(|md| md.file_type().is_symlink()) {
+            return Err(share_err(format!(
+                "share code override '{}' would overwrite a symlink",
+                o.path
+            )));
         }
         std::fs::write(&dest, &bytes)
             .map_err(|e| share_err(format!("could not write override '{}': {e}", o.path)))?;
@@ -1214,6 +1298,296 @@ mod tests {
                 "override path {bad_path:?} must be rejected"
             );
         }
+    }
+
+    #[test]
+    fn rejects_duplicate_file_and_override_paths() {
+        // The same mod path twice: the downloader would let
+        // the last entry silently win.
+        let mut bad = payload();
+        bad.files[1].path = bad.files[0].path.clone();
+        assert!(encode_share_code(&bad).is_err());
+
+        // The same override path twice: the writer would let
+        // the last entry silently win.
+        let mut bad = payload_v2();
+        bad.overrides[1].path = bad.overrides[0].path.clone();
+        assert!(encode_share_code_v2(&bad).is_err());
+
+        // Hand-built JSON, so the decode path is covered too.
+        let json = serde_json::json!({
+            "format_version": 2,
+            "name": "Test Pack",
+            "game_version": "1.21.1",
+            "files": [],
+            "overrides": [
+                {"path": "config/a.toml", "content_b64": "eA"},
+                {"path": "config/a.toml", "content_b64": "eQ"},
+            ],
+        });
+        let code = encode_json_payload_v2(&json).expect("encode hand-built JSON");
+        assert!(decode_share_code(&code).is_err());
+    }
+
+    #[test]
+    fn rejects_windows_trailing_dot_space_traversal() {
+        // Windows strips trailing spaces and dots from every
+        // path component, so `.. ` is `..` there: these paths
+        // must be rejected even though they contain no literal
+        // `..` segment.
+        for bad_path in [
+            "config/.. /evil.toml",
+            "config/.. /.. /evil.toml",
+            "config/.. ./evil.toml",
+            "config/.../evil.toml",
+            "config/. /evil.toml",
+            "config/ /evil.toml",
+        ] {
+            let mut bad = payload_v2();
+            bad.overrides[0].path = bad_path.to_string();
+            assert!(
+                encode_share_code_v2(&bad).is_err(),
+                "override path {bad_path:?} must be rejected"
+            );
+        }
+        // Same bypass through a mod file path.
+        let mut bad = payload();
+        bad.files[0].path = "mods/.. /evil.jar".to_string();
+        assert!(encode_share_code(&bad).is_err());
+
+        // Hand-built JSON, so the decode path is covered too.
+        let json = serde_json::json!({
+            "format_version": 2,
+            "name": "Test Pack",
+            "game_version": "1.21.1",
+            "files": [],
+            "overrides": [{"path": "config/.. /.. /evil.toml", "content_b64": "eA"}],
+        });
+        let code = encode_json_payload_v2(&json).expect("encode hand-built JSON");
+        assert!(decode_share_code(&code).is_err());
+    }
+
+    #[test]
+    fn rejects_reserved_device_names() {
+        // `NUL` silently discards writes on Windows, `CON`
+        // writes to the console: these never name a real file.
+        for bad_path in [
+            "config/nul.toml",
+            "config/CON.toml",
+            "config/aux.txt",
+            "config/com1.toml",
+            "config/lpt9.toml",
+        ] {
+            let mut bad = payload_v2();
+            bad.overrides[0].path = bad_path.to_string();
+            assert!(
+                encode_share_code_v2(&bad).is_err(),
+                "override path {bad_path:?} must be rejected"
+            );
+        }
+        // Near-misses stay allowed.
+        let mut good = payload_v2();
+        good.overrides[0].path = "config/console.toml".to_string();
+        assert!(encode_share_code_v2(&good).is_ok());
+    }
+
+    #[test]
+    fn rejects_loopback_prefix_spoof_urls() {
+        // D-13-S2: only `https://` or a true loopback
+        // `http://` URL is accepted. A host that merely
+        // *starts with* a loopback literal is plain HTTP to
+        // an attacker host and must be rejected.
+        for bad_url in [
+            "http://127.0.0.1.evil.com/x.jar",
+            "http://localhost.evil.com/x.jar",
+            "http://127.0.0.1@evil.com/x.jar",
+            "http://localhost:8080@evil.com/x.jar",
+        ] {
+            let json = serde_json::json!({
+                "format_version": 1,
+                "name": "Test Pack",
+                "game_version": "1.21.1",
+                "files": [{"provider": "modrinth", "path": "mods/x.jar",
+                           "url": bad_url}],
+            });
+            let code = encode_json_payload(&json).expect("encode hand-built JSON");
+            assert!(
+                decode_share_code(&code).is_err(),
+                "URL {bad_url} must be rejected"
+            );
+        }
+        // True loopback URLs (the local-fixture exception)
+        // still decode.
+        for good_url in [
+            "http://127.0.0.1:8080/x.jar",
+            "http://127.0.0.1/x.jar",
+            "http://localhost/x.jar",
+            "http://localhost:8080/x.jar",
+            "http://[::1]:8080/x.jar",
+            "http://[::1]/x.jar",
+        ] {
+            let json = serde_json::json!({
+                "format_version": 1,
+                "name": "Test Pack",
+                "game_version": "1.21.1",
+                "files": [{"provider": "modrinth", "path": "mods/x.jar",
+                           "url": good_url}],
+            });
+            let code = encode_json_payload(&json).expect("encode hand-built JSON");
+            assert!(
+                decode_share_code(&code).is_ok(),
+                "URL {good_url} must be accepted"
+            );
+        }
+    }
+
+    #[test]
+    fn decode_rejects_decompression_bomb_over_cap() {
+        // Thirteen overrides of ~250 KiB of repetitive text:
+        // the compact JSON is ~4.3 MiB (over the 4 MiB cap)
+        // but bzip2-9 squeezes it into a small code, well
+        // under the character cap — the decode side must
+        // still refuse it via the bounded `take()`, not by
+        // trusting the compressed size.
+        let mut p = payload_v2();
+        p.overrides = (0..13)
+            .map(|i| {
+                override_text(
+                    &format!("config/big-{i:02}.toml"),
+                    &"a = 1\n".repeat(41_667),
+                )
+            })
+            .collect();
+        let json = serde_json::to_vec(&p).expect("json");
+        assert!(
+            json.len() > MAX_SHARE_JSON_BYTES_V2,
+            "fixture JSON must exceed the cap: {} bytes",
+            json.len()
+        );
+        let mut encoder = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::best());
+        encoder.write_all(&json).expect("bzip2");
+        let compressed = encoder.finish().expect("finish");
+        let code = format!(
+            "{SHARE_CODE_PREFIX_V2}{}",
+            URL_SAFE_NO_PAD.encode(&compressed)
+        );
+        assert!(
+            code.len() < MAX_SHARE_CODE_CHARS,
+            "bomb fixture code must fit the character cap: {} chars",
+            code.len()
+        );
+        assert!(decode_share_code(&code).is_err());
+    }
+
+    #[test]
+    fn decode_rejects_bad_override_content() {
+        // Invalid base64 content.
+        let json = serde_json::json!({
+            "format_version": 2,
+            "name": "Test Pack",
+            "game_version": "1.21.1",
+            "files": [],
+            "overrides": [{"path": "config/a.toml", "content_b64": "!!!"}],
+        });
+        let code = encode_json_payload_v2(&json).expect("encode hand-built JSON");
+        assert!(decode_share_code(&code).is_err());
+
+        // SHA-1 present but mismatching the content.
+        let json = serde_json::json!({
+            "format_version": 2,
+            "name": "Test Pack",
+            "game_version": "1.21.1",
+            "files": [],
+            "overrides": [{"path": "config/a.toml", "content_b64": "eA",
+                           "sha1": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}],
+        });
+        let code = encode_json_payload_v2(&json).expect("encode hand-built JSON");
+        assert!(decode_share_code(&code).is_err());
+
+        // Unknown format version under a v2 prefix.
+        let json = serde_json::json!({
+            "format_version": 3,
+            "name": "Test Pack",
+            "game_version": "1.21.1",
+            "files": [],
+        });
+        let code = encode_json_payload_v2(&json).expect("encode hand-built JSON");
+        assert!(decode_share_code(&code).is_err());
+
+        // v1 declared inside a v2-prefixed code (prefix and
+        // `format_version` must agree).
+        let json = serde_json::json!({
+            "format_version": 1,
+            "name": "Test Pack",
+            "game_version": "1.21.1",
+            "files": [],
+        });
+        let code = encode_json_payload_v2(&json).expect("encode hand-built JSON");
+        assert!(decode_share_code(&code).is_err());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn write_share_overrides_refuses_symlinked_parent() {
+        use std::os::unix::fs::symlink;
+        let outside = scratch_game_dir("symlink-parent-outside");
+        let game_dir = scratch_game_dir("symlink-parent");
+        // `config` inside the game dir is a symlink out: a
+        // plain `create_dir_all` + `write` would follow it.
+        symlink(&outside, game_dir.join("config")).expect("symlink");
+        let overrides = vec![override_text("config/evil.toml", "evil = true\n")];
+        let err = write_share_overrides(&game_dir, &overrides)
+            .expect_err("symlinked parent must be refused");
+        assert!(
+            err.to_string().contains("escapes the game directory"),
+            "err: {err}"
+        );
+        assert!(
+            !outside.join("evil.toml").exists(),
+            "nothing must be written outside the game directory"
+        );
+        let _ = std::fs::remove_dir_all(&game_dir);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn write_share_overrides_refuses_symlink_destination() {
+        use std::os::unix::fs::symlink;
+        let outside = scratch_game_dir("symlink-dest-outside");
+        std::fs::write(outside.join("target.toml"), "original\n").expect("target file");
+        let game_dir = scratch_game_dir("symlink-dest");
+        std::fs::create_dir_all(game_dir.join("config")).expect("config dir");
+        symlink(outside.join("target.toml"), game_dir.join("config/x.toml")).expect("symlink");
+        let overrides = vec![override_text("config/x.toml", "evil = true\n")];
+        let err = write_share_overrides(&game_dir, &overrides)
+            .expect_err("symlink destination must be refused");
+        assert!(err.to_string().contains("symlink"), "err: {err}");
+        assert_eq!(
+            std::fs::read_to_string(outside.join("target.toml")).unwrap(),
+            "original\n",
+            "the symlink target must be untouched"
+        );
+        let _ = std::fs::remove_dir_all(&game_dir);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn collect_skips_symlinked_root() {
+        use std::os::unix::fs::symlink;
+        let outside = scratch_game_dir("symlink-root-outside");
+        std::fs::write(outside.join("secret.toml"), "secret = true\n").expect("target file");
+        let game_dir = scratch_game_dir("symlink-root");
+        // The whole `config` root is a symlink out: following
+        // it would leak host files into the code as
+        // `config/...`.
+        symlink(&outside, game_dir.join("config")).expect("symlink");
+        let (overrides, skipped) = collect_share_overrides(&game_dir);
+        assert!(overrides.is_empty(), "overrides: {overrides:?}");
+        assert_eq!(skipped, vec!["config".to_string()]);
+        let _ = std::fs::remove_dir_all(&game_dir);
+        let _ = std::fs::remove_dir_all(&outside);
     }
 
     #[test]

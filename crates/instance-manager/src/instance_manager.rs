@@ -4,7 +4,7 @@ use std::sync::{Arc, RwLock};
 use launcher_config::AppConfig;
 use launcher_core::{
     EventPayload, InstallStatus, Instance, InstanceChange, JobType, LauncherError, Loader,
-    LoaderType, Resolution, Result, StratusEvent, is_valid_game_version,
+    LoaderType, Resolution, Result, StratusEvent, is_valid_game_version, is_valid_loader_version,
 };
 use launcher_storage::installed_files;
 use launcher_storage::instances as instance_store;
@@ -739,6 +739,18 @@ fn validate_loader(game_version: &str, loader: &Loader) -> Result<()> {
         return Err(LauncherError::validation(
             "loader version must not be empty",
         ));
+    }
+    // D-1: the version is embedded in profile ids and meta
+    // URLs, so a `/` or `\` would escape the profile directory
+    // (which `remove_loader` deletes) or change the fetched URL.
+    // Real loader versions are `0.16.9`, `47.2.0`, `21.1.133`,
+    // `20.2.3-beta` — this also covers the modpack-import path,
+    // which creates the instance with the manifest's loader.
+    if !is_valid_loader_version(loader.version.trim()) {
+        return Err(LauncherError::validation(format!(
+            "loader version '{}' is not a valid loader version",
+            loader.version
+        )));
     }
     // Phase 1 does not download loader metadata, so it cannot check
     // the full compatibility matrix; it only rejects the combinations

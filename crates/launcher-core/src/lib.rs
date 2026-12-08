@@ -21,6 +21,7 @@ pub use error::{LauncherError, Result};
 pub use events::{EventPayload, InstanceChange, StratusEvent};
 pub use instance::{
     InstallStatus, Instance, Loader, LoaderType, ModpackInfo, Resolution, is_valid_game_version,
+    is_valid_loader_version,
 };
 pub use jobs::{Job, JobError, JobKind, JobProgress, JobState, JobType};
 pub use platform::{Arch, Os, Platform};

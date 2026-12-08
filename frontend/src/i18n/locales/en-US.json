@@ -288,6 +288,7 @@
   "instances.status_not_installed": "Not installed",
   "jobs.cancel": "Cancel",
   "jobs.cancel_download_aria": "Cancel download",
+  "jobs.cancel_error": "Could not cancel: {error}",
   "jobs.created_at": "Created on {date}",
   "jobs.downloading": "Downloading: {label}",
   "jobs.eta_hours": "~{hours} h {minutes} min left",

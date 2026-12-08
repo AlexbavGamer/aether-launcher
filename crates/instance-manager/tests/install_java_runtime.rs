@@ -13,6 +13,9 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::sync::Arc;
 
+#[path = "support/fake_java.rs"]
+mod fake_java;
+
 use instance_manager::{CreateInstanceInput, InstanceManager, job_manager::NoopSink};
 use java_manager::JavaSource;
 use java_runtime::JavaRuntimeManager;
@@ -89,30 +92,12 @@ fn xz_compress(payload: &[u8]) -> Vec<u8> {
     out
 }
 
-fn fake_java_script(version: &str) -> Vec<u8> {
-    // A game launch carries the game's main class among its
-    // arguments; probes (`-version`) do not. The script logs only
-    // game launches, next to itself, so a test can prove the game
-    // actually ran with this Java.
-    format!(
-        "#!/bin/sh\n\
-      if [ \"$1\" = \"-XshowSettings:properties\" ]; then\n\
-      echo \"os.arch = amd64\" >&2\n\
-      fi\n\
-      echo \"openjdk version \\\"{version}\\\"\" >&2\n\
-      echo \"OpenJDK Runtime Environment Temurin-{version}+8\" >&2\n\
-      case \"$*\" in\n\
-      *net.minecraft*) echo \"$@\" >> \"$(dirname \"$0\")/launched.log\" ;;\n\
-      esac\n\
-      exit 0\n"
-    )
-    .into_bytes()
-}
-
 /// Manifest + payloads for one fake runtime component, served
 /// under the given paths; returns the index entry for it. The
 /// fake `java` reports `java_version` (e.g. `"17.0.2"` or
-/// `"1.8.0_422"`) so probing detects the right major.
+/// `"1.8.0_422"`) so probing detects the right major. It is a
+/// real executable compiled at test time (see `support/fake_java`),
+/// not a shell script, so it runs on Windows too.
 fn runtime_index_entry(
     server: &FixtureServer,
     version_name: &str,
@@ -121,7 +106,7 @@ fn runtime_index_entry(
     bin_java_path: &str,
     bin_tool_path: &str,
 ) -> serde_json::Value {
-    let java_bytes = fake_java_script(java_version);
+    let java_bytes = fake_java::fake_java_bytes(java_version);
     let tool_bytes = b"tool payload".to_vec();
     let tool_xz = xz_compress(&tool_bytes);
     let base = &server.base_url;
@@ -337,7 +322,6 @@ async fn install_java_runtime_for_instance() {
 /// progress) and starts the game with it — no Java from the
 /// computer is involved at any point.
 #[tokio::test]
-#[cfg(unix)]
 async fn launch_downloads_missing_java_runtime() {
     let server = FixtureServer::start().await;
     build_runtime_fixtures(&server);
@@ -427,7 +411,6 @@ async fn launch_downloads_missing_java_runtime() {
 /// already there. The version JSON has no `javaVersion` (like the
 /// real 1.8.9), so the required major is 8 by default.
 #[tokio::test]
-#[cfg(unix)]
 async fn launch_189_downloads_java_8_not_java_17() {
     let server = FixtureServer::start().await;
     build_runtime_fixtures(&server);

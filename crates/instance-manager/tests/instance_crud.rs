@@ -228,3 +228,105 @@ async fn create_instance_uses_live_config_memory_defaults() {
     );
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[tokio::test]
+async fn create_instance_rejects_traversal_loader_version() {
+    // D-1: the loader version is embedded in profile ids and
+    // meta URLs, so a `/` or `\` would escape the profile
+    // directory (which `remove_loader` deletes) or change the
+    // fetched URL. Creation must refuse it, not store it.
+    let (root, manager) = test_setup("crud-bad-loader");
+    for bad in ["../../evil", "47.2.0/../../x", "47.2.0\\..\\x", ".."] {
+        let err = manager
+            .create_instance(CreateInstanceInput {
+                name: "Bad Loader".to_string(),
+                game_version: "1.21.1".to_string(),
+                loader: Some(Loader {
+                    kind: LoaderType::Forge,
+                    version: bad.to_string(),
+                }),
+                memory_min_mb: None,
+                memory_max_mb: None,
+                resolution: None,
+                java_executable: None,
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("not a valid loader version"),
+            "{bad}: unexpected error: {err}"
+        );
+    }
+    // A real loader version still creates fine.
+    let created = manager
+        .create_instance(CreateInstanceInput {
+            name: "Good Loader".to_string(),
+            game_version: "1.21.1".to_string(),
+            loader: Some(Loader {
+                kind: LoaderType::Forge,
+                version: "47.2.0".to_string(),
+            }),
+            memory_min_mb: None,
+            memory_max_mb: None,
+            resolution: None,
+            java_executable: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(created.loader.as_ref().unwrap().version, "47.2.0");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn remove_loader_refuses_poisoned_stored_version() {
+    // D-1, defence in depth: a loader version stored before the
+    // validation (or smuggled in through a manifest) still
+    // reaches `remove_loader`, which deletes the profile
+    // directory built from `profile_id`. For Forge
+    // `1.21.1-forge-../../..` that directory resolves to the
+    // data root's `meta/` tree — deleting it would wipe every
+    // installed version. The removal must refuse instead, and
+    // the tree must survive.
+    let (root, manager) = test_setup("crud-poisoned-loader");
+    let created = manager
+        .create_instance(CreateInstanceInput {
+            name: "Poisoned".to_string(),
+            game_version: "1.21.1".to_string(),
+            loader: Some(Loader {
+                kind: LoaderType::Forge,
+                version: "47.2.0".to_string(),
+            }),
+            memory_min_mb: None,
+            memory_max_mb: None,
+            resolution: None,
+            java_executable: None,
+        })
+        .await
+        .unwrap();
+    // Poison the stored version directly in SQLite (the way a
+    // pre-fix instance, or a tampered row, would carry it).
+    let mut poisoned = manager.get_instance(created.id).unwrap();
+    poisoned.loader.as_mut().unwrap().version = "../../..".to_string();
+    let config = AppConfig {
+        data_root: Some(root.clone()),
+        ..AppConfig::default()
+    };
+    let conn = launcher_storage::open(&config.database_path()).unwrap();
+    launcher_storage::instances::update(&conn, &poisoned).unwrap();
+    drop(conn);
+    // A marker inside `meta/` proves the tree survives the
+    // refused removal.
+    std::fs::create_dir_all(root.join("meta").join("versions")).unwrap();
+    std::fs::write(root.join("meta").join("versions").join("keep.txt"), b"keep").unwrap();
+    let err = manager.remove_loader(created.id).await.unwrap_err();
+    assert!(
+        err.to_string().contains("not valid"),
+        "unexpected error: {err}"
+    );
+    assert!(
+        root.join("meta").join("versions").join("keep.txt").exists(),
+        "the meta tree must survive a refused loader removal"
+    );
+    assert!(root.exists());
+    let _ = std::fs::remove_dir_all(&root);
+}

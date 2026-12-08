@@ -126,7 +126,7 @@ impl AccountsFile {
     fn migrate(mut self) -> Result<Self> {
         if self.schema_version > ACCOUNTS_SCHEMA_VERSION {
             return Err(AuthError::Storage(format!(
-                "accounts schema_version {} is newer than supported {}",
+                "o schema_version {} do arquivo de contas é mais novo que o suportado {}",
                 self.schema_version, ACCOUNTS_SCHEMA_VERSION
             )));
         }
@@ -195,7 +195,9 @@ impl AccountManager {
         };
         if let Ok(text) = std::fs::read_to_string(&file_path) {
             let parsed = serde_json::from_str::<AccountsFile>(&text)
-                .map_err(|err| AuthError::Storage(format!("accounts file is unreadable: {err}")))
+                .map_err(|err| {
+                    AuthError::Storage(format!("o arquivo de contas está ilegível: {err}"))
+                })
                 .and_then(|file| file.migrate());
             match parsed {
                 Ok(file) => {
@@ -303,7 +305,7 @@ impl AccountManager {
             CallbackOutcome::Code(code) => code,
             CallbackOutcome::OAuthError { error, description } => {
                 return Err(AuthError::InvalidCode(format!(
-                    "Microsoft returned an error: {error} {description}"
+                    "a Microsoft retornou um erro: {error} {description}"
                 )));
             }
         };
@@ -441,12 +443,12 @@ impl AccountManager {
                     // refresh token: without it the sign-in would
                     // silently stop working at the first expiry.
                     AuthError::SecureStorage(format!(
-                        "could not save the sign-in to secure storage: {e}"
+                        "não foi possível salvar o login no armazenamento seguro: {e}"
                     ))
                 })?;
         } else {
             return Err(AuthError::InvalidResponse(
-                "Microsoft did not return a refresh token".to_string(),
+                "a Microsoft não devolveu um refresh token".to_string(),
             ));
         }
         // Persist the record BEFORE caching the session (AU-6c):
@@ -659,7 +661,9 @@ impl AccountManager {
         let account = self.refresh_account(id).await?;
         let guard = self.state.lock().await;
         let session = guard.sessions.get(&id).ok_or_else(|| {
-            AuthError::InvalidResponse("refresh succeeded but no session was cached".to_string())
+            AuthError::InvalidResponse(
+                "a renovação funcionou, mas nenhuma sessão foi guardada".to_string(),
+            )
         })?;
         Ok(AuthInfo::microsoft(
             account.minecraft_name,
@@ -698,7 +702,9 @@ impl AccountManager {
             extra: guard.extra.clone(),
         };
         let text = serde_json::to_string_pretty(&file).map_err(|e| {
-            AuthError::Storage(format!("could not serialize the accounts file: {e}"))
+            AuthError::Storage(format!(
+                "não foi possível serializar o arquivo de contas: {e}"
+            ))
         })?;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;

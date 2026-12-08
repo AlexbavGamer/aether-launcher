@@ -60,7 +60,7 @@ launch-engine = { path = "crates/launch-engine" }
 libc = "0.2"
 liblzma = "0.4"
 version-manager = { path = "crates/version-manager" }
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "2", features = [] }
@@ -68,22 +68,28 @@ thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "fs", "time", "process", "io-util"] }
 tracing = "0.1"
 reqwest = { version = "0.13", features = ["json", "stream", "rustls"] }
-sha1 = "0.10"
-zip = "4"
+sha1 = "0.11"
+zip = "9"
 futures-util = "0.3"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4", "v3", "serde"] }
-# NOTE: `windows-native` is REQUIRED — keyring 3 has no default
-# features, and without it the crate silently falls back to an
-# in-memory mock store on Windows, so Microsoft refresh tokens are
-# lost on every restart and never reach the Windows Credential
-# Manager (found 2026-12-06 after the token kept vanishing).
-keyring = { version = "3", features = [
-    "linux-native-sync-persistent",
-    "windows-native",
-    "crypto-rust",
-    "vendored",
-] }
+# NOTE: keyring 4 (was 3) — v4 has no functional API changes
+# vs v3 and all v2/v3 stored data is forward-compatible, but
+# the feature set changed: the v3 features
+# (`linux-native-sync-persistent`, `windows-native`,
+# `crypto-rust`, `vendored`) no longer exist. The default
+# feature set (`v1`) now provides one store per platform
+# (Secret Service via zbus on Linux, Windows Credential
+# Manager on Windows), so no explicit features are needed —
+# in particular the Windows native store is on by default,
+# which is what keeps Microsoft refresh tokens in the
+# Windows Credential Manager instead of the in-memory mock
+# (found 2026-12-06 after the token kept vanishing).
+# v4 also moves the Linux stack from zbus 4 / zvariant 4.2
+# (flagged unmaintained, RUSTSEC-2026-0370/0371/0372) to
+# zbus 5 / zvariant 5, and drops dbus-secret-service
+# (the source of the duplicate sha2 0.10 / rand 0.8).
+keyring = { version = "4" }
 rand = "0.10"
 sha2 = "0.11"
 sysinfo = "0.36"

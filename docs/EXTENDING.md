@@ -142,9 +142,11 @@ Métodos obrigatórios: `kind`, `is_configured`, `search`, `get_project`,
 Tipos que você vai preencher (todos em `crates/modpack-manager/src/model.rs`):
 
 - `SearchFilters` — `query`, `game_version`, `loader`, `limit`
-  (`limit_or_default()` devolve 20 e fixa o intervalo em 1..=50) e
-  `project_type: ProjectKind` (`Modpack` ou `Mod` — o mesmo trait serve
-  para buscar mods, não só modpacks).
+  (`limit_or_default()` devolve 20 e fixa o intervalo em 1..=50),
+  `offset` (resultados a pular, base 0 — página N de tamanho
+  `limit` usa `offset = (N - 1) * limit`; `offset_or_default()`
+  devolve 0) e `project_type: ProjectKind` (`Modpack` ou `Mod` — o
+  mesmo trait serve para buscar mods, não só modpacks).
 - `ModpackSummary` — `provider`, `project_id`, `slug`, `name`, `summary`,
   `icon_url`, `downloads: Option<u64>`, `game_versions`, `loaders`. Tudo que
   a API não devolve fica `None`/vazio — **nunca invente**: um provedor sem
@@ -233,10 +235,13 @@ existem e se estão configurados.
 
 ### 2.5. Aba no frontend
 
-Em `frontend/src/pages/Modpacks.tsx`:
+Em `frontend/src/components/common/providers.ts`:
 
-- Estenda o tipo `Provider` (hoje `"modrinth" | "curseforge" |
-  "atlauncher" | "ftb" | "technic"`), `PROVIDER_LABELS` e `PROVIDER_ORDER`.
+- Estenda o tipo `ModpackProvider` (hoje `"modrinth" | "curseforge" |
+  "atlauncher" | "ftb" | "technic"`), `PROVIDER_LABELS` e `PROVIDER_ORDER`
+  (a ordem das abas e da paleta de busca global). `Modpacks.tsx`
+  só importa esses valores (e usa o apelido local
+  `type Provider = ModpackProvider`).
 - O status de cada aba vem de `getProviderStatus()` (comando
   `get_provider_status`); o selo `"Sem chave — API pública"` é o que as
   abas de API pública mostram quando não há chave envolvida.
@@ -300,7 +305,11 @@ o `InstallPlan`.
   como os do Modrinth (`crates/modpack-manager/src/share.rs`): a URL tem que
   ser `https://` (validada na decodificação) e o código carrega só o SHA-1 —
   o MD5 não é serializado no código. Arquivos estilo CurseForge carregam
-  `project_id`/`file_id` em vez de URL.
+  `project_id`/`file_id` em vez de URL. Desde o formato v2 (`STRATUS2-`,
+  bzip2-9) o código também embute os overrides do pacote (`config/`,
+  `defaultconfigs/`, `scripts/`, `kubejs/`), até 256 KiB por arquivo e
+  4 MiB de JSON — a geração usa `encode_share_code_for_record` com
+  `include_overrides`.
 - **`versions_by_hash`:** só implemente se o provedor tiver um endpoint de
   lookup por hash (o Modrinth tem: `POST /v2/version_files`). Sem ele, o
   default (mapa vazio) está certo: mods desse provedor aparecem como
@@ -438,10 +447,15 @@ precisa salvar e, se for o caso, mostrar o efeito.
   no registro de provedores; fora do escopo e arriscado. A mensagem de
   salvo em `Settings.tsx` já avisa: "O client ID da Microsoft e a chave da
   CurseForge só passam a valer depois de reiniciar o launcher."
-- **Idioma:** o campo grava na config, mas a interface continua só em
-  português — não existe infraestrutura de i18n e nenhuma string é
-  traduzida. Não finja que trocar o idioma traduz a UI; a Settings tem uma
-  nota dizendo isso.
+- **Idioma:** existe infraestrutura de i18n desde 2026-12-07
+  (`frontend/src/i18n/`, um JSON por idioma em `locales/`:
+  `pt-BR`, `en-US`, `es-ES`, `fr-FR`; o pt-BR é o fallback).
+  Trocar o idioma em Configurações aplica na hora, sem reinício
+  (`applyLanguage` + evento `stratus-language-changed`; a nota em
+  Settings diz "O idioma é aplicado na hora ao salvar"). Sem o
+  idioma salvo, o app segue o idioma do navegador. Adicionar um
+  idioma é só soltar um novo JSON em `locales/` — o nome de
+  exibição vem do próprio arquivo.
 - **Diretórios (`data_root`, `instances_root`):** só leitura na UI, definidos
   por variável de ambiente. Mudar o data root em runtime invalidaria todos
   os caminhos já abertos (banco, instâncias, logs).

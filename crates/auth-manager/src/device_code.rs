@@ -99,7 +99,7 @@ impl DeviceCodeStart {
         if let Some(error) = response.error {
             let detail = response.error_description.unwrap_or_else(|| error.clone());
             return Err(AuthError::TokenExchange(format!(
-                "the Microsoft device-code endpoint refused the request ({error}): {detail}"
+                "o endpoint de device code da Microsoft recusou a solicitação ({error}): {detail}"
             )));
         }
         let device_code = response
@@ -107,7 +107,8 @@ impl DeviceCodeStart {
             .filter(|c| !c.trim().is_empty())
             .ok_or_else(|| {
                 AuthError::InvalidResponse(
-                    "the Microsoft device-code endpoint did not return a device code".to_string(),
+                    "o endpoint de device code da Microsoft não devolveu um device code"
+                        .to_string(),
                 )
             })?;
         let user_code = response
@@ -115,7 +116,8 @@ impl DeviceCodeStart {
             .filter(|c| !c.trim().is_empty())
             .ok_or_else(|| {
                 AuthError::InvalidResponse(
-                    "the Microsoft device-code endpoint did not return a user code".to_string(),
+                    "o endpoint de device code da Microsoft não devolveu um código de usuário"
+                        .to_string(),
                 )
             })?;
         let verification_uri = response
@@ -123,7 +125,7 @@ impl DeviceCodeStart {
             .filter(|u| !u.trim().is_empty())
             .ok_or_else(|| {
                 AuthError::InvalidResponse(
-                    "the Microsoft device-code endpoint did not return a verification URL"
+                    "o endpoint de device code da Microsoft não devolveu uma URL de verificação"
                         .to_string(),
                 )
             })?;

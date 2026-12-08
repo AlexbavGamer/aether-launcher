@@ -98,13 +98,16 @@ impl LoopbackLogin {
     /// callback with that `state` is accepted. `timeout` bounds
     /// how long the server lives (the login TTL).
     pub fn start(expected_state: &str, timeout: Duration) -> Result<Self> {
-        let listener = TcpListener::bind("127.0.0.1:0")
-            .map_err(|e| AuthError::Http(format!("could not start the local login server: {e}")))?;
+        let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| {
+            AuthError::Http(format!(
+                "não foi possível iniciar o servidor local de login: {e}"
+            ))
+        })?;
         let port = listener
             .local_addr()
             .map_err(|e| {
                 AuthError::Http(format!(
-                    "could not read the local login server address: {e}"
+                    "não foi possível ler o endereço do servidor local de login: {e}"
                 ))
             })?
             .port();
@@ -157,7 +160,7 @@ impl LoopbackLogin {
     /// one handle waits for one callback.
     pub async fn wait(mut self) -> Result<CallbackOutcome> {
         let receiver = self.receiver.take().ok_or_else(|| {
-            AuthError::Http("the local login server was already waited on".to_string())
+            AuthError::Http("o servidor local de login já foi aguardado".to_string())
         })?;
         let remaining = self.deadline.saturating_duration_since(Instant::now());
         match tokio::time::timeout(remaining, receiver).await {
@@ -174,7 +177,8 @@ impl LoopbackLogin {
                     Err(AuthError::LoginCancelled)
                 } else {
                     Err(AuthError::Http(
-                        "the local login server stopped before the browser answered".to_string(),
+                        "o servidor local de login parou antes de o navegador responder"
+                            .to_string(),
                     ))
                 }
             }
@@ -303,12 +307,14 @@ fn handle_connection(
             respond(&mut stream, 400, "Bad Request", ERROR_PAGE_WRONG_STATE);
             None
         }
-        Err(AuthError::InvalidCode(message)) if message.contains("Microsoft returned an error") => {
-            // An OAuth error redirect (`?error=...`): only
-            // accept it when it carries this login's `state`.
-            // The error code is Microsoft's, so re-parse the
-            // query for the state instead of trusting the
-            // message text.
+        // An OAuth error redirect (`?error=...`): only accept
+        // it when it carries this login's `state`. Matched on
+        // the query itself (not on the error text), so the
+        // wording of the message can change without breaking
+        // this branch.
+        Err(AuthError::InvalidCode(_))
+            if url::form_urlencoded::parse(query.as_bytes()).any(|(k, _)| k == "error") =>
+        {
             let error_state = url::form_urlencoded::parse(query.as_bytes())
                 .find(|(k, _)| k == "state")
                 .map(|(_, v)| v.into_owned());

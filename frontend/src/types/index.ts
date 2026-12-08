@@ -243,7 +243,6 @@ export interface AccountDto {
 export interface LoginStartDto {
   api_version: number;
   auth_url: string;
-  state: string;
 }
 
 /** What `begin_device_code_login` returns: the public part of the device-code answer. */

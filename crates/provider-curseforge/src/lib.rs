@@ -99,7 +99,7 @@ fn redirect_policy(allow_insecure: bool) -> reqwest::redirect::Policy {
         if allow_insecure
             && matches!(
                 url.host_str(),
-                Some("127.0.0.1") | Some("localhost") | Some("::1")
+                Some("127.0.0.1") | Some("localhost") | Some("[::1]")
             )
         {
             return attempt.follow();
@@ -312,7 +312,12 @@ impl ModpackProvider for CurseForgeClient {
     async fn get_project(&self, project_id: &str) -> Result<ModpackSummary> {
         let url = format!("{}/v1/mods/{project_id}", self.base_url);
         let response: ModResponse = self.get_json(&url).await?;
-        Ok(response.data.into_summary())
+        response
+            .data
+            .ok_or_else(|| {
+                ModpackError::NotFound(format!("CurseForge mod {project_id} returned no data"))
+            })
+            .map(|data| data.into_summary())
     }
 
     async fn get_versions(
@@ -360,7 +365,14 @@ impl ModpackProvider for CurseForgeClient {
     async fn get_file(&self, project_id: &str, file_id: &str) -> Result<ModpackFile> {
         let url = format!("{}/v1/mods/{project_id}/files/{file_id}", self.base_url);
         let response: ModFileResponse = self.get_json(&url).await?;
-        response.data.into_modpack_file()
+        response
+            .data
+            .ok_or_else(|| {
+                ModpackError::NotFound(format!(
+                    "CurseForge file {file_id} of mod {project_id} returned no data"
+                ))
+            })?
+            .into_modpack_file()
     }
 }
 
@@ -419,12 +431,18 @@ struct ModFilesResponse {
 
 #[derive(Debug, Deserialize)]
 struct ModFileResponse {
-    data: FileData,
+    /// `None` when the API answers 200 with no file (an
+    /// incomplete response): the caller reports NotFound
+    /// instead of failing deserialization.
+    data: Option<FileData>,
 }
 
 #[derive(Debug, Deserialize)]
 struct ModResponse {
-    data: ModData,
+    /// `None` when the API answers 200 with no project (an
+    /// incomplete response): the caller reports NotFound
+    /// instead of failing deserialization.
+    data: Option<ModData>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -493,6 +511,7 @@ impl ModData {
             downloads: self.download_count,
             game_versions,
             loaders,
+            legacy: false,
         }
     }
 }
@@ -656,7 +675,7 @@ mod tests {
     #[test]
     fn file_response_maps_to_modpack_file() {
         let response: ModFileResponse = serde_json::from_str(FILE_JSON).unwrap();
-        let file = response.data.into_modpack_file().unwrap();
+        let file = response.data.unwrap().into_modpack_file().unwrap();
         assert_eq!(file.path, "mods/jei-1.21.1-19.2.0.0.jar");
         assert_eq!(
             file.url.as_deref(),
@@ -849,6 +868,51 @@ mod tests {
         assert!(matches!(
             client.get_file("1", "2").await,
             Err(ModpackError::NotConfigured(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn null_data_is_not_found_not_a_parse_error() {
+        // An incomplete response (200 with `"data": null`)
+        // must report NotFound instead of failing
+        // deserialization with an opaque "invalid response".
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 8192];
+                    let Ok(_) = socket.read(&mut buf).await else {
+                        return;
+                    };
+                    let body = br#"{"data":null}"#;
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                    let _ = socket.write_all(body).await;
+                });
+            }
+        });
+        let client = CurseForgeClient::with_options(
+            format!("http://127.0.0.1:{}", addr.port()),
+            Some("test-key".to_string()),
+            true,
+        );
+        assert!(matches!(
+            client.get_project("123").await,
+            Err(ModpackError::NotFound(_))
+        ));
+        assert!(matches!(
+            client.get_file("123", "456").await,
+            Err(ModpackError::NotFound(_))
         ));
     }
 

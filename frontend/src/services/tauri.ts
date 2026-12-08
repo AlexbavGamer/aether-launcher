@@ -47,8 +47,33 @@ import type {
  * is no mock/fallback data — if the backend is not reachable the
  * call rejects and the page shows its error state.
  */
+
+/**
+ * Collapse simultaneous duplicate reads of the same getter into
+ * one IPC call: App and Library both mount `useInstances`, App
+ * and Downloads both refresh jobs on every job event, and
+ * Library + DetailsPanel both read the game versions. Only for
+ * read-only getters — a call that starts after the in-flight
+ * one settles still hits the backend, so post-mutation
+ * refreshes are never stale.
+ */
+const inflightReads = new Map<string, Promise<unknown>>();
+
+function dedupRead<T>(key: string, call: () => Promise<T>): Promise<T> {
+  const existing = inflightReads.get(key);
+  if (existing !== undefined) return existing as Promise<T>;
+  const promise = call();
+  inflightReads.set(key, promise);
+  const clear = () => {
+    if (inflightReads.get(key) === promise) inflightReads.delete(key);
+  };
+  promise.then(clear, clear);
+  return promise;
+}
+
 export const api = {
-  getInstances: () => invoke<InstanceDto[]>("get_instances"),
+  getInstances: () =>
+    dedupRead("get_instances", () => invoke<InstanceDto[]>("get_instances")),
   createInstance: (input: CreateInstanceRequest) =>
     invoke<InstanceDto>("create_instance", { input }),
   renameInstance: (id: string, newName: string) =>
@@ -56,7 +81,8 @@ export const api = {
   deleteInstance: (id: string) => invoke<void>("delete_instance", { id }),
   openInstanceFolder: (id: string) =>
     invoke<void>("open_instance_folder", { id }),
-  getDownloadJobs: () => invoke<JobDto[]>("get_download_jobs"),
+  getDownloadJobs: () =>
+    dedupRead("get_download_jobs", () => invoke<JobDto[]>("get_download_jobs")),
   cancelJob: (id: string) => invoke<JobDto>("cancel_job", { id }),
   clearFinishedJobs: () => invoke<number>("clear_finished_jobs"),
   getConfig: () => invoke<AppConfigDto>("get_config"),
@@ -71,7 +97,10 @@ export const api = {
       mode,
     }),
   restartApp: () => invoke<void>("restart_app"),
-  getGameVersions: () => invoke<GameVersionDto[]>("get_game_versions"),
+  getGameVersions: () =>
+    dedupRead("get_game_versions", () =>
+      invoke<GameVersionDto[]>("get_game_versions"),
+    ),
   installVanilla: (id: string) => invoke<JobDto>("install_vanilla", { id }),
   changeGameVersion: (id: string, gameVersion: string) =>
     invoke<JobDto>("change_game_version", { id, gameVersion }),
@@ -179,8 +208,6 @@ export const api = {
     invoke<void>("open_instance_logs_folder", { id }),
   openUrl: (url: string) => invoke<void>("open_url", { url }),
   beginAccountLogin: () => invoke<LoginStartDto>("begin_account_login"),
-  completeAccountLogin: (codeOrUrl: string) =>
-    invoke<AccountDto>("complete_account_login", { codeOrUrl }),
   finishAccountLogin: () => invoke<AccountDto>("finish_account_login"),
   cancelAccountLogin: () => invoke<void>("cancel_account_login"),
   beginDeviceCodeLogin: () =>
@@ -367,13 +394,4 @@ export function invokeErrorMessage(err: unknown): string {
     if (typeof message === "string" && message.length > 0) return message;
   }
   return t("common.backend_unreachable");
-}
-
-/** Structured error code of an invoke() rejection, if any. */
-export function invokeErrorCode(err: unknown): string | null {
-  if (typeof err === "object" && err !== null && "code" in err) {
-    const code = (err as { code?: unknown }).code;
-    return typeof code === "string" ? code : null;
-  }
-  return null;
 }

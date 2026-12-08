@@ -25,13 +25,20 @@
 //! manifests carry direct download URLs, so no per-file API
 //! call is ever needed.
 //!
-//! **FTB Legacy is NOT this provider.** Legacy is the
-//! pre-modpacks.ch distribution (the old FTB Launcher's XML
-//! pack list + whole-pack zips from the CreeperHost CDN). Its
-//! feed URL could not be verified live (the documented CDN
-//! path returns 404), so no legacy support is implemented —
-//! see docs/07. The new API's `meta.isLegacy` flag only marks
-//! old packs *inside* the new API and is unrelated.
+//! **FTB Legacy.** Legacy is the pre-modpacks.ch generation
+//! of packs (the old FTB Launcher's XML pack list + whole-pack
+//! zips from the CreeperHost CDN). That feed is dead — the
+//! documented CDN path returns 404 and the Neptune meta
+//! service that used to mirror it is decommissioned — so no
+//! legacy feed is implemented. But legacy packs are *not*
+//! lost: the current API serves them with the same shape as
+//! any other pack, marked `meta.isLegacy: true` (verified
+//! live 2026-12-08: FTB Revelation, id 35, `isLegacy: true`,
+//! versions with Forge targets, and its version manifest
+//! `35/37` parses with the same `targets[]`/`files[]`
+//! shape). This provider therefore lists and installs legacy
+//! packs like any other, and surfaces the flag on the summary
+//! (`ModpackSummary.legacy`) so the UI can mark them.
 //! Nothing here is copied from another launcher.
 
 use async_trait::async_trait;
@@ -50,6 +57,13 @@ pub const FTB_API_BASE: &str = "https://api.feed-the-beast.com/v1/modpacks";
 /// manifests can be large (thousands of files), so the cap is
 /// higher than for the other providers — 32 MiB.
 pub const MAX_API_RESPONSE_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Cap on pack manifests fetched for one search page. Search
+/// filters apply *after* the manifests are fetched (the list
+/// endpoints return ids only), so a filtered page fetches
+/// manifests until the page is full — bounded here so a page
+/// that matches almost nothing cannot fetch the whole catalog.
+pub const MAX_SEARCH_MANIFEST_FETCHES: usize = 100;
 
 /// User-Agent sent on every request (FTB asks third-party
 /// clients to identify themselves).
@@ -70,7 +84,7 @@ fn redirect_policy(allow_insecure: bool) -> reqwest::redirect::Policy {
         if allow_insecure
             && matches!(
                 url.host_str(),
-                Some("127.0.0.1") | Some("localhost") | Some("::1")
+                Some("127.0.0.1") | Some("localhost") | Some("[::1]")
             )
         {
             return attempt.follow();
@@ -165,6 +179,12 @@ impl FTBClient {
         if status.as_u16() == 404 {
             return Err(ModpackError::NotFound(url.to_string()));
         }
+        if status.as_u16() == 429 {
+            return Err(ModpackError::Provider {
+                provider: "ftb".to_string(),
+                message: "FTB rate limit reached (HTTP 429) — try again later".to_string(),
+            });
+        }
         if !status.is_success() {
             return Err(ModpackError::Http {
                 provider: "ftb".to_string(),
@@ -187,6 +207,12 @@ impl FTBClient {
         let status = response.status();
         if status.as_u16() == 404 {
             return Err(ModpackError::NotFound(url.to_string()));
+        }
+        if status.as_u16() == 429 {
+            return Err(ModpackError::Provider {
+                provider: "ftb".to_string(),
+                message: "FTB rate limit reached (HTTP 429) — try again later".to_string(),
+            });
         }
         if !status.is_success() {
             return Err(ModpackError::Http {
@@ -328,6 +354,16 @@ struct FtbPack {
     art: Vec<FtbArt>,
     #[serde(default)]
     versions: Vec<FtbPackVersion>,
+    /// `meta.isLegacy` marks the old packs carried over into
+    /// the current API (e.g. FTB Revelation, id 35).
+    #[serde(default)]
+    meta: Option<FtbMeta>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FtbMeta {
+    #[serde(rename = "isLegacy", default)]
+    is_legacy: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -419,6 +455,7 @@ fn pack_to_summary(pack: &FtbPack) -> ModpackSummary {
         downloads: pack.installs,
         game_versions,
         loaders,
+        legacy: pack.meta.as_ref().is_some_and(|m| m.is_legacy),
     }
 }
 
@@ -435,14 +472,36 @@ fn pack_version_to_version(pack: &FtbPack, version: &FtbPackVersion) -> ModpackV
         // FTB versions have no single archive; the files come
         // from the version manifest at install time.
         files: Vec::new(),
-        date_published: version.updated.map(|ts| {
-            // The API reports epoch seconds; keep the raw
-            // number as a string — the field is only used for
-            // ordering, and inventing an RFC 3339 date from it
-            // here would be a lie about the format.
-            ts.to_string()
-        }),
+        date_published: version.updated.map(epoch_to_rfc3339),
     }
+}
+
+/// Format Unix epoch seconds as RFC 3339 UTC
+/// (`2023-11-14T22:13:20Z`) — the shape `ModpackVersion`
+/// promises and the mod updater parses (`parse_date` only
+/// understands RFC 3339, so the old raw epoch string never
+/// ordered anything). Pure std: this crate has no chrono
+/// dependency. Civil-from-days is Howard Hinnant's algorithm.
+fn epoch_to_rfc3339(epoch: u64) -> String {
+    let epoch = epoch as i64;
+    let days = epoch.div_euclid(86_400);
+    let secs = epoch.rem_euclid(86_400);
+    let (hour, minute, second) = (
+        (secs / 3600) as u32,
+        ((secs % 3600) / 60) as u32,
+        (secs % 60) as u32,
+    );
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{y:04}-{m:02}-{d:02}T{hour:02}:{minute:02}:{second:02}Z")
 }
 
 #[async_trait]
@@ -461,13 +520,24 @@ impl ModpackProvider for FTBClient {
             // FTB is modpack-only.
             return Ok(Vec::new());
         }
-        let limit = filters.limit_or_default();
-        let offset = filters.offset_or_default();
+        let limit = filters.limit_or_default() as usize;
+        let offset = filters.offset_or_default() as usize;
+        let has_filters = filters.game_version.is_some() || filters.loader.is_some();
         // The public search endpoint takes only a max-results
         // count (no offset): ask for one page past the offset
         // and slice locally. `/all` returns every id, so the
-        // same slice applies there.
-        let fetch_limit = limit.saturating_add(offset);
+        // same slice applies there. With game-version/loader
+        // filters the page must be filled *after* filtering —
+        // slicing first and then filtering used to return short
+        // or empty pages when the first packs did not match —
+        // so ask for more ids and fetch manifests until the
+        // page is full (bounded by
+        // `MAX_SEARCH_MANIFEST_FETCHES`).
+        let fetch_limit = if has_filters {
+            MAX_SEARCH_MANIFEST_FETCHES as u32
+        } else {
+            (limit + offset) as u32
+        };
         let ids: Vec<u64> = if filters.query.trim().is_empty() {
             let url = format!("{}/public/modpack/all", self.base_url);
             let list: FtbResponse<FtbPackList> = self.get_json(&url).await?;
@@ -492,33 +562,38 @@ impl ModpackProvider for FTBClient {
                 self.read_json_response(response, &url).await?;
             result.into_data(&url)?.packs
         };
-        // One manifest fetch per pack, capped at one page.
-        let ids: Vec<u64> = ids
-            .into_iter()
-            .skip(offset as usize)
-            .take(limit as usize)
-            .collect();
-        let packs = self.get_packs(&ids).await;
-        let mut results: Vec<ModpackSummary> = packs
-            .iter()
-            .filter(|pack| {
-                if let Some(mc) = &filters.game_version {
-                    let summary = pack_to_summary(pack);
-                    if !summary.game_versions.iter().any(|v| v == mc) {
-                        return false;
-                    }
+        // One manifest fetch per pack, in list order, until the
+        // requested page is full (or the ids / fetch cap run
+        // out). Packs that fail to load are skipped by
+        // `get_packs`, never fatal to the search.
+        let wanted = offset + limit;
+        let mut matched: Vec<ModpackSummary> = Vec::new();
+        let mut fetched = 0usize;
+        for chunk in ids.chunks(20) {
+            if matched.len() >= wanted || fetched >= MAX_SEARCH_MANIFEST_FETCHES {
+                break;
+            }
+            let packs = self.get_packs(chunk).await;
+            fetched += chunk.len();
+            for pack in &packs {
+                let summary = pack_to_summary(pack);
+                if let Some(mc) = &filters.game_version
+                    && !summary.game_versions.iter().any(|v| v == mc)
+                {
+                    continue;
                 }
-                if let Some(loader) = filters.loader {
-                    let summary = pack_to_summary(pack);
-                    if !summary.loaders.contains(&loader) {
-                        return false;
-                    }
+                if let Some(loader) = filters.loader
+                    && !summary.loaders.contains(&loader)
+                {
+                    continue;
                 }
-                true
-            })
-            .map(pack_to_summary)
-            .collect();
-        results.truncate(limit as usize);
+                matched.push(summary);
+                if matched.len() >= wanted {
+                    break;
+                }
+            }
+        }
+        let results: Vec<ModpackSummary> = matched.into_iter().skip(offset).take(limit).collect();
         info!(
             provider = "ftb",
             query = %filters.query,
@@ -546,7 +621,7 @@ impl ModpackProvider for FTBClient {
             ModpackError::NotFound(format!("FTB pack id is not numeric: '{project_id}'"))
         })?;
         let pack = self.get_pack(id).await?;
-        Ok(pack
+        let mut versions: Vec<&FtbPackVersion> = pack
             .versions
             .iter()
             .filter(|v| {
@@ -563,6 +638,19 @@ impl ModpackProvider for FTBClient {
                 }
                 true
             })
+            .collect();
+        // Newest first, as the trait promises: the API lists
+        // versions oldest first (FTB Revelation 3.2.0 → 3.7.0),
+        // so sort by `updated` descending (ties: id
+        // descending) instead of trusting the API order.
+        versions.sort_by(|a, b| {
+            b.updated
+                .unwrap_or(0)
+                .cmp(&a.updated.unwrap_or(0))
+                .then_with(|| b.id.cmp(&a.id))
+        });
+        Ok(versions
+            .into_iter()
             .map(|v| pack_version_to_version(&pack, v))
             .collect())
     }
@@ -806,5 +894,163 @@ mod tests {
             client.get_file("1", "2").await,
             Err(ModpackError::Unsupported(_))
         ));
+    }
+
+    #[test]
+    fn epoch_seconds_become_rfc3339() {
+        assert_eq!(epoch_to_rfc3339(0), "1970-01-01T00:00:00Z");
+        assert_eq!(epoch_to_rfc3339(1_700_000_000), "2023-11-14T22:13:20Z");
+        assert_eq!(epoch_to_rfc3339(1_586_743_471), "2020-04-13T02:04:31Z");
+    }
+
+    /// FTB Revelation (id 35) is a legacy pack in the live API:
+    /// `meta.isLegacy: true`, versions with Forge targets, and
+    /// a version manifest with the same shape as any other
+    /// pack. The provider surfaces the flag and installs the
+    /// pack like any other.
+    #[tokio::test]
+    async fn legacy_pack_is_listed_and_flagged() {
+        let mut routes = HashMap::new();
+        routes.insert(
+            "/public/modpack/all".to_string(),
+            r#"{"status":"success","total":1,"packs":[35]}"#.to_string(),
+        );
+        routes.insert(
+            "/public/modpack/35".to_string(),
+            r#"{"status":"success","id":35,"name":"FTB Revelation","description":"A pack",
+                "installs":1049665,
+                "art":[{"type":"square","url":"https://cdn.example.com/logo.png"}],
+                "versions":[{"id":37,"name":"3.2.0","updated":1585743471,"targets":[
+                    {"name":"minecraft","version":"1.12.2","type":"game"},
+                    {"name":"forge","version":"14.23.5.2846","type":"modloader"}]}],
+                "meta":{"isLegacy":true}}"#
+                .to_string(),
+        );
+        let server = FixtureServer::start(routes).await;
+        let results = client(&server)
+            .search(&SearchFilters::default())
+            .await
+            .unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].name, "FTB Revelation");
+        assert!(results[0].legacy);
+        let versions = client(&server)
+            .get_versions("35", None, None)
+            .await
+            .unwrap();
+        assert_eq!(versions.len(), 1);
+        assert_eq!(versions[0].version_number, "3.2.0");
+        assert_eq!(versions[0].loaders, vec![LoaderType::Forge]);
+        // The publish date is RFC 3339 now, so the updater can
+        // parse it (the old raw epoch string never parsed).
+        assert_eq!(
+            versions[0].date_published.as_deref(),
+            Some("2020-04-01T12:17:51Z")
+        );
+    }
+
+    /// Regression: the live API lists versions oldest first
+    /// (Revelation 3.2.0 → 3.7.0), but the trait promises
+    /// newest first — sort by `updated` descending.
+    #[tokio::test]
+    async fn get_versions_is_newest_first() {
+        let mut routes = HashMap::new();
+        routes.insert(
+            "/public/modpack/6".to_string(),
+            r#"{"status":"success","id":6,"name":"Old First Pack","versions":[
+                {"id":1,"name":"1.0","updated":1000000000,"targets":[
+                    {"name":"minecraft","version":"1.12.2","type":"game"}]},
+                {"id":2,"name":"2.0","updated":1700000000,"targets":[
+                    {"name":"minecraft","version":"1.12.2","type":"game"}]}
+            ]}"#
+            .to_string(),
+        );
+        let server = FixtureServer::start(routes).await;
+        let versions = client(&server).get_versions("6", None, None).await.unwrap();
+        assert_eq!(versions.len(), 2);
+        assert_eq!(versions[0].version_number, "2.0");
+        assert_eq!(versions[1].version_number, "1.0");
+        assert_eq!(
+            versions[0].date_published.as_deref(),
+            Some("2023-11-14T22:13:20Z")
+        );
+    }
+
+    /// Regression: filtering used to happen *after* slicing the
+    /// page, so a page whose first packs did not match came
+    /// back short or empty even when later packs matched. The
+    /// filter must fill the page first.
+    #[tokio::test]
+    async fn search_filter_fills_the_page() {
+        let mut routes = HashMap::new();
+        routes.insert(
+            "/public/modpack/all".to_string(),
+            r#"{"status":"success","total":2,"packs":[5,6]}"#.to_string(),
+        );
+        routes.insert(
+            "/public/modpack/5".to_string(),
+            r#"{"status":"success","id":5,"name":"Old Pack","versions":[
+                {"id":89,"name":"1.0","updated":1700000000,"targets":[
+                    {"name":"minecraft","version":"1.12.2","type":"game"},
+                    {"name":"forge","version":"14.23.5.2847","type":"modloader"}]}
+            ]}"#
+            .to_string(),
+        );
+        routes.insert(
+            "/public/modpack/6".to_string(),
+            r#"{"status":"success","id":6,"name":"New Pack","versions":[
+                {"id":90,"name":"1.0","updated":1700000000,"targets":[
+                    {"name":"minecraft","version":"1.21.1","type":"game"},
+                    {"name":"fabric","version":"0.16.9","type":"modloader"}]}
+            ]}"#
+            .to_string(),
+        );
+        let server = FixtureServer::start(routes).await;
+        // Only pack 6 matches 1.21.1, and it is second in the
+        // list: the old slice-then-filter code returned an
+        // empty page here.
+        let results = client(&server)
+            .search(&SearchFilters {
+                game_version: Some("1.21.1".to_string()),
+                limit: Some(1),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].name, "New Pack");
+        assert_eq!(results[0].loaders, vec![LoaderType::Fabric]);
+    }
+
+    #[tokio::test]
+    async fn rate_limit_is_a_provider_error() {
+        // A 429 must say "rate limit" instead of surfacing as
+        // a bare HTTP status.
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buf = [0u8; 8192];
+            let Ok(_) = socket.read(&mut buf).await else {
+                return;
+            };
+            let body = r#"{"status":"error","message":"rate limited"}"#;
+            let response = format!(
+                "HTTP/1.1 429 Too Many Requests\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        });
+        let client = FTBClient::with_options(format!("http://127.0.0.1:{}", addr.port()), true);
+        let err = client.search(&SearchFilters::default()).await.unwrap_err();
+        assert!(
+            matches!(err, ModpackError::Provider { ref message, .. } if message.contains("429")),
+            "{err}"
+        );
     }
 }

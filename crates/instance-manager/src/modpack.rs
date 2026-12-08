@@ -47,7 +47,7 @@ use std::sync::atomic::AtomicBool;
 use download_manager::{DownloadManager, DownloadRequest, md5_file, sha1_file};
 use launcher_core::{
     EventPayload, InstallStatus, Instance, InstanceChange, JobError, JobState, JobType,
-    LauncherError, Loader, LoaderType, ModpackInfo,
+    LauncherError, Loader, LoaderType, ModpackInfo, is_valid_loader_version,
 };
 use launcher_storage::installed_files::{self, InstalledFile};
 use launcher_storage::instances as instance_store;
@@ -547,7 +547,7 @@ impl InstanceManager {
         version_id: &str,
         project: &ModpackSummary,
     ) -> launcher_core::Result<PreparedImport> {
-        let plan = self
+        let mut plan = self
             .modpack_manager
             .install_manifest(provider, project_id, version_id)
             .await
@@ -561,6 +561,50 @@ impl InstanceManager {
             ),
             None => None,
         };
+        // Technic single-zip packs: the Platform API reports no
+        // loader, so the zip itself is the only source —
+        // `bin/version.json` (Fabric/Quilt/Forge/NeoForge) or
+        // `bin/modpack.jar` (Forge). Without this the pack
+        // installs as Vanilla in silence. The zip evidence only
+        // fills a loader the manifest does not already state. A
+        // Forge universal jar whose version is unknown
+        // (`bin/modpack.jar` present, no version anywhere) fails
+        // the import with an actionable error instead of
+        // launching Vanilla in silence; a zip that says nothing
+        // at all keeps the previous behaviour (Vanilla).
+        if plan.manifest.format == ModpackFormat::Technic
+            && plan.manifest.loader.is_none()
+            && let Some(path) = &archive_path
+        {
+            match modpack_manager::inspect_technic_zip_file(path) {
+                Ok(info) => {
+                    if let Some(loader) = info.loader.and_then(|l| l.as_loader()) {
+                        if is_valid_loader_version(loader.version.trim()) {
+                            info!(
+                                loader_kind = loader.kind.as_str(),
+                                loader_version = %loader.version,
+                                "Technic pack loader detected from the archive"
+                            );
+                            plan.manifest.loader = Some(loader);
+                        } else {
+                            warn!(
+                                loader_version = %loader.version,
+                                "Technic pack loader version from the archive is not valid, ignoring it"
+                            );
+                        }
+                    }
+                    if info.has_modpack_jar && plan.manifest.loader.is_none() {
+                        return Err(modpack_err(ModpackError::Unsupported(format!(
+                            "este modpack Technic usa Forge, mas a versão do Forge não pôde ser determinada a partir do arquivo (bin/modpack.jar sem versão); veja a versão do Forge na página do modpack e instale-a manualmente numa instância {}",
+                            plan.manifest.game_version
+                        ))));
+                    }
+                }
+                Err(err) => {
+                    warn!("could not inspect Technic pack archive for a loader: {err}")
+                }
+            }
+        }
         let record = ImportedModpack {
             provider: Some(provider),
             format: plan.manifest.format,

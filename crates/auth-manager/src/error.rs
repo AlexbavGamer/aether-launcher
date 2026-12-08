@@ -1,6 +1,11 @@
 //! Errors for the auth flow. No variant ever carries a token,
 //! an authorization code or a PKCE verifier — messages are safe
 //! to show in the UI and to log.
+//!
+//! The messages are in pt-BR: the Accounts screen shows them to
+//! the user verbatim (`invokeErrorMessage`). Technical detail
+//! quoted from a server answer (e.g. Microsoft's
+//! `error_description`) stays in the server's own language.
 
 use thiserror::Error;
 use uuid::Uuid;
@@ -10,16 +15,16 @@ use crate::config::MINECRAFT_API_APPROVAL_URL;
 /// Errors from Microsoft / Xbox / Minecraft authentication.
 #[derive(Debug, Error)]
 pub enum AuthError {
-    #[error("HTTP error talking to the auth service: {0}")]
+    #[error("erro de HTTP ao falar com o serviço de autenticação: {0}")]
     Http(String),
 
-    #[error("the auth service answered in an unexpected format: {0}")]
+    #[error("o serviço de autenticação respondeu num formato inesperado: {0}")]
     InvalidResponse(String),
 
-    #[error("Microsoft refused the token request: {0}")]
+    #[error("a Microsoft recusou a solicitação de token: {0}")]
     TokenExchange(String),
 
-    #[error("Xbox Live refused the sign-in: {0}")]
+    #[error("o Xbox Live recusou o login: {0}")]
     Xbox(String),
 
     #[error(
@@ -28,15 +33,15 @@ pub enum AuthError {
     MinecraftNotApproved,
 
     #[error(
-        "this Microsoft account does not own Minecraft: Java Edition (the Minecraft profile endpoint answered 404)"
+        "esta conta Microsoft não possui Minecraft: Java Edition (o endpoint de perfil do Minecraft respondeu 404)"
     )]
     NoMinecraftGame,
 
-    #[error("no login is in progress; start the login first")]
+    #[error("nenhum login em andamento; comece o login primeiro")]
     NoPendingLogin,
 
     #[error(
-        "the login expired (the authorization code is only valid for a few minutes); start the login again"
+        "o login expirou (o código de autorização só vale por alguns minutos); comece o login de novo"
     )]
     LoginExpired,
 
@@ -58,30 +63,30 @@ pub enum AuthError {
     )]
     DeviceCodeDenied,
 
-    #[error("the authorization code or redirect URL is invalid: {0}")]
+    #[error("o código de autorização ou a URL de retorno é inválido: {0}")]
     InvalidCode(String),
 
-    #[error("secure storage (OS keyring) is unavailable: {0}")]
+    #[error("o armazenamento seguro do sistema (keyring) está indisponível: {0}")]
     SecureStorage(String),
 
-    #[error("could not read or write the accounts file: {0}")]
+    #[error("não foi possível ler ou escrever o arquivo de contas: {0}")]
     Storage(String),
 
-    #[error("account not found: {0}")]
+    #[error("conta não encontrada: {0}")]
     AccountNotFound(Uuid),
 
-    #[error("the saved sign-in for this account is gone or invalid; sign in again")]
+    #[error("o login salvo desta conta sumiu ou é inválido; entre de novo")]
     RefreshTokenMissing,
 
     #[error(
-        "the renewed sign-in belongs to a different Minecraft account ({0}); refusing to replace the saved account — sign in again with the right account"
+        "o login renovado pertence a outra conta do Minecraft ({0}); recusando substituir a conta salva — entre de novo com a conta certa"
     )]
     AccountMismatch(Uuid),
 
-    #[error("the Microsoft sign-in could not be renewed: {0}")]
+    #[error("não foi possível renovar o login da Microsoft: {0}")]
     RefreshFailed(String),
 
-    #[error("could not open the browser: {0}")]
+    #[error("não foi possível abrir o navegador: {0}")]
     OpenBrowser(String),
 }
 

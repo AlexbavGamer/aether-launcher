@@ -240,13 +240,11 @@ impl VanillaInstaller {
         let staging = self.staging_root(instance_id);
         self.prepare_staging(&staging, &instance.game_version)
             .await?;
-        let result = self
-            .install_steps(job_id, &instance, &staging, &cancel)
-            .await;
-        if result.is_ok() {
-            let _ = tokio::fs::remove_dir_all(&staging).await;
-        }
-        result
+        // On success `install_steps` removes the staging tree
+        // itself, before marking the job complete; on failure
+        // or cancel it is kept, so a retry resumes downloads.
+        self.install_steps(job_id, &instance, &staging, &cancel)
+            .await
     }
 
     /// Prepare the staging directory for a version. A previous
@@ -441,6 +439,19 @@ impl VanillaInstaller {
         let (event, payload) =
             EventPayload::instance_changed(instance.id, InstanceChange::Installed);
         self.sink.emit(event, payload);
+        // Staging is removed *before* the job is marked
+        // complete: `Completed` must mean the install is fully
+        // done, staging included. A waiter that sees `Completed`
+        // and then checks the staging directory (the
+        // `install_vanilla_happy_path` test does exactly this)
+        // would otherwise race the cleanup that used to run in
+        // `run_inner` after `install_steps` returned — the same
+        // race the loader install already fixed. Failures keep
+        // staging (a retry resumes downloads), so this only
+        // runs on the success path; a removal failure is
+        // ignored, like before — a leftover tree is discarded
+        // by `prepare_staging` on the next install.
+        let _ = tokio::fs::remove_dir_all(staging).await;
         self.jobs.complete(job_id).await?;
         Ok(())
     }
