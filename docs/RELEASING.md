@@ -26,8 +26,8 @@ inventadas). Quem quiser a versão nova baixa da release.
 
 O repositório é **público** desde 2026-12-07
 (`AlexbavGamer/stratus-launcher`): a release aparece para
-qualquer pessoa. Versão atual: **0.1.69** (head `09f2138e`,
-commit 69) — a próxima release é a tag **`v0.1.69`** (via
+qualquer pessoa. Versão atual: **0.1.75** (head `4034d46e`,
+commit 75) — a próxima release é a tag **`v0.1.75`** (via
 `release.bat`, que calcula a tag pelo número de commits).
 
 ## 2. Versão: quem manda é a tag
