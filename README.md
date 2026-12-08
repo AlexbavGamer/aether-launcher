@@ -1,5 +1,7 @@
 # Stratus Launcher
 
+[English version](README.en.md)
+
 Launcher independente para Minecraft: Java Edition, com backend em Rust e interface desktop em Tauri 2 + React + TypeScript.
 
 > Status: em desenvolvimento ativo. Baixe a última versão na aba [Releases](https://github.com/AlexbavGamer/stratus-launcher/releases).
