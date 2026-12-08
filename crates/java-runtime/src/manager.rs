@@ -887,7 +887,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let runtime = dir.join("java").join("java-runtime-gamma").join("17.0.2");
         std::fs::create_dir_all(runtime.join("bin")).unwrap();
-        std::fs::write(runtime.join("bin").join("java"), b"fake").unwrap();
+        std::fs::write(java_executable_path(&runtime), b"fake").unwrap();
         let marker = RuntimeMarker {
             component: "java-runtime-gamma".to_string(),
             version: "17.0.2".to_string(),
@@ -927,7 +927,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let runtime = dir.join("java").join("java-runtime-gamma").join("17.0.2");
         std::fs::create_dir_all(runtime.join("bin")).unwrap();
-        std::fs::write(runtime.join("bin").join("java"), b"fake").unwrap();
+        std::fs::write(java_executable_path(&runtime), b"fake").unwrap();
         std::fs::write(
             runtime.join(MARKER_FILE),
             serde_json::to_string(&RuntimeMarker {

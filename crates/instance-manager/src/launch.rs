@@ -1164,7 +1164,10 @@ mod tests {
         let (root, manager) = test_manager("remove-runtime");
         let runtime_dir = root.join("java").join("java-runtime-gamma").join("17.0.2");
         std::fs::create_dir_all(runtime_dir.join("bin")).unwrap();
-        std::fs::write(runtime_dir.join("bin").join("java"), b"fake").unwrap();
+        // The fixture must use the platform executable name
+        // (`java.exe` on Windows): list_runtimes skips runtimes
+        // whose executable is missing.
+        std::fs::write(java_runtime::java_executable_path(&runtime_dir), b"fake").unwrap();
         std::fs::write(
             runtime_dir.join(".stratus-runtime.json"),
             r#"{"component":"java-runtime-gamma","version":"17.0.2","released":"","manifest_sha1":"a9993e364706816aba3e25717850c26c9cd0d89d"}"#,
