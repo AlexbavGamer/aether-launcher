@@ -13,8 +13,26 @@ name: Build
 on:
   push:
     branches: [main]
+    # Só roda quando código Rust ou frontend (ou o próprio workflow) muda:
+    # pushes só de docs (README, docs/) não disparam o build.
+    paths:
+      - 'crates/**'
+      - 'apps/desktop/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'scripts/**'
+      - 'frontend/**'
+      - '.github/workflows/build.yml'
   pull_request:
     branches: [main]
+    paths:
+      - 'crates/**'
+      - 'apps/desktop/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'scripts/**'
+      - 'frontend/**'
+      - '.github/workflows/build.yml'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -62,17 +80,6 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Test
-        # continue-on-error: em 2026-12-05 o workspace NÃO está
-        # verde — `forge_install_via_prism_meta`
-        # (instance-manager/tests/install_loader.rs) falha de forma
-        # determinística: o job é marcado como concluído no fim de
-        # `install_steps`, ANTES da remoção do staging em
-        # `run_inner`, e o teste verifica o staging sem ceder a
-        # thread (race pré-existente, não causada pelo build
-        # Linux). O passo roda e mostra o resultado, mas não
-        # bloqueia os artefatos. Quando a race for corrigida,
-        # remover o continue-on-error e voltar a falhar o job.
-        continue-on-error: true
         run: cargo test --workspace
 
       - name: Build frontend
@@ -135,15 +142,7 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Test
-        # Os dois testes de install_java_runtime usam um Java falso
-        # que é um script #!/bin/sh, que não roda no Windows
-        # (limitação conhecida, fora de escopo).
-        # continue-on-error: mesmo motivo do job Linux — o
-        # `forge_install_via_prism_meta` falha pela race
-        # job-concluído-antes-da-limpeza-do-staging (a race não é
-        # específica do Linux). Remover quando a race for corrigida.
-        continue-on-error: true
-        run: cargo test --workspace -- --skip install_java_runtime_via_manager --skip install_java_runtime_for_instance
+        run: cargo test --workspace
 
       - name: Build frontend
         working-directory: frontend
