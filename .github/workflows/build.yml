@@ -1,4 +1,4 @@
-# CI do Aether Launcher: testes, lint e builds por plataforma.
+# CI do Stratus Launcher: testes, lint e builds por plataforma.
 #
 # Artefatos publicados em cada run:
 # - Linux:   binário, .deb e .AppImage
@@ -92,10 +92,10 @@ jobs:
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: aether-launcher-linux
+          name: stratus-launcher-linux
           if-no-files-found: error
           path: |
-            target/release/aether-launcher
+            target/release/stratus-launcher
             target/release/bundle/deb/*.deb
             target/release/bundle/appimage/*.AppImage
 
@@ -156,9 +156,9 @@ jobs:
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: aether-launcher-windows
+          name: stratus-launcher-windows
           if-no-files-found: error
           path: |
-            target/release/aether-launcher.exe
+            target/release/stratus-launcher.exe
             target/release/bundle/msi/*.msi
             target/release/bundle/nsis/*-setup.exe

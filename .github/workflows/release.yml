@@ -1,4 +1,4 @@
-# Release do Aether Launcher: publica uma GitHub Release com os
+# Release do Stratus Launcher: publica uma GitHub Release com os
 # binários (Windows + Linux) quando uma tag v0.1.* é criada, ou
 # manualmente (workflow_dispatch) como rascunho para revisão.
 #
@@ -85,14 +85,14 @@ jobs:
         os: [windows-latest, ubuntu-24.04]
         include:
           - os: windows-latest
-            artifact: aether-launcher-windows
+            artifact: stratus-launcher-windows
             bundles: nsis,msi
             files: |
-              target/release/aether-launcher.exe
+              target/release/stratus-launcher.exe
               target/release/bundle/msi/*.msi
               target/release/bundle/nsis/*-setup.exe
           - os: ubuntu-24.04
-            artifact: aether-launcher-linux
+            artifact: stratus-launcher-linux
             bundles: deb,appimage
             files: |
               target/release/bundle/deb/*.deb
@@ -171,13 +171,13 @@ jobs:
       - name: Download Windows artifacts
         uses: actions/download-artifact@v4
         with:
-          name: aether-launcher-windows
+          name: stratus-launcher-windows
           path: artifacts/windows
 
       - name: Download Linux artifacts
         uses: actions/download-artifact@v4
         with:
-          name: aether-launcher-linux
+          name: stratus-launcher-linux
           path: artifacts/linux
 
       # Cria a release na tag (se a tag ainda não existir — caso do
@@ -188,13 +188,13 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
-          name: Aether Launcher ${{ needs.prepare.outputs.tag }}
+          name: Stratus Launcher ${{ needs.prepare.outputs.tag }}
           draft: ${{ needs.prepare.outputs.draft }}
           prerelease: ${{ needs.prepare.outputs.prerelease }}
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: |
-            artifacts/windows/**/aether-launcher.exe
+            artifacts/windows/**/stratus-launcher.exe
             artifacts/windows/**/*.msi
             artifacts/windows/**/*-setup.exe
             artifacts/linux/**/*.deb
