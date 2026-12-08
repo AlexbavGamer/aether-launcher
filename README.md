@@ -3,48 +3,104 @@
 Launcher independente para Minecraft: Java Edition, com backend em
 Rust e interface desktop em Tauri 2 + React + TypeScript.
 
-> **Estado: Fase 8 — Lançamento, concluída (versão 0.1.0-dev).** O aplicativo
-> abre, persiste configurações, gerencia instâncias, instala o
-> Minecraft Vanilla de verdade (manifesto da Mojang, client JAR,
-> bibliotecas, natives e assets, com validação SHA-1 e instalação
-> transacional) e **lança o jogo**: usa só os runtimes Java
-> baixados pelo próprio launcher (e baixa o necessário ao clicar
-> em Jogar, com progresso no job), valida a versão exigida, monta
-> o comando a partir do version JSON e executa o processo com
-> logs em tempo real e botão Parar.
-> A sessão de lançamento usa a **conta Microsoft padrão**
-> (nome, UUID e token reais do Minecraft) quando há uma conta
-> selecionada, e continua **offline** quando não há. A Fase 5
-> adiciona **loaders**: Fabric e Quilt instalam de verdade a
-> partir das APIs oficiais (perfil, bibliotecas e argumentos
-> mesclados no lançamento), e Forge e NeoForge instalam de
-> verdade via Meta do PrismLauncher (ver "Forge e NeoForge via
-> Meta do PrismLauncher" abaixo). A Fase 6
-> adiciona **modpacks**: pesquisa real em Modrinth e CurseForge,
-> importação de arquivos `.mrpack` e ZIPs de exportação
-> CurseForge (com resolução dos arquivos do manifesto, arquivos
-> indisponíveis reportados em vez de interromper a importação,
-> e instalação do jogo + loader + arquivos do pacote numa nova
-> instância) e exportação nos dois formatos. A Fase 7 adiciona
-> **gestão avançada**: mods, resource packs, shaders e mundos
-> por instância (listar, habilitar/desabilitar, remover,
-> adicionar arquivos locais validados), duplicação de
-> instâncias, backup e restauração em ZIP, e exportação de
-> diagnóstico sem dados sensíveis. O extra da Fase 7 adiciona
-> **compartilhamento de modpacks por código e link
-> (`stratus://modpack?code=…`)**, sem servidor: o código leva o
-> nome do pacote, a versão do jogo, o loader e a lista de
-> arquivos — sem overrides/configs (a fidelidade total continua
-> sendo a exportação `.mrpack`). O login real com
-> uma conta Microsoft **não** foi testado neste VM (sem
-> navegador com sessão Microsoft e sem Secret Service — ver
-> "Limitação conhecida" abaixo); o fluxo completo foi provado
-> contra um servidor local de fixtures. A Fase 8 fecha o
-> lançamento: regressão completa registrada abaixo, documentação
-> de release, builds por plataforma, atualizador, assinatura e
-> privacidade/licenças documentados (ver a seção da Fase 8).
-> Nada foi assinado nem publicado: não há certificados nem
-> repositório público ainda.
+> **Estado: versão 0.1.68 (commit 68, `4a3b0365`), repositório público.**
+> O aplicativo abre, persiste configurações, gerencia instâncias,
+> instala o Minecraft Vanilla de verdade (manifesto da Mojang,
+> client JAR, bibliotecas, natives e assets, com validação SHA-1 e
+> instalação transacional) e **lança o jogo**: usa só os runtimes
+> Java baixados pelo próprio launcher (e baixa o necessário ao
+> clicar em Jogar, com progresso no job), valida a versão exigida,
+> monta o comando a partir do version JSON e executa o processo com
+> logs em tempo real e botão Parar. A sessão de lançamento usa a
+> **conta Microsoft padrão** (nome, UUID e token reais do
+> Minecraft) quando há uma conta selecionada, e continua
+> **offline** quando não há. Loaders Fabric, Quilt, Forge e
+> NeoForge instalam de verdade (ver Fase 5). Modpacks com pesquisa
+> real em Modrinth, CurseForge, ATLauncher, FTB e Technic,
+> importação de `.mrpack`/ZIP e **compartilhamento por código
+> `STRATUS2-` com configs e scripts embutidos** (ver
+> "Compartilhamento de modpacks por código"). A primeira release
+> pública é a **v0.1.65** (GitHub Releases, 5 binários: `.exe`,
+> MSI, NSIS, `.deb` e AppImage). Nada foi assinado: não há
+> certificados ainda. O login real com uma conta Microsoft
+> **não** foi testado neste VM (sem navegador com sessão Microsoft
+> e sem Secret Service — ver "Limitação conhecida" abaixo); o
+> fluxo completo foi provado contra um servidor local de fixtures.
+> A versão segue o esquema `0.1.<nº de commits>` (ver
+> "Auto-versionamento" em "O que mudou depois da Fase 8").
+
+## Sumário
+
+- [Como usar](#como-usar)
+- [Estabilização pós-auditoria (2026-12-05)](#estabilização-pós-auditoria-2026-12-05)
+- [O que está pronto (Fase 1)](#o-que-está-pronto-fase-1)
+- [O que está pronto (Fase 2 — Vanilla)](#o-que-está-pronto-fase-2--vanilla)
+- [O que está pronto (Fase 3 — Java e execução)](#o-que-está-pronto-fase-3--java-e-execução)
+- [O que está pronto (Fase 4 — Contas)](#o-que-está-pronto-fase-4--contas)
+- [O que está pronto (Fase 5 — Loaders)](#o-que-está-pronto-fase-5--loaders)
+- [O que está pronto (Fase 6 — Modpacks e provedores)](#o-que-está-pronto-fase-6--modpacks-e-provedores)
+- [O que está pronto (Fase 7 — Gestão avançada)](#o-que-está-pronto-fase-7--gestão-avançada)
+- [O que está pronto (Extra da Fase 7 — Compartilhamento de modpacks por código)](#o-que-está-pronto-extra-da-fase-7--compartilhamento-de-modpacks-por-código)
+- [O que está pronto (Fase 8 — Lançamento)](#o-que-está-pronto-fase-8--lançamento)
+- [O que mudou depois da Fase 8](#o-que-mudou-depois-da-fase-8)
+- [Privacidade e licenças](#privacidade-e-licenças)
+- [Pendente de confirmação do usuário](#pendente-de-confirmação-do-usuário)
+- [Depois do lançamento (próximos passos)](#depois-do-lançamento-próximos-passos)
+- [Instalar](#instalar)
+- [Rodar](#rodar)
+- [Build no Linux](#build-no-linux)
+- [Logs e relatórios de crash](#logs-e-relatórios-de-crash)
+- [Testar](#testar)
+- [Limitação conhecida: build Tauri sem GUI neste VM](#limitação-conhecida-build-tauri-sem-gui-neste-vm)
+- [Limitação conhecida: gestão de conteúdo com o jogo real neste VM](#limitação-conhecida-gestão-de-conteúdo-com-o-jogo-real-neste-vm)
+- [Limitação conhecida: login real com conta Microsoft neste VM](#limitação-conhecida-login-real-com-conta-microsoft-neste-vm)
+- [Limitação conhecida: lançamento real do jogo neste VM](#limitação-conhecida-lançamento-real-do-jogo-neste-vm)
+- [Forge e NeoForge via Meta do PrismLauncher (ForgeWrapper)](#forge-e-neoforge-via-meta-do-prismlauncher-forgewrapper)
+- [Limitação conhecida: instalação e lançamento reais de loaders neste VM](#limitação-conhecida-instalação-e-lançamento-reais-de-loaders-neste-vm)
+- [Limitação conhecida: importação real de modpack neste VM](#limitação-conhecida-importação-real-de-modpack-neste-vm)
+- [Limitação conhecida: download completo do jogo neste VM](#limitação-conhecida-download-completo-do-jogo-neste-vm)
+- [Visual: o que foi substituído em relação ao mockup (e por quê)](#visual-o-que-foi-substituído-em-relação-ao-mockup-e-por-quê)
+- [Estrutura](#estrutura)
+- [Layout de dados (compartilhado, estilo PrismLauncher)](#layout-de-dados-compartilhado-estilo-prismlauncher)
+- [Solução de problemas](#solução-de-problemas)
+- [Como contribuir](#como-contribuir)
+- [Links](#links)
+
+## Como usar
+
+- **Criar uma instância:** Biblioteca → Nova instância, escolha a
+  versão do Minecraft (lista real do manifesto da Mojang), o loader
+  (Vanilla, Fabric, Quilt, Forge ou NeoForge) e a memória; depois
+  **Instalar Vanilla** (e **Instalar Loader**, se houver loader) no
+  painel de detalhes. O botão **Jogar** habilita quando o jogo está
+  instalado e há um Java válido — o launcher baixa o runtime Java
+  da Mojang sozinho quando preciso.
+- **Instalar um modpack:** página **Modpacks** — pesquise em
+  Modrinth, CurseForge, ATLauncher, FTB ou Technic (20 resultados
+  por página, com Anterior/Próxima), abra os detalhes, escolha a
+  versão compatível e instale numa nova instância; ou importe um
+  arquivo `.mrpack`/ZIP, ou um código de compartilhamento (abaixo).
+- **Compartilhar um modpack:** na página **Modpacks**, seção
+  Compartilhar, escolha uma instância importada de modpack e gere
+  o código `STRATUS2-` (com configs e scripts) e o link
+  `stratus://modpack?code=…`; quem recebe cola o código ou o link
+  na seção Importar por código. Sem servidor: o código é
+  autocontido. Para fidelidade total (arquivos grandes ou binários
+  fora do código), use a exportação `.mrpack`.
+- **Buscar qualquer coisa:** **Ctrl+K** (ou o campo de busca do
+  cabeçalho) abre a paleta global: instâncias, ações, mods do
+  Modrinth e do CurseForge (5 por provedor) — escolher um mod abre
+  os detalhes com instalação na instância escolhida.
+- **Gerenciar conteúdo:** no painel de detalhes da instância, abas
+  Mods / Resource Packs / Shaders / Mundos (habilitar, desabilitar,
+  remover, adicionar); botões Duplicar, Backup e Restaurar.
+- **Contas:** página **Contas** — entrar com a Microsoft (navegador
+  ou código), escolher a conta padrão e renovar/remover. Sem conta,
+  o jogo abre offline (servidores que exigem autenticação recusam).
+- **Downloads e logs:** página **Downloads** (progresso e "Limpar
+  concluídos") e página **Logs** (`stratus.log` com rolagem
+  automática). A página **Sobre** mostra versão, commit e data do
+  build.
 
 ## Estabilização pós-auditoria (2026-12-05)
 
@@ -57,9 +113,10 @@ corrigido** (AU-1, validação ao vivo do login, que depende de
 aprovação da Microsoft e de máquina real — ver abaixo).
 
 - **Testes:** `cargo test --workspace --exclude
-  stratus-launcher-desktop` — **283 passando, 0 falhando, 5
-  ignorados** (eram 203 na auditoria). `npm run build`
-  passando (1612 módulos). `cargo fmt --check` passando.
+  stratus-launcher-desktop` — **577 passando, 0 falhando, 6
+  ignorados** (64 suítes; eram 203 na auditoria e 283 após as
+  correções — ver "Resultado verificado — atual" em Testar).
+  `npm run build` passando. `cargo fmt --check` passando.
   `cargo clippy --all-targets` sem erros e **sem warnings**
   (eram 12).
 - **Persistência:** `instance.json` é de fato a fonte da
@@ -86,12 +143,57 @@ aprovação da Microsoft e de máquina real — ver abaixo).
 - **Desktop:** `cargo check -p stratus-launcher-desktop`
   continua bloqueado neste VM (faltam `gdk`/`webkit`; apt com
   pacotes quebrados — ver "Limitação conhecida" abaixo), mas
-  os 59 comandos, DTOs e `AppState` foram verificados por
-  compilação num crate temporário com as dependências reais.
+  os 89 comandos, DTOs e `AppState` foram verificados por
+  compilação no harness em `~/workspace/aether-desktop-typecheck/`
+  com as dependências reais.
 - **Dependências:** `cargo audit` rodado (7 vulnerabilidades:
   `libsqlite3-sys` e `zip` 4.6.1; 4 "unmaintained" sem
   correção disponível) — upgrades pendentes por exigirem major
   bumps; exposição analisada como baixa (ver AUDIT.md, A-8).
+
+### Depois da auditoria (2026-12-07 — 2026-12-08)
+
+- **Renomeado para Stratus Launcher** (era Aether Launcher):
+  o nome colidia com outros launchers no GitHub. Repositório
+  público em `https://github.com/AlexbavGamer/stratus-launcher`
+  (branch `main`); o endereço antigo redireciona. Nome de
+  exibição "Stratus Launcher", identificador
+  `dev.stratus.launcher`, executável `stratus-launcher`,
+  pasta de dados `stratus-launcher`, `stratus.log`,
+  `stratus.db`, prefixo de compartilhamento `STRATUS1-` →
+  `STRATUS2-` (v2), variáveis de ambiente `STRATUS_*`.
+- **Repositório público + CI**: workflows em
+  `.github/workflows/` (`build.yml` roda em todo push para
+  `main` e em pull requests: testes, clippy, fmt e builds
+  Linux/Windows; `release.yml` publica a GitHub Release quando
+  uma tag `v0.1.*` é criada). A primeira release pública é a
+  **v0.1.65** (5 binários).
+- **Auto-versionamento**: a versão é `0.1.<nº de commits>`
+  (`scripts/sync-version.mjs`, rodado pelo `build-all.bat`),
+  escrita em `tauri.conf.json`, `package.json`, `Cargo.toml` e
+  `frontend/src/version.ts`; a página Sobre mostra versão,
+  commit e data; o `stratus.log` abre com a versão e o commit.
+- **Release automatizada**: `release.bat` (Windows) calcula a
+  próxima versão, cria a tag e envia — o workflow de release
+  builda e publica (ver `docs/RELEASING.md`).
+- **Paginação** em Modpacks e Mods: 20 resultados por página,
+  com Anterior/Próxima (Modrinth usa `offset`, CurseForge usa
+  `index`, os demais provedores fatiam localmente).
+- **Busca global (Ctrl+K)**: o campo de busca do cabeçalho
+  abre a mesma paleta; ela pesquisa mods no Modrinth e no
+  CurseForge (5 por provedor) e instala na instância escolhida.
+  Versão de mod sem URL de download direto mostra "Baixar no
+  navegador" (URL `curseforge.com/minecraft/mc-mods/<slug>/download/<arquivo>`).
+- **Memória por instância** editável no painel de detalhes
+  (mínimo/máximo em MB); **log com rolagem automática** e
+  **"Limpar concluídos"** em Downloads.
+- **Compartilhamento v2**: o código `STRATUS2-` embute
+  `config/`, `defaultconfigs/`, `scripts/` e `kubejs/`
+  (comprimido com bzip2 nível 9, teto de 4 MiB de JSON);
+  códigos v1 (`STRATUS1-`) continuam válidos. Ver a seção do
+  compartilhamento.
+- **`.bat` em CRLF**: `.gitattributes` fixa
+  `*.bat text eol=crlf` (o `cmd.exe` falha com `.bat` em LF).
 
 Pendências que só se resolvem fora deste VM: build Tauri
 real, login Microsoft ao vivo, instalação/launch reais
@@ -122,8 +224,7 @@ confirmação do CSP da skin no WebView real.
   `rename_instance`, `delete_instance`, `get_download_jobs`,
   `cancel_job`, `clear_finished_jobs` — com DTOs versionados (`api_version = 1`).
 - Frontend seguindo o mockup oficial do usuário (ver
-  `docs/14-ui-design-specification.md` no planejamento e a preview
-  em `preview/preview-1672x941.png`): sidebar em português, hero,
+  `docs/14-ui-design-specification.md` no planejamento): sidebar em português, hero,
   Biblioteca, painel de detalhes e barra de download.
 
 ## O que está pronto (Fase 2 — Vanilla)
@@ -442,7 +543,8 @@ confirmação do CSP da skin no WebView real.
 ## O que está pronto (Fase 6 — Modpacks e provedores)
 
 - Novos crates de domínio (sem dependência de Tauri/frontend):
-  `modpack-manager`, `provider-modrinth` e `provider-curseforge`.
+  `modpack-manager`, `provider-modrinth`, `provider-curseforge`,
+  `provider-atlauncher`, `provider-ftb` e `provider-technic`.
   Os provedores implementam o contrato `ModpackProvider`
   (definido em `modpack-manager`): pesquisa, detalhes do projeto,
   versões e resolução de arquivo por projeto/arquivo. A camada de
@@ -470,6 +572,10 @@ confirmação do CSP da skin no WebView real.
   **não são suportados**: o endpoint `shared-profile` observado
   em implementações comunitárias é indocumentado e não confirmado
   (docs/07, ADR-007); a importação de ZIP é o fallback suportado.
+- **ATLauncher, FTB e Technic** — provedores com o mesmo contrato
+  `ModpackProvider` (pesquisa de modpacks, detalhes do projeto e
+  versões). A pesquisa pagina localmente quando a API do provedor
+  não pagina (o Modrinth usa `offset` e o CurseForge usa `index`).
 - **Importação ZIP** (`modpack-manager`): Modrinth (`.mrpack` —
   `modrinth.index.json` com `formatVersion: 1`, `versionId`,
   `dependencies` e `files[]` com URLs, hashes e regras de ambiente)
@@ -513,8 +619,11 @@ confirmação do CSP da skin no WebView real.
 - Comandos Tauri (Fase 6): `get_provider_status`,
   `search_modpacks`, `get_modpack_project`, `get_modpack_versions`,
   `import_modpack`, `export_modpack` e `get_instance_modpack`.
-- Frontend: página **Modpacks** com abas Modrinth/CurseForge,
-  pesquisa real (termo, versão do Minecraft, loader), detalhes e
+- Frontend: página **Modpacks** com abas por provedor (Modrinth,
+  CurseForge, ATLauncher, FTB, Technic),
+  pesquisa real (termo, versão do Minecraft, loader) com
+  **paginação — 20 resultados por página, com Anterior/Próxima**,
+  detalhes e
   versões com compatibilidade, instalação em nova instância,
   importação por ZIP com seletor de arquivo
   (`@tauri-apps/plugin-dialog`, com campo de caminho como
@@ -624,51 +733,69 @@ confirmação do CSP da skin no WebView real.
 ## O que está pronto (Extra da Fase 7 — Compartilhamento de modpacks por código)
 
 - **Sem servidor, sem código curto**: o código é autocontido
-  (`modpack-manager/src/share.rs`). Formato versionado
-  `STRATUS1-<base64url(deflate(JSON compacto))>`, com
-  `format_version: 1` dentro do JSON; o JSON é comprimido com
-  DEFLATE (`flate2`, já dependência transitiva via `zip`) para
-  o código continuar copiável mesmo com muitos arquivos. O
+  (`modpack-manager/src/share.rs`). Formato versionado, com o
+  prefixo selecionando o codec: **v2
+  `STRATUS2-<base64url(bzip2-9(JSON compacto))>`**, com
+  `format_version: 2` dentro do JSON; **v1
+  `STRATUS1-<base64url(deflate(JSON compacto))>` continua
+  decodificando** (compatibilidade retroativa). O bzip2 nível 9
+  foi medido num conjunto realista de configs/scripts: comprime
+  ~16,7×, 42% menor que o deflate nível 9. O
   link é `stratus://modpack?code=<código>`; a importação aceita
   o código cru ou o link (inclusive com o parâmetro
   percent-encoded). Nenhum domínio `https` próprio foi
   inventado e nenhum protocolo foi registrado fora do que o
   Tauri já suporta. O Share Link oficial da CurseForge continua
   **não** suportado (ADR-007).
-- **Conteúdo do código**: só o nome do pacote, a versão do
+- **Conteúdo do código**: o nome do pacote, a versão do
   jogo, o loader + versão e a lista de arquivos — cada arquivo
-  com provedor (`modrinth`/`curseforge`), `project_id` e
-  `file_id` (CurseForge) ou `url` + `sha1` + `size` + `path`
-  (Modrinth; arquivos CurseForge guardam a URL resolvida
-  quando conhecida, para resolverem mesmo sem chave de API).
-- **Limite honesto**: overrides/configs **não** vão no código.
-  A geração avisa e a interface diz isso; a fidelidade total
-  continua sendo a exportação `.mrpack` da Fase 6. Arquivos do
-  registro de importação sem URL nem ids de projeto/arquivo
-  ficam em `skipped`, não são descartados em silêncio. Um
-  código pode ficar longo em pacotes grandes (o JSON é limitado
-  a 256 KiB e a 500 arquivos).
+  com provedor, `project_id` e `file_id` (CurseForge) ou `url` +
+  `sha1` + `size` + `path` (Modrinth e demais provedores por URL
+  direta; arquivos CurseForge guardam a URL resolvida
+  quando conhecida, para resolverem mesmo sem chave de API) —
+  **mais os overrides embutidos** (v2): os arquivos de
+  `config/`, `defaultconfigs/`, `scripts/` (CraftTweaker) e
+  `kubejs/` (KubeJS), em base64 dentro do JSON comprimido, com
+  SHA-1 para verificação na importação. Os **mods continuam só
+  como referência** (mod + versão, sem `.jar`): o tamanho
+  impediria o código e muitos mods proíbem redistribuir o JAR;
+  quem importa baixa os mesmos arquivos dos provedores.
+- **Limites (v2)**: cada override até 256 KiB, no máximo 500
+  overrides e 500 arquivos, JSON descomprimido até **4 MiB**
+  (v1: 256 KiB) e código até 1 MiB de caracteres. Acima do teto,
+  a geração falha com erro claro em pt-BR (tamanho real + os 5
+  maiores overrides) orientando a exportação `.mrpack` — ou a
+  gerar o código sem overrides (checkbox "Incluir configurações
+  e scripts", marcado por padrão). Arquivos do registro de
+  importação sem URL nem ids de projeto/arquivo ficam em
+  `skipped`, não são descartados em silêncio, assim como
+  overrides grandes demais, symlinks ou ilegíveis.
 - **Validação na decodificação** (antes de criar instância ou
-  baixar qualquer coisa): prefixo, base64url, DEFLATE, JSON ≤
-  256 KiB, ≤ 500 arquivos, sem caminhos absolutos nem `..`,
-  SHA-1 em hex válido quando presente, provedor só
-  `modrinth`/`curseforge`, loader válido. Código inválido é um
+  baixar qualquer coisa): prefixo (`STRATUS1-`/`STRATUS2-`),
+  base64url, codec conforme o prefixo (DEFLATE v1 / bzip2 v2),
+  JSON ≤ 256 KiB (v1) ou ≤ 4 MiB (v2), ≤ 500 arquivos, ≤ 500
+  overrides de até 256 KiB cada, sem caminhos absolutos nem
+  `..`, overrides só sob `config/`, `defaultconfigs/`,
+  `scripts/` e `kubejs/`, SHA-1 em hex válido quando presente,
+  provedor válido, loader válido. Código inválido é um
   erro estruturado (`modpack_share_code`) e não deixa instância
   órfã. Nada do código é executado.
 - **Importação** (`import_modpack_from_code`): constrói o
   equivalente a `ParsedModpack` em memória a partir do código
   decodificado e segue o mesmo job `InstallModpack` da Fase 6
   (filhos `InstallGame`/`InstallLoader`, `resolve_files`,
-  validação SHA-1, indisponíveis reportados) — exceto a
-  extração de overrides, que não existe sem arquivo. A origem
-  fica registrada em `instance.json` (`modpack.provider:
-  "share-code"`) e em `modpack.json` (`source: "share-code"`),
-  sem guardar o código cru.
-- Comandos Tauri (extra): `generate_modpack_share_code` e
+  validação SHA-1, indisponíveis reportados); os overrides do
+  código são escritos no diretório do jogo da nova instância.
+  A origem fica registrada em `instance.json`
+  (`modpack.provider: "share-code"`) e em `modpack.json`
+  (`source: "share-code"`), sem guardar o código cru.
+- Comandos Tauri (extra): `generate_modpack_share_code` (com
+  `include_overrides`, padrão `true`) e
   `import_modpack_from_code` (DTOs com `api_version = 1`).
 - Frontend: na página **Modpacks**, seção Compartilhar (gera o
   código e o link de uma instância importada de modpack, com
-  copiar código / copiar link e o aviso sobre overrides) e
+  copiar código / copiar link, contagem de overrides embutidos e
+  o checkbox "Incluir configurações e scripts") e
   seção Importar por código (código ou link `stratus://`, com
   nome opcional). Sem dados fictícios. O visual segue o mockup
   (doc 14 v1.1).
@@ -678,13 +805,18 @@ confirmação do CSP da skin no WebView real.
   e adulterado, payload grande demais, mais de 500 arquivos,
   path traversal, provedor desconhecido, SHA-1 inválido,
   loader inválido, arquivo Modrinth sem URL e CurseForge sem
-  ids, geração a partir do registro com `skipped`) e 4 de
+  ids, geração a partir do registro com `skipped`) + 10 do v2
+  (round-trip com overrides de texto e binário, v1 continua
+  decodificando, codec trocado rejeitado, traversal e raiz
+  errada em override, override acima do teto, bzip2 vencendo o
+  deflate no fixture, coleta do disco e escrita dos overrides)
+  + 3 do teto de 4 MiB e do fallback sem overrides, e 4 de
   integração no `instance-manager` (importação por código e por
   link contra fixtures locais, código inválido sem criar
   instância, round-trip exportar → gerar código → importar
   preservando jogo/loader/arquivos e provando que os overrides
-  não acompanham o código, e geração recusada para instância
-  sem registro de modpack).
+  acompanham o código — e que um código v1 não cria `config/` —
+  e geração recusada para instância sem registro de modpack).
 
 ## O que está pronto (Fase 8 — Lançamento)
 
@@ -698,8 +830,8 @@ confirmação do CSP da skin no WebView real.
   durante o extra de compartilhamento; o usuário confirmou a
   execução em 2026-12-05 ~06:51 -03 e os **4 testes passaram**
   (ver "Resultado verificado — Fase 8" em Testar).
-- **Preview atualizada**: `preview/preview-1672x941.png` foi
-  gerada de novo a partir do build atual do frontend (servido
+- **Preview atualizada**: a captura da interface foi gerada de
+  novo a partir do build atual do frontend (servido
   localmente, com o backend substituído apenas por um stub de
   estado limpo — zero instâncias, zero jobs, sem conta — que vive
   só em `/tmp`, nunca no repositório; mesma técnica da Fase 1).
@@ -723,7 +855,9 @@ confirmação do CSP da skin no WebView real.
   e a URL do manifesto em `tauri.conf.json` (`plugins.updater`)
   e assinar cada release com `cargo tauri signer sign`. Até lá,
   atualizar é baixar o instalador novo e rodar por cima — o
-  diretório de dados e as instâncias são preservados.
+  diretório de dados e as instâncias são preservados. A decisão
+  registrada é implementar um auto-updater simples com as
+  GitHub Releases só depois da estabilização.
 - **Builds por plataforma**: o alvo inicial é o **Windows**; o
   build de **Linux** foi validado neste VM em 2026-12-05 (ver
   "Build no Linux") e o de macOS usa o mesmo `cargo tauri
@@ -735,8 +869,11 @@ confirmação do CSP da skin no WebView real.
     24, Visual Studio Build Tools (ferramentas de build C++) e
     WebView2 (já vem no Windows 10/11). `cd apps/desktop &&
     cargo tauri build` gera o instalador NSIS (`.exe`) e, com o
-    WiX Toolset 3.x instalado, o MSI. Artefato esperado:
-    `target/release/bundle/nsis/Stratus Launcher_0.1.0_x64-setup.exe`.
+    WiX Toolset 3.x instalado, o MSI. Artefatos da release
+    v0.1.65 (a versão segue a tag, `0.1.<nº de commits>`):
+    `stratus-launcher.exe`,
+    `Stratus.Launcher_0.1.65_x64-setup.exe` e
+    `Stratus.Launcher_0.1.65_x64_en-US.msi`.
   - **Linux**: Rust, Node 24, `cargo tauri` (CLI 2.x, ver
     "Build no Linux") e as bibliotecas de sistema do Tauri 2
     (`libwebkit2gtk-4.1-dev`, `libgtk-3-dev`,
@@ -751,8 +888,12 @@ confirmação do CSP da skin no WebView real.
     `cargo tauri build` gera o `.app` e o `.dmg` em
     `target/release/bundle/`. Assinatura/notarização exigem uma
     conta Apple Developer (ver Assinatura abaixo).
-  - Em todas as plataformas, `cargo tauri build` roda
-    `npm run build` do frontend antes (ver `tauri.conf.json`).
+  - Em todas as plataformas, **`cargo tauri build` não constrói
+    o frontend**: o `tauri.conf.json` não tem
+    `beforeBuildCommand` — o frontend precisa ser buildado antes
+    (`cd frontend && npm run build`), senão o app empacota um
+    `frontend/dist` desatualizado. O `build-all.bat` (Windows) e
+    o workflow de build já fazem isso na ordem certa.
 - **Assinatura de artefatos (não feita)**: nenhum artefato foi
   assinado — não há certificados disponíveis. O que seria
   necessário para assinar de verdade: no **Windows**, um
@@ -767,16 +908,16 @@ confirmação do CSP da skin no WebView real.
   (o `.deb` pode ser assinado com GPG, opcional). As chaves e
   certificados nunca entram no repositório.
 - **Página de releases e documentação**: este README é a
-  documentação de release da versão **0.1.0-dev** (o que está
-  pronto por fase, limitações conhecidas, como instalar/rodar/
-  testar, privacidade e licenças). **Não há página de releases
-  pública ainda**: não existe repositório Git deste projeto
-  neste workspace nem hospedagem escolhida — para publicar uma
-  release seria preciso criar o repositório, subir o código
-  (sem `target/`, `node_modules/`, `frontend/dist/` e sem
-  segredos) e anexar os instaladores assinados de cada
-  plataforma, com as notas de versão resumindo as Fases 1–8.
-  O zip de entrega do código-fonte está em
+  documentação da versão **0.1.67** (o que está pronto por fase,
+  limitações conhecidas, como instalar/rodar/
+  testar, privacidade e licenças). O repositório é público
+  (`https://github.com/AlexbavGamer/stratus-launcher`) e a
+  primeira release pública é a **v0.1.65** (2026-12-08, 5
+  binários: `stratus-launcher.exe`, MSI, NSIS, `.deb` e
+  AppImage). Para cortar uma release, ver `docs/RELEASING.md`
+  (ou `release.bat` no Windows: calcula a próxima versão,
+  cria a tag `v0.1.<n>` e envia — o workflow de release builda
+  e publica). O zip de entrega do código-fonte está em
   `~/workspace/your_files/stratus-launcher.zip` (ver
   `FINAL_DELIVERY.md`).
 - **Política de privacidade e licenças**: `PRIVACY.md` (sem
@@ -801,6 +942,69 @@ confirmação do CSP da skin no WebView real.
   versão exibida vem de fonte única (`__APP_VERSION__`,
   `0.1.0`) — a divergência antiga (`v1.0.0-dev` na sidebar vs
   `0.1.0` no pacote) foi corrigida na estabilização.
+
+## O que mudou depois da Fase 8
+
+### Auto-versionamento
+
+A versão é `0.1.<nº de commits>` do `main`, calculada do git
+(`scripts/sync-version.mjs`): o mesmo commit dá sempre a mesma
+versão. O script escreve nos 4 lugares onde a versão vive —
+`apps/desktop/tauri.conf.json`, `frontend/package.json`,
+`Cargo.toml` (`[workspace.package]`) e
+`frontend/src/version.ts` (commit + data do commit) — só quando
+o conteúdo muda (idempotente; sem git, não quebra o build). O
+`build-all.bat` roda o script no passo 2/4, depois do
+`git pull`. A página **Sobre** mostra versão, commit e data; o
+`stratus.log` abre com `Stratus Launcher v{versão} (commit
+{curto})`. Os arquivos commitados podem estar defasados (o
+`tauri.conf.json` no repo ainda diz `0.1.0`) — a versão real é a
+do build. Para releases, quem manda é a tag (ver abaixo).
+
+### Automação de release
+
+- **Workflows** (`.github/workflows/`): `build.yml` roda em todo
+  push para `main` e em pull requests (Linux: testes, clippy,
+  fmt, build `.deb` + AppImage; Windows: MSI + NSIS); a última
+  run no head atual passou. `release.yml` publica a GitHub
+  Release quando uma tag `v0.1.*` é criada (ou por dispatch
+  manual, como rascunho): grava a versão da tag com
+  `scripts/set-version.mjs`, builda Windows (exe + MSI + NSIS)
+  e Linux (`.deb` + AppImage) e anexa os 5 binários.
+- **Cortar uma release** (ver `docs/RELEASING.md`): no Windows,
+  `git pull` e rodar `release.bat` — calcula a próxima versão
+  (`0.1.<nº de commits>`), pede confirmação, cria a tag e envia;
+  o workflow faz o resto. A primeira release pública é a
+  **v0.1.65** (2026-12-08).
+- **Sem auto-updater**: o launcher não verifica nem baixa
+  atualizações sozinho; atualizar é baixar o instalador novo da
+  release e rodar por cima (dados e instâncias preservados).
+
+### Busca global, paginação e polimento
+
+- **Busca global (Ctrl+K)**: o campo de busca do cabeçalho abre
+  a mesma paleta do Ctrl+K (o campo virou gatilho, read-only).
+  A paleta pesquisa mods no Modrinth e no CurseForge (5 por
+  provedor); escolher um mod abre os detalhes com seletor de
+  instância, versões filtradas pela versão/loader da instância e
+  instalação pelo fluxo da página de Mods.
+- **Paginação** nas páginas Modpacks e Mods: 20 resultados por
+  página, com Anterior/Próxima e "Página N"; trocar a busca, o
+  provedor ou os filtros volta para a página 1.
+- **Fallback de download bloqueado**: versão de mod sem URL de
+  download direto (autor bloqueou no CurseForge) mostra "Baixar
+  no navegador", abrindo
+  `https://www.curseforge.com/minecraft/mc-mods/<slug>/download/<arquivo>`
+  (a allowlist do `open_url` inclui `www.curseforge.com`).
+- **Memória por instância**: campos Mínimo/Máximo (MB) + "Salvar
+  memória" no painel de detalhes (validação igual à do backend).
+- **Logs e Downloads**: o visualizador de logs rola para o fim
+  quando chegam linhas novas no mesmo arquivo; Downloads tem
+  "Limpar concluídos (N)", que apaga só jobs terminados
+  (concluídos, falhados, cancelados) — jobs ativos nunca são
+  tocados.
+- **Compartilhamento v2**: ver a seção do compartilhamento
+  (código `STRATUS2-`, overrides embutidos, teto de 4 MiB).
 
 ## Privacidade e licenças
 
@@ -843,10 +1047,10 @@ confirmação do CSP da skin no WebView real.
 
 ## Depois do lançamento (próximos passos)
 
-- Criar o repositório Git e a CI por plataforma (doc 10:
-  `cargo fmt --check`, `cargo clippy --workspace --all-targets`,
-  `cargo test --workspace`, build do frontend, build Tauri por
-  plataforma, auditoria de dependências e licenças).
+- Repositório Git e CI por plataforma: **prontos** — repositório
+  público, `build.yml` (testes, clippy, fmt, builds Linux e
+  Windows em todo push para `main`) e `release.yml` (GitHub
+  Release por tag; primeira release pública v0.1.65).
 - Configurar o atualizador (endpoint + chaves) e assinar os
   artefatos quando houver certificados.
 - Validação em máquina real (Windows, alvo inicial): instalar
@@ -875,11 +1079,32 @@ Pré-requisitos:
   `libayatana-appindicator3-dev`, `librsvg2-dev`, `libssl-dev`,
   `libsoup-3.0-dev`, `pkg-config`, `build-essential`, `curl`,
   `wget`, `file`, `libxdo-dev`, `patchelf`.
+- No Windows (alvo inicial): Visual Studio Build Tools
+  (ferramentas de build C++), WebView2 (já vem no Windows 10/11)
+  e, para o MSI, o WiX Toolset 3.x.
 
 ```sh
-git clone <repositório> stratus-launcher
+git clone https://github.com/AlexbavGamer/stratus-launcher.git
 cd stratus-launcher
 cd frontend && npm install && cd ..
+```
+
+**Windows (recomendado):** depois do `git pull`, rode
+`build-all.bat` na raiz do repositório — ele faz, em ordem:
+(1) `git pull`, (2) sincroniza a versão com o git
+(`0.1.<nº de commits>`), (3) build do frontend
+(`npm run build`) e (4) build Tauri (`cargo tauri build`).
+O executável sai em `target/release/stratus-launcher.exe` e os
+instaladores em `target/release/bundle/`. Para cortar uma
+release, use `release.bat` (ver `docs/RELEASING.md`).
+
+**Manual (qualquer plataforma):** o frontend precisa ser
+buildado antes do Tauri (`cargo tauri build` não constrói o
+frontend — ver a seção da Fase 8):
+
+```sh
+cd frontend && npm run build && cd ..
+cd apps/desktop && cargo tauri build
 ```
 
 ## Rodar
@@ -932,11 +1157,11 @@ cd frontend && npm run build && cd ..
 cd apps/desktop && cargo tauri build --bundles deb,appimage
 ```
 
-Artefatos:
+Artefatos (nomes da release v0.1.65; a versão segue a tag):
 
 - `target/release/stratus-launcher` — o executável.
-- `target/release/bundle/deb/Stratus Launcher_0.1.0_amd64.deb`
-- `target/release/bundle/appimage/Stratus Launcher_0.1.0_amd64.AppImage`
+- `target/release/bundle/deb/Stratus.Launcher_0.1.65_amd64.deb`
+- `target/release/bundle/appimage/Stratus.Launcher_0.1.65_amd64.AppImage`
 
 Os bundles são escolhidos na linha de comando (`--bundles`); o
 `tauri.conf.json` não fixa `bundle.targets`, então o build de
@@ -950,9 +1175,10 @@ Integração contínua: `.github/workflows/build.yml` roda em todo
 push para `main` e em pull requests — `build-linux`
 (ubuntu-24.04: testes, clippy, fmt, build `.deb` + `.AppImage`)
 e `build-windows` (windows-latest: MSI + NSIS). Os artefatos de
-cada run ficam em Actions → Artifacts. O workflow ainda não
-rodou nenhuma vez — a primeira run (no primeiro push depois
-dele) é o que valida o arquivo de verdade.
+cada run ficam em Actions → Artifacts. A última run concluída
+(`431d709d`) passou; a run do head atual (`4a3b0365`) estava em
+andamento na última verificação. O histórico de runs está em
+`https://github.com/AlexbavGamer/stratus-launcher/actions`.
 
 ## Logs e relatórios de crash
 
@@ -994,15 +1220,12 @@ chaves de API — o launcher nunca registra credenciais.
 ## Testar
 
 ```sh
-# Rust — crates de domínio (não exigem GUI; só os testes marcados
-# `#[ignore]` usam a rede da Mojang/Modrinth)
-cargo test -p launcher-core -p launcher-config -p launcher-storage \
-  -p version-manager -p metadata-parser \
-  -p download-manager -p library-resolver -p asset-manager \
-  -p java-manager -p launch-engine -p auth-manager -p loader-manager \
-  -p mod-manager -p modpack-manager -p provider-modrinth -p provider-curseforge
-cargo test -p instance-manager --lib --test advanced --test import_modpack --test import_share_code \
-  --test install_loader --test install_vanilla --test instance_crud --test launch
+# Rust — todos os crates de domínio (não exigem GUI; só os testes
+# marcados `#[ignore]` usam a rede da Mojang/Modrinth). O crate
+# `stratus-launcher-desktop` não compila neste VM (faltam
+# gdk/webkit) e fica de fora; a camada de comandos é verificada
+# pelo harness em `~/workspace/aether-desktop-typecheck/`.
+cargo test --workspace --exclude stratus-launcher-desktop
 
 # Testes de rede (ignorados por padrão): manifesto real + instalação
 # real completa da 1.21.1 contra a Mojang (baixa o jogo inteiro),
@@ -1017,11 +1240,7 @@ cd frontend && npm run build
 
 # Qualidade (rustfmt/clippy instalados via `rustup component add rustfmt clippy`)
 cargo fmt --all -- --check
-cargo clippy -p launcher-core -p launcher-config -p launcher-storage \
-  -p instance-manager -p version-manager -p metadata-parser \
-  -p download-manager -p library-resolver -p asset-manager \
-  -p java-manager -p launch-engine -p auth-manager -p loader-manager \
-  -p mod-manager -p modpack-manager -p provider-modrinth -p provider-curseforge --all-targets
+cargo clippy --workspace --exclude stratus-launcher-desktop --all-targets -- -D warnings
 ```
 
 Resultado verificado — Fase 8 (2026-12-05):
@@ -1056,6 +1275,22 @@ Resultado verificado — Fase 8 (2026-12-05):
   para acompanhar, não escondido.
 - Preview regenerada a partir do build atual do frontend (ver a
   seção da Fase 8).
+
+Resultado verificado — atual (2026-12-08, head `4a3b0365`,
+versão 0.1.68):
+
+- `cargo test --workspace --exclude stratus-launcher-desktop`:
+  **577 testes passando, 0 falhando, 6 ignorados** (64 suítes).
+  Inclui paginação (5 testes), compartilhamento v2 (10 testes)
+  e o teto de 4 MiB com fallback sem overrides (3 testes).
+- `npm run build`: **passando** (`tsc -b && vite build`).
+- `cargo fmt --all -- --check`: **passando**.
+- `node frontend/scripts/check-i18n.mjs`: **passando** (4
+  locales, 692 chaves em pt-BR).
+- O flake do `java-manager::detect_with_fake_java_home` (ver
+  Fase 8) reapareceu uma vez numa rodada completa e passou em
+  todas as re-execuções — segue registrado para acompanhar, não
+  escondido.
 
 Resultado verificado nesta máquina (2026-12-05):
 
@@ -1148,10 +1383,10 @@ Resultado verificado nesta máquina (2026-12-05):
   `export_diagnostics`) são exercitados pelos testes de
   integração de `instance-manager` (o mesmo caminho que os
   comandos Tauri usam, exceto a camada fina de IPC);
-  `commands/mod.rs` (59 comandos), `dto.rs` e `state.rs` foram
-  verificados por compilação num crate temporário com as mesmas
-  dependências (harness em `/tmp/aether-desktop-typecheck/`,
-  após a estabilização) — o que falta provar é só a macro
+  `commands/mod.rs` (89 comandos), `dto.rs` e `state.rs` foram
+  verificados por compilação no harness em
+  `~/workspace/aether-desktop-typecheck/`, com as mesmas
+  dependências — o que falta provar é só a macro
   `#[tauri::command]`, o `invoke_handler` e o `lib.rs` em si.
 
 ## Limitação conhecida: build Tauri sem GUI neste VM
@@ -1165,35 +1400,13 @@ e `webkit2gtk-4.1` / `gtk+-3.0` continuam ausentes. Em uma máquina
 com as dependências do Tauri 2 instaladas (ou no Windows, alvo
 inicial do projeto), o `cargo tauri dev` deve funcionar; aqui, a
 janela do app não foi aberta. Isso não afeta os crates de domínio
-nem o build do frontend, ambos verificados acima. Consequência
-para as Fases 2, 3, 4, 5, 6 e 7: os comandos novos (`get_game_versions`,
-`install_vanilla`, `set_instance_java`,
-`launch_instance`, `stop_instance`, `get_launch_status`,
-`get_game_logs`, `begin_account_login`, `finish_account_login`,
-`cancel_account_login`,
-`list_accounts`, `get_default_account`, `set_default_account`,
-`remove_account`, `refresh_account`, `get_loader_versions`,
-`install_loader`, `verify_loader_install`, `remove_loader`,
-`get_provider_status`, `search_modpacks`, `get_modpack_project`,
-`get_modpack_versions`, `import_modpack`, `export_modpack`,
-`get_instance_modpack`, `list_mods`, `set_mod_enabled`,
-`remove_mod`, `add_mod`, `list_resource_packs`,
-`set_resource_pack_enabled`, `remove_resource_pack`,
-`add_resource_pack`, `list_shaders`, `set_shader_enabled`,
-`remove_shader`, `add_shader`, `list_worlds`, `remove_world`,
-`add_world`, `duplicate_instance`, `backup_instance`,
-`restore_instance`, `export_diagnostics`,
-`generate_modpack_share_code`, `import_modpack_from_code`) não puderam ser compilados
-neste VM — só verificados por `cargo fmt` (parse) e revisão,
-mais a compilação de `commands/mod.rs`, `dto.rs` e `state.rs`
-num crate temporário (harness, após a estabilização); o
-caminho que eles usam (`InstanceManager::get_game_versions` /
-`install_vanilla` / `launch_instance` / `get_loader_versions` /
-`install_loader` / `search_modpacks` / `import_modpack` /
-`export_modpack` / `list_mods` / `duplicate_instance` /
-`backup_instance` / `restore_instance` / `export_diagnostics` /
-… e
-`AccountManager::begin_login` / `finish_login` / `cancel_login` / …) é
+nem o build do frontend, ambos verificados acima. Consequência para as Fases 2 a 7 e os extras: os 89 comandos
+Tauri não puderam ser compilados neste VM — só verificados por
+`cargo fmt` (parse) e revisão, mais a compilação de
+`commands/mod.rs`, `dto.rs` e `state.rs` no harness em
+`~/workspace/aether-desktop-typecheck/` (com as dependências
+reais; `cargo check`, clippy e testes do harness passam). O
+caminho que eles usam (`InstanceManager` / `AccountManager`) é
 exercitado pelos testes de integração.
 
 ## Limitação conhecida: gestão de conteúdo com o jogo real neste VM
@@ -1406,11 +1619,6 @@ exemplo. Nada disso foi copiado:
 | Barra de download com pausa | Só aparece com job ativo real; botão X cancela | Pausar não existe na Fase 1 |
 | Controles de janela desenhados | Controles nativos do Tauri | Não inventar comportamento de janela |
 
-A preview em `preview/preview-1672x941.png` foi gerada do build
-real servido localmente, com o backend substituído apenas por um
-stub de estado de instalação limpa (zero instâncias, zero jobs) —
-o stub vive só em `/tmp`, nunca no repositório.
-
 ## Estrutura
 
 ```text
@@ -1433,15 +1641,21 @@ stratus-launcher/
 │   ├── modpack-manager/   # modpacks: manifests, ZIP seguro, resolução, exportação, contrato de provedores
 │   ├── provider-modrinth/ # API pública v2 do Modrinth (sem chave)
 │   ├── provider-curseforge/ # API Core v1 da CurseForge (chave configurável)
+│   ├── provider-atlauncher/ # ATLauncher
+│   ├── provider-ftb/      # Feed The Beast
+│   ├── provider-technic/  # Technic
 │   ├── library-resolver/  # bibliotecas por plataforma, natives, classpath
 │   └── asset-manager/     # índice e objetos de assets
 ├── frontend/              # React + TypeScript + Vite
+├── scripts/               # sync-version.mjs (auto-versão), set-version.mjs (versão da tag)
+├── .github/workflows/     # build.yml (CI) e release.yml (GitHub Release por tag)
+├── .gitattributes         # *.bat em CRLF
 ├── tests/fixtures/        # instance.json v1, manifesto, version JSON e índice de assets
-├── preview/               # captura da interface (1672x941, regenerada na Fase 8)
+├── docs/                  # RELEASING.md (como cortar uma release), EXTENDING.md (como estender)
 ├── LICENSE                # MIT
 ├── PRIVACY.md             # política de privacidade
 ├── AUTH_MICROSOFT.md      # registro do app Microsoft/Entra (Fase 4)
-├── SHARE_CODE_SPEC.md     # especificação do código de compartilhamento
+├── SHARE_CODE_SPEC.md     # especificação do código de compartilhamento (v1; o formato atual é o v2 — ver a seção do compartilhamento)
 └── FINAL_DELIVERY.md      # instruções da entrega final (zip do código-fonte)
 ```
 
@@ -1461,6 +1675,7 @@ versão/biblioteca, usada por todas as instâncias:
 ├── meta/versions/       # version JSONs: <id>/<id>.json (+ natives em <mc>/<mc>-natives/)
 ├── assets/              # índice e objetos de assets
 ├── java/                # runtimes Java baixados da Mojang
+├── database/            # stratus.db (índice SQLite)
 ├── instances/<slug>/
 │   ├── instance.json    # fonte da verdade da instância
 │   └── minecraft/       # diretório do jogo: mods, saves, config, worlds
@@ -1485,3 +1700,65 @@ O resto de `.minecraft/` (mods, saves, config, worlds) vira
 JSON não estiver no local compartilhado depois da migração, a
 instância é marcada como `Failed` com um aviso para reinstalar —
 em vez de quebrar no lançamento.
+
+## Solução de problemas
+
+- **`.bat` não roda / `. foi inesperado neste momento`**: o
+  arquivo estava em LF — o `cmd.exe` não roda `.bat` em LF. O
+  `.gitattributes` fixa CRLF; rode `git pull` (ou confira com
+  `git ls-files --eol release.bat`, que deve mostrar `w/crlf`).
+- **Login perdido a cada reinício no Windows**: o keyring precisa
+  do recurso `windows-native` (já ativo no `Cargo.toml` do
+  workspace); sem ele, o token fica só em memória e se perde.
+  Confirme no Credential Manager (`cmdkey`) que a credencial
+  persiste.
+- **Build no Windows falha com erro estranho de importação**:
+  confira o `git status` — um arquivo-sombra não rastreado (um
+  `frontend/src/i18n.ts` solto já sombreou `src/i18n/index.ts`
+  e quebrou o build com o código correto) é a primeira coisa a
+  descartar.
+- **CurseForge "não configurado"**: informe a chave de API em
+  Configurações ou na variável `CURSEFORGE_API_KEY`; sem chave,
+  a pesquisa CurseForge fica indisponível, mas a importação de
+  ZIPs continua funcionando.
+- **Login Microsoft com 403 / "Aguardando aprovação"**: a API do
+  Minecraft ainda não foi aprovada para o app (ver Fase 4); não
+  é erro do launcher. Não reenvie o formulário sem necessidade.
+- **Código de compartilhamento "grande demais"**: desmarque
+  "Incluir configurações e scripts" na hora de gerar, ou use a
+  exportação `.mrpack` (ver a seção do compartilhamento).
+- **Versão de mod sem download direto**: use "Baixar no
+  navegador" (ver "O que mudou depois da Fase 8").
+- **Frontend desatualizado no app**: `cargo tauri build` não
+  constrói o frontend — rode `cd frontend && npm run build`
+  antes, ou use o `build-all.bat`.
+- **Crash sem explicação**: veja `crash-*.log`,
+  `alloc-error-*.log` ou `unexpected-exit-*.log` em
+  `<data-root>/logs/` junto com o `stratus.log` (ver "Logs e
+  relatórios de crash").
+
+## Como contribuir
+
+- **Build**: `build-all.bat` (Windows) ou
+  `cd frontend && npm run build && cd apps/desktop &&
+  cargo tauri build` (Linux, com as dependências do Tauri 2).
+- **Testes**: `cargo test --workspace --exclude
+  stratus-launcher-desktop`, `npm run build`,
+  `cargo fmt --all -- --check` e
+  `cargo clippy --workspace --exclude stratus-launcher-desktop
+  --all-targets -- -D warnings`.
+- **CI**: `.github/workflows/build.yml` roda em todo push para
+  `main` e em pull requests — mantenha o verde.
+- **Regras**: PrismLauncher é referência de comportamento
+  apenas — nunca copie código dele; não invente endpoints,
+  chaves ou dados; nunca coloque tokens, segredos ou chaves de
+  API em arquivos, logs ou commits; nunca execute conteúdo de
+  modpack na importação. Mudanças em `.github/workflows/` vão
+  por git (o GitHub App não escreve nesses arquivos).
+- Issues e pull requests no repositório (branch `main`).
+
+## Links
+
+- Repositório: <https://github.com/AlexbavGamer/stratus-launcher>
+- Releases: <https://github.com/AlexbavGamer/stratus-launcher/releases>
+- CI (Actions): <https://github.com/AlexbavGamer/stratus-launcher/actions>
