@@ -1,24 +1,24 @@
 # Stratus Launcher
 
-[English version](README.en.md)
+[Versão em português](README.pt-BR.md)
 
-Launcher independente para Minecraft: Java Edition, com backend em Rust e interface desktop em Tauri 2 + React + TypeScript.
+Independent launcher for Minecraft: Java Edition, with a Rust backend and a desktop UI in Tauri 2 + React + TypeScript.
 
-> Status: em desenvolvimento ativo. Baixe a última versão na aba [Releases](https://github.com/AlexbavGamer/stratus-launcher/releases).
+> Status: under active development. Download the latest version from the [Releases](https://github.com/AlexbavGamer/stratus-launcher/releases) tab.
 
-## O que faz
+## What it does
 
-- Instâncias de Minecraft Vanilla, Fabric, Quilt, Forge e NeoForge, com login Microsoft (PKCE) e modo offline.
-- Busca e instalação de modpacks e mods em Modrinth, CurseForge, ATLauncher, FTB e Technic.
-- Importação de `.mrpack` e ZIPs, exportação `.mrpack`, e compartilhamento de modpacks por código (`STRATUS2-`) ou link (`stratus://modpack?code=…`).
-- Gerenciamento de mods, resource packs, shaders e mundos por instância, com backup e restauração.
+- Minecraft Vanilla, Fabric, Quilt, Forge, and NeoForge instances, with Microsoft login (PKCE) and offline mode.
+- Modpack and mod search and installation from Modrinth, CurseForge, ATLauncher, FTB, and Technic.
+- `.mrpack` and ZIP import, `.mrpack` export, and modpack sharing via code (`STRATUS2-`) or link (`stratus://modpack?code=…`).
+- Per-instance management of mods, resource packs, shaders, and worlds, with backup and restore.
 
-## Pré-requisitos
+## Prerequisites
 
-- Windows 10/11 (alvo principal) ou Linux.
-- Rust 1.100+ e Node 24+.
-- No Windows: Visual Studio Build Tools (C++) e WebView2 (já vem no Windows 10/11).
-- No Linux, as bibliotecas de sistema do Tauri 2 (ex.: `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`, `libssl-dev`, `libsoup-3.0-dev`, `pkg-config`, `build-essential`, `curl`, `wget`, `file`, `libxdo-dev`, `patchelf`).
+- Windows 10/11 (main target) or Linux.
+- Rust 1.100+ and Node 24+.
+- On Windows: Visual Studio Build Tools (C++) and WebView2 (already included in Windows 10/11).
+- On Linux, the Tauri 2 system libraries (e.g. `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`, `libssl-dev`, `libsoup-3.0-dev`, `pkg-config`, `build-essential`, `curl`, `wget`, `file`, `libxdo-dev`, `patchelf`).
 
 ## Build
 
@@ -28,53 +28,53 @@ cd stratus-launcher
 cd frontend && npm install && cd ..
 ```
 
-**Windows (recomendado):** rode `build-all.bat` na raiz do repositório. Ele faz, em ordem: `git pull`, sincroniza a versão (`0.1.<nº de commits>`), build do frontend e build Tauri. O executável sai em `target/release/stratus-launcher.exe` e os instaladores em `target/release/bundle/`.
+**Windows (recommended):** run `build-all.bat` at the repository root. It runs, in order: `git pull`, version sync (`0.1.<commit count>`), frontend build, and Tauri build. The executable lands in `target/release/stratus-launcher.exe` and the installers in `target/release/bundle/`.
 
-**Manual (qualquer plataforma):** o frontend precisa ser buildado antes do Tauri, porque `cargo tauri build` não constrói o frontend:
+**Manual (any platform):** the frontend must be built before Tauri, because `cargo tauri build` does not build the frontend:
 
 ```sh
 cd frontend && npm run build && cd ..
 cd apps/desktop && cargo tauri build
 ```
 
-Para cortar uma release, use `release.bat` (veja `docs/RELEASING.md`).
+To cut a release, use `release.bat` (see `docs/RELEASING.md`).
 
-## Rodar
+## Run
 
-Desenvolvimento (Tauri + Vite):
+Development (Tauri + Vite):
 
 ```sh
 cd apps/desktop
 cargo tauri dev
 ```
 
-Só o frontend no navegador (sem backend — os comandos Tauri falham e a interface mostra o estado de erro):
+Frontend only in the browser (no backend — the Tauri commands fail and the UI shows the error state):
 
 ```sh
 cd frontend && npm run dev   # http://localhost:1420
 ```
 
-Diretório de dados: por padrão, o diretório de dados do SO (`~/.local/share/stratus-launcher` no Linux). Para desenvolvimento, defina `STRATUS_DATA_DIR=/tmp/stratus-dev`.
+Data directory: by default, the OS data directory (`~/.local/share/stratus-launcher` on Linux). For development, set `STRATUS_DATA_DIR=/tmp/stratus-dev`.
 
-## Testar
+## Test
 
 ```sh
 cargo test --workspace --exclude stratus-launcher-desktop
 cd frontend && npm run build
 ```
 
-O crate desktop não compila direto no Linux (faltam gdk/webkit); use o harness em `~/workspace/aether-desktop-typecheck/` para `cargo check` / `clippy` / `test` dele.
+The desktop crate does not compile directly on Linux (missing gdk/webkit); use the harness at `~/workspace/aether-desktop-typecheck/` for its `cargo check` / `clippy` / `test`.
 
-## Estrutura
+## Structure
 
-- `apps/desktop/` — app Tauri (comandos, IPC).
-- `frontend/` — interface React + TypeScript.
-- `crates/` — backend em Rust (`launcher-core`, `instance-manager`, `auth-manager`, `modpack-manager`, `provider-*`, entre outros).
-- `scripts/` — scripts de build e versionamento.
-- `docs/` — documentação de desenvolvimento e release.
+- `apps/desktop/` — Tauri app (commands, IPC).
+- `frontend/` — React + TypeScript UI.
+- `crates/` — Rust backend (`launcher-core`, `instance-manager`, `auth-manager`, `modpack-manager`, `provider-*`, among others).
+- `scripts/` — build and versioning scripts.
+- `docs/` — development and release documentation.
 
 ## Links
 
-- Repositório: https://github.com/AlexbavGamer/stratus-launcher
+- Repository: https://github.com/AlexbavGamer/stratus-launcher
 - Releases: https://github.com/AlexbavGamer/stratus-launcher/releases
-- Licença: MIT
+- License: MIT
