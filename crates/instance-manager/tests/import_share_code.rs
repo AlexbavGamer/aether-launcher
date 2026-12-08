@@ -4,11 +4,11 @@
 //! pack's own files served locally — no Mojang, no Modrinth,
 //! no CurseForge, no full game download).
 //!
-//! Covers: import from a raw code and from an `stratus://` link,
+//! Covers: import from a raw v1 code and from an `stratus://` link,
 //! an invalid code creating no instance, the export ->
 //! generate-code -> import round-trip preserving game version,
-//! loader and files (and proving the code carries no
-//! overrides), and code generation refusing an instance
+//! loader, files and the pack's overrides (a v2 code carries
+//! `config/` along), and code generation refusing an instance
 //! without a modpack record.
 
 use std::collections::HashMap;
@@ -271,6 +271,8 @@ fn share_payload(server: &FixtureServer, mod_bytes: &[u8]) -> ShareCodePayload {
             project_id: None,
             file_id: None,
         }],
+        // A v1 code: no overrides.
+        overrides: Vec::new(),
     }
 }
 
@@ -303,7 +305,8 @@ async fn import_from_share_code_happy_path() {
 
     let mc = root.join("instances").join("shared-pack").join("minecraft");
     assert_eq!(std::fs::read(mc.join("mods/jei.jar")).unwrap(), mod_bytes);
-    // A code import has no archive: no overrides are extracted.
+    // A v1 code import has no archive and no overrides: no
+    // config directory is created.
     assert!(!mc.join("config").exists());
 
     let record = manager
@@ -339,7 +342,7 @@ async fn invalid_share_code_creates_no_instance() {
     let truncated = &code[..code.len() / 2];
     for bad in [
         truncated.to_string(),
-        "STRATUS2-AAAA".to_string(),
+        "STRATUS3-AAAA".to_string(),
         "not-a-code".to_string(),
         "stratus://modpack?code=".to_string(),
     ] {
@@ -417,13 +420,18 @@ async fn round_trip_export_generate_code_import() {
         .clone();
 
     // 3. Generate a share code from the re-imported instance:
-    // game version, loader and files are preserved.
+    // game version, loader and files are preserved — and the
+    // code is v2, so the overrides the .mrpack carried
+    // (`config/pack.cfg`) come along embedded in it.
     let share = manager
         .generate_modpack_share_code(second.id)
         .expect("generate share code");
+    assert!(share.code.starts_with("STRATUS2-"));
     assert_eq!(share.file_count, 1);
     assert!(share.skipped.is_empty());
-    assert!(share.warnings.iter().any(|w| w.contains("overrides")));
+    assert_eq!(share.overrides_count, 1);
+    assert!(share.skipped_overrides.is_empty());
+    assert!(share.warnings.is_empty());
     let payload = modpack_manager::decode_share_code(&share.code).expect("decode share code");
     assert_eq!(payload.game_version, "1.21.1");
     assert_eq!(
@@ -436,11 +444,13 @@ async fn round_trip_export_generate_code_import() {
     );
     assert_eq!(payload.files.len(), 1);
     assert_eq!(payload.files[0].path, "mods/jei.jar");
+    assert_eq!(payload.overrides.len(), 1);
+    assert_eq!(payload.overrides[0].path, "config/pack.cfg");
 
-    // 4. Import from the code: same game, loader and files —
-    // but the overrides the .mrpack carried do not come along.
-    // (A distinct name: the "Share Pack" directory already
-    // exists from step 1.)
+    // 4. Import from the code: same game, loader, files — and
+    // the overrides the .mrpack carried come along in the v2
+    // code. (A distinct name: the "Share Pack" directory
+    // already exists from step 1.)
     let job = manager
         .import_modpack_from_code(&share.code, Some("Shared Again".to_string()))
         .await
@@ -465,7 +475,10 @@ async fn round_trip_export_generate_code_import() {
         std::fs::read(mc_third.join("mods/jei.jar")).unwrap(),
         mod_bytes
     );
-    assert!(!mc_third.join("config/pack.cfg").exists());
+    assert_eq!(
+        std::fs::read_to_string(mc_third.join("config/pack.cfg")).unwrap(),
+        "pack=true"
+    );
 
     let _ = std::fs::remove_dir_all(&root);
 }

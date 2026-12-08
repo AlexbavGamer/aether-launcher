@@ -9,6 +9,7 @@ description = "Modpack import/export (Modrinth .mrpack and CurseForge ZIP) and t
 [dependencies]
 async-trait = { workspace = true }
 base64 = { workspace = true }
+bzip2 = { workspace = true }
 flate2 = { workspace = true }
 launcher-core = { workspace = true }
 serde = { workspace = true }

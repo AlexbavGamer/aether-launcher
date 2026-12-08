@@ -49,9 +49,11 @@ pub use resolve::{
     validate_provider_file_name,
 };
 pub use share::{
-    OVERRIDES_WARNING, SHARE_CODE_PREFIX, SHARE_CODE_SOURCE, SHARE_FORMAT_VERSION,
-    SHARE_LINK_PREFIX, ShareCodeOutcome, ShareCodePayload, ShareFile, decode_share_code,
-    encode_share_code, encode_share_code_for_record, parsed_modpack_from_share_code, share_link,
+    OVERRIDES_WARNING, SHARE_CODE_PREFIX, SHARE_CODE_PREFIX_V2, SHARE_CODE_SOURCE,
+    SHARE_FORMAT_VERSION, SHARE_FORMAT_VERSION_V2, SHARE_LINK_PREFIX, ShareCodeOutcome,
+    ShareCodePayload, ShareFile, ShareOverride, collect_share_overrides, decode_share_code,
+    encode_share_code, encode_share_code_for_record, encode_share_code_v2,
+    parsed_modpack_from_share_code, share_link, write_share_overrides,
 };
 pub use zip::{
     InspectedArchive, MAX_PROFILE_IMAGE_BYTES, PROFILE_IMAGE_DIR, PROFILE_IMAGE_EXTENSIONS,

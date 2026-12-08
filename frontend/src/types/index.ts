@@ -362,6 +362,7 @@ export interface ShareCodeDto {
   file_count: number;
   skipped: string[];
   warnings: string[];
+  overrides_count: number;
 }
 
 export type ImportModpackSource =

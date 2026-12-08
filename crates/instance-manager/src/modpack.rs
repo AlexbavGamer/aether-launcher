@@ -28,8 +28,9 @@
 //!    fails the import.
 //! 5. Extract the pack's overrides into `minecraft/` (never
 //!    executing anything from the archive). A share-code import
-//!    has no archive, so this step is skipped: the code never
-//!    carries overrides.
+//!    has no archive, so this step is skipped — but a v2 code
+//!    carries its overrides inside the code, and those are
+//!    written into the game directory instead (step 5b).
 //! 6. Write `<instance>/modpack.json` (import record: where each
 //!    file came from, which files were unavailable), record the
 //!    files in SQLite and only then complete the job.
@@ -53,9 +54,9 @@ use launcher_storage::instances as instance_store;
 use modpack_manager::{
     ImportedModpack, ModpackError, ModpackFileRef, ModpackFormat, ModpackManager, ModpackProvider,
     ModpackSummary, ModpackVersion, ParsedModpack, ProviderKind, ProviderStatus, SearchFilters,
-    ShareCodeOutcome, decode_share_code, encode_share_code_for_record, extract_archive_file,
-    extract_overrides_file, extract_profile_image_file, inspect_archive_file,
-    parsed_modpack_from_share_code, resolve_files,
+    ShareCodeOutcome, ShareOverride, decode_share_code, encode_share_code_for_record,
+    extract_archive_file, extract_overrides_file, extract_profile_image_file, inspect_archive_file,
+    parsed_modpack_from_share_code, resolve_files, write_share_overrides,
 };
 use thiserror::Error;
 use tokio::sync::mpsc;
@@ -260,17 +261,22 @@ impl InstanceManager {
     }
 
     /// Generate a share code (and link) for an instance that
-    /// was imported from a modpack. The code carries the pack's
-    /// name, game version, loader and file list — never
-    /// overrides/configs (the outcome warns about that). An
-    /// instance without an import record has nothing to share.
+    /// was imported from a modpack. The code is v2: it carries
+    /// the pack's name, game version, loader and file list
+    /// (references only — the `.jar` files are downloaded on
+    /// import) and the instance's overrides (`config/`,
+    /// `defaultconfigs/`, `scripts/`, `kubejs/`) embedded and
+    /// bzip2-compressed. An instance without an import record
+    /// has nothing to share.
     pub fn generate_modpack_share_code(&self, id: Uuid) -> launcher_core::Result<ShareCodeOutcome> {
         let record = self.get_instance_modpack(id)?.ok_or_else(|| {
             LauncherError::validation(
                 "this instance was not imported from a modpack, so there is no file list to share",
             )
         })?;
-        encode_share_code_for_record(&record).map_err(modpack_err)
+        let instance = self.get_instance(id)?;
+        let game_dir = crate::layout::SharedLayout::game_dir(&instance);
+        encode_share_code_for_record(&record, &game_dir).map_err(modpack_err)
     }
 
     /// Import a modpack from a share code (or an
@@ -281,7 +287,8 @@ impl InstanceManager {
     /// `InstallModpack` pipeline as a ZIP import (game and
     /// loader as child jobs, `resolve_files`, SHA-1
     /// validation, unavailable files reported) — except there
-    /// is no archive, so no overrides are extracted.
+    /// is no archive: a v2 code's embedded overrides are
+    /// written into the game directory instead.
     pub async fn import_modpack_from_code(
         &self,
         code: &str,
@@ -294,6 +301,7 @@ impl InstanceManager {
             archive_is_temp: false,
             manifest,
             record,
+            code_overrides: payload.overrides,
         };
         self.start_import(prepared, name).await
     }
@@ -379,9 +387,17 @@ impl InstanceManager {
         let job_id = job.id;
         let manifest = prepared.manifest;
         let record = prepared.record;
+        let code_overrides = prepared.code_overrides;
         tokio::spawn(async move {
             installer
-                .run(job_id, instance.id, staging_archive, manifest, record)
+                .run(
+                    job_id,
+                    instance.id,
+                    staging_archive,
+                    manifest,
+                    record,
+                    code_overrides,
+                )
                 .await;
         });
         Ok(job)
@@ -428,6 +444,7 @@ impl InstanceManager {
                     archive_is_temp: false,
                     manifest: inspected.manifest,
                     record,
+                    code_overrides: Vec::new(),
                 })
             }
             ImportSource::Provider {
@@ -502,6 +519,7 @@ impl InstanceManager {
                     archive_is_temp: true,
                     manifest: inspected.manifest,
                     record,
+                    code_overrides: Vec::new(),
                 })
             }
         }
@@ -559,6 +577,7 @@ impl InstanceManager {
             archive_is_temp: true,
             manifest: plan.manifest,
             record,
+            code_overrides: Vec::new(),
         })
     }
 
@@ -642,8 +661,9 @@ struct PreparedImport {
     /// Path of the archive to import: the user's ZIP on disk, or
     /// the temporary download for a provider version. `None` for
     /// a share-code import, which has no archive (and therefore
-    /// no overrides to extract). The archive is referenced by
-    /// path, never held in memory — it can be up to 2 GiB.
+    /// no overrides to extract from one). The archive is
+    /// referenced by path, never held in memory — it can be up
+    /// to 2 GiB.
     archive_path: Option<PathBuf>,
     /// `true` when `archive_path` is a temporary provider
     /// download that the staging step may move (delete) instead
@@ -652,6 +672,11 @@ struct PreparedImport {
     archive_is_temp: bool,
     manifest: ParsedModpack,
     record: ImportedModpack,
+    /// Overrides embedded in a v2 share code, written into
+    /// the game directory by the import pipeline. Empty for
+    /// ZIP/provider imports (their overrides come from the
+    /// archive) and for v1 codes (which carry none).
+    code_overrides: Vec<ShareOverride>,
 }
 
 /// Owns one modpack import. Cloneable so the instance manager
@@ -864,7 +889,8 @@ impl ModpackInstaller {
     /// `import_modpack_from_code`. Never panics; every outcome
     /// is recorded on the job and the instance. `archive_path`
     /// is `None` for a share-code import (no archive, no
-    /// overrides to extract).
+    /// overrides to extract from one); `code_overrides` is the
+    /// v2 code's embedded overrides instead.
     pub async fn run(
         &self,
         job_id: Uuid,
@@ -872,6 +898,7 @@ impl ModpackInstaller {
         archive_path: Option<PathBuf>,
         manifest: ParsedModpack,
         record: ImportedModpack,
+        code_overrides: Vec<ShareOverride>,
     ) {
         match self
             .run_inner(
@@ -880,6 +907,7 @@ impl ModpackInstaller {
                 archive_path.as_deref(),
                 &manifest,
                 &record,
+                &code_overrides,
             )
             .await
         {
@@ -931,6 +959,7 @@ impl ModpackInstaller {
         archive_path: Option<&Path>,
         manifest: &ParsedModpack,
         record: &ImportedModpack,
+        code_overrides: &[ShareOverride],
     ) -> Result<()> {
         let instance = self.load_instance(instance_id)?;
         let game_dir = crate::layout::SharedLayout::game_dir(&instance);
@@ -1005,12 +1034,13 @@ impl ModpackInstaller {
 
         // 5. Extract the pack's overrides (never executing
         // anything from the archive). A share-code import has
-        // no archive, so there is nothing to extract — the code
-        // never carries overrides. ATLauncher and Technic
-        // manifest imports have no overrides directory: their
-        // archive *is* the game content (ATLauncher's
-        // `Configs.zip`, a Technic single-zip pack), so the
-        // whole archive is extracted instead.
+        // no archive, so there is nothing to extract here — a
+        // v2 code's overrides are written in step 5b instead.
+        // ATLauncher and Technic manifest imports have no
+        // overrides directory: their archive *is* the game
+        // content (ATLauncher's `Configs.zip`, a Technic
+        // single-zip pack), so the whole archive is extracted
+        // instead.
         if let Some(archive_path) = archive_path {
             self.set_stage(job_id, "Aplicando arquivos do modpack")
                 .await?;
@@ -1025,11 +1055,14 @@ impl ModpackInstaller {
                 manifest.format,
                 ModpackFormat::ATLauncher | ModpackFormat::Technic
             );
+            // Cloned for the closure: `game_dir` is still
+            // needed below (step 5b, code overrides).
+            let extract_game_dir = game_dir.clone();
             let extracted = tokio::task::spawn_blocking(move || {
                 if extract_all {
-                    extract_archive_file(&overrides_archive, &game_dir)
+                    extract_archive_file(&overrides_archive, &extract_game_dir)
                 } else {
-                    extract_overrides_file(&overrides_archive, &overrides_dir, &game_dir)
+                    extract_overrides_file(&overrides_archive, &overrides_dir, &extract_game_dir)
                 }
             })
             .await
@@ -1067,6 +1100,24 @@ impl ModpackInstaller {
                     ),
                 }
             }
+        }
+
+        // 5b. A v2 share code carries the pack's overrides
+        // inside the code itself: write them into the game
+        // directory (data only, never executed). ZIP/provider
+        // imports have no code overrides, so this is a no-op
+        // for them; a v1 code has none either.
+        if !code_overrides.is_empty() {
+            self.set_stage(job_id, "Aplicando arquivos do modpack")
+                .await?;
+            self.check_cancelled(job_id).await?;
+            let game_dir = game_dir.clone();
+            let overrides = code_overrides.to_vec();
+            let written =
+                tokio::task::spawn_blocking(move || write_share_overrides(&game_dir, &overrides))
+                    .await
+                    .map_err(|e| ModpackInstallError::Io(e.to_string()))??;
+            info!(job_id = %job_id, written = written.len(), "share-code overrides written");
         }
 
         // 6. Write the import record, index the files, complete.

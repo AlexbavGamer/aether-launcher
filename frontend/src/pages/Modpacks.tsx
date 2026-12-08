@@ -553,6 +553,16 @@ export function Modpacks() {
                 { count: shareOutcome.file_count },
               )}
             </p>
+            {shareOutcome.overrides_count > 0 && (
+              <p>
+                {t(
+                  shareOutcome.overrides_count === 1
+                    ? "modpacks.share_override_count_one"
+                    : "modpacks.share_override_count_other",
+                  { count: shareOutcome.overrides_count },
+                )}
+              </p>
+            )}
             {shareOutcome.warnings.map((warning) => (
               <div key={warning} className="card state-box">
                 <AlertTriangle size={20} />
@@ -590,7 +600,7 @@ export function Modpacks() {
         <h2>{t("modpacks.import_code_title")}</h2>
         <p>
           {t("modpacks.import_code_before")}
-          <code>STRATUS1-…</code>
+          <code>STRATUS2-…</code>
           {t("modpacks.import_code_middle")}
           <code>stratus://modpack?code=…</code>
           {t("modpacks.import_code_after")}

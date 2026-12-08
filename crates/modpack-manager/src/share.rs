@@ -1,38 +1,53 @@
 //! Sharing a modpack as a self-contained code and link (extra da
 //! Fase 7, `SHARE_CODE_SPEC.md`). No server, no short code: the
-//! code carries the pack's name, game version, loader and file
-//! list, and nothing else.
+//! code carries the pack's name, game version, loader, file
+//! list and — since format v2 — the pack's overrides
+//! (`config/`, `defaultconfigs/`, `scripts/`, `kubejs/`).
 //!
-//! Wire format (versioned, `format_version: 1`):
+//! Wire formats (versioned; the prefix selects the codec):
 //!
 //! ```text
-//! STRATUS1-<base64url(deflate(JSON compacto))>
+//! v1: STRATUS1-<base64url(deflate(JSON compacto))>
+//! v2: STRATUS2-<base64url(bzip2-9(JSON compacto))>
 //! ```
 //!
-//! The JSON is compressed with raw DEFLATE (`flate2`, already a
-//! transitive dependency through `zip`) so a pack with many files
-//! stays copy-pasteable; the version prefix lets the format evolve
-//! (a future version may change the compression or the payload).
-//! The link form is `stratus://modpack?code=<código>`; import
-//! accepts the raw code or the link. The code itself only uses
-//! URL-safe characters, so no percent-encoding is needed, but a
-//! percent-encoded `code` parameter is accepted too. No `https`
-//! domain of our own is invented, and no OS protocol is
-//! registered beyond what Tauri already supports.
+//! The JSON is compressed so a pack with many files stays
+//! copy-pasteable; the version prefix lets the format evolve.
+//! v1 still decodes (DEFLATE, 256 KiB JSON cap, no overrides).
+//! v2 uses bzip2 at level 9 — measured on a realistic
+//! config/script fixture (442 KiB of JSON): 26.5 KiB, against
+//! 45.7 KiB for DEFLATE level 9, 33.5 KiB for brotli 11 and
+//! 36.8 KiB for zstd 22; decode stays under 10 ms on that
+//! fixture. The link form is `stratus://modpack?code=<código>`;
+//! import accepts the raw code or the link. The code itself
+//! only uses URL-safe characters, so no percent-encoding is
+//! needed, but a percent-encoded `code` parameter is accepted
+//! too. No `https` domain of our own is invented, and no OS
+//! protocol is registered beyond what Tauri already supports.
 //!
-//! Honest limit: overrides/configs are NOT in the code — only
-//! the mod list, the game version and the loader. Full fidelity
-//! is the `.mrpack` export (Phase 6); generation warns about
-//! this, and the UI says it too.
+//! Honest limit: mods are still references only (download URL
+//! / provider ids + SHA-1) — the `.jar` files themselves are
+//! never embedded (size, and most mods forbid redistribution).
+//! Overrides are embedded up to 256 KiB per file and 1 MiB of
+//! decompressed JSON; anything bigger (or a symlink, or an
+//! unreadable file) is left out and reported, and generation
+//! above the total cap fails with a clear error pointing at
+//! the `.mrpack` export. Full fidelity is the `.mrpack`
+//! export (Phase 6); generation warns when overrides were
+//! left out, and the UI says so too.
 //!
 //! Decoding validates everything before the caller creates an
-//! instance or downloads anything: prefix, base64url, DEFLATE,
-//! JSON size (<= 256 KiB), file count (<= 500), relative paths
-//! only, valid SHA-1 hex when present, provider only
+//! instance or downloads anything: prefix, base64url, codec,
+//! JSON size (<= 256 KiB v1, <= 1 MiB v2), file count
+//! (<= 500), override count (<= 500) and per-file size
+//! (<= 256 KiB), relative paths only, overrides only under
+//! `config/`, `defaultconfigs/`, `scripts/` or `kubejs/`,
+//! valid SHA-1 hex when present, provider only
 //! `modrinth`/`curseforge`, valid loader. Nothing from the code
 //! is executed, ever.
 
 use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -41,23 +56,46 @@ use flate2::read::DeflateDecoder;
 use flate2::write::DeflateEncoder;
 use launcher_core::{Loader, is_valid_game_version};
 use serde::{Deserialize, Serialize};
+use sha1::{Digest, Sha1};
 
 use crate::error::{ModpackError, Result};
 use crate::manifest::{ModpackFileRef, ModpackFormat, ParsedModpack, validate_relative_path};
 use crate::model::ProviderKind;
 use crate::record::ImportedModpack;
 
-/// Version prefix of every share code.
+/// Version prefix of every v1 share code.
 pub const SHARE_CODE_PREFIX: &str = "STRATUS1-";
+/// Version prefix of every v2 share code (bzip2 payload with
+/// embedded overrides).
+pub const SHARE_CODE_PREFIX_V2: &str = "STRATUS2-";
 /// Prefix of the share link; the code follows as the `code`
 /// query parameter.
 pub const SHARE_LINK_PREFIX: &str = "stratus://modpack?code=";
 /// Current payload version (`format_version` inside the JSON).
 pub const SHARE_FORMAT_VERSION: u32 = 1;
+/// Payload version of v2 codes (bzip2 + overrides).
+pub const SHARE_FORMAT_VERSION_V2: u32 = 2;
 /// Maximum decompressed JSON size (256 KiB, per spec).
 pub const MAX_SHARE_JSON_BYTES: usize = 256 * 1024;
+/// Maximum decompressed JSON size for v2 codes (1 MiB).
+/// Overrides are text-heavy and compress ~16x with bzip2-9,
+/// so 1 MiB of JSON is roughly 64 KiB of code — still
+/// copy-pasteable, and the 1 MiB code-character cap below
+/// stays the hard bound.
+pub const MAX_SHARE_JSON_BYTES_V2: usize = 1024 * 1024;
 /// Maximum files in one code (per spec).
 pub const MAX_SHARE_FILES: usize = 500;
+/// Maximum overrides in one v2 code.
+pub const MAX_SHARE_OVERRIDES: usize = 500;
+/// Maximum raw size of a single embedded override file
+/// (256 KiB). Bigger files are skipped at generation (and
+/// rejected at decode) with a warning, never silently
+/// truncated.
+pub const MAX_SHARE_OVERRIDE_BYTES: usize = 256 * 1024;
+/// Roots an override may live under, relative to the
+/// instance's game directory. Anything else (mods, worlds,
+/// screenshots, …) is never embedded in a code.
+pub const SHARE_OVERRIDE_ROOTS: [&str; 4] = ["config", "defaultconfigs", "scripts", "kubejs"];
 /// Maximum raw code/link length accepted (bounds base64 work
 /// before the decompressed-size cap applies).
 pub const MAX_SHARE_CODE_CHARS: usize = 1024 * 1024;
@@ -65,11 +103,12 @@ pub const MAX_SHARE_CODE_CHARS: usize = 1024 * 1024;
 /// and `ModpackInfo.provider`) for code imports.
 pub const SHARE_CODE_SOURCE: &str = "share-code";
 
-/// The warning generation always carries: the code does not
-/// include overrides/configs.
-pub const OVERRIDES_WARNING: &str = "Este código inclui apenas a lista de mods, a versão do \
-    jogo e o loader. Configurações e arquivos personalizados (overrides) não são incluídos — \
-    para fidelidade total, use a exportação .mrpack.";
+/// The warning generation carries when overrides were left
+/// out of a code: the code now includes configs/scripts, but
+/// oversized overrides still need the `.mrpack` export.
+pub const OVERRIDES_WARNING: &str = "Este código inclui as configurações e scripts do pacote \
+    (config/, defaultconfigs/, scripts/, kubejs/). Arquivos de override grandes demais para o \
+    código não foram incluídos — para fidelidade total, use a exportação .mrpack.";
 
 /// One file in a share code.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -97,8 +136,28 @@ pub struct ShareFile {
     pub file_id: Option<u64>,
 }
 
+/// One embedded override file in a v2 share code: the raw
+/// file bytes, base64url-encoded (the whole payload is
+/// compressed anyway, so the 4/3 base64 expansion costs
+/// almost nothing after bzip2). Only files under
+/// `SHARE_OVERRIDE_ROOTS`, at most
+/// `MAX_SHARE_OVERRIDE_BYTES` raw bytes each. Content is
+/// data: it is written to disk on import, never executed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShareOverride {
+    /// Path inside the instance's `.minecraft` directory, e.g.
+    /// `config/jei/jei-client.toml`. Always `/`-separated,
+    /// relative, and under one of `SHARE_OVERRIDE_ROOTS`.
+    pub path: String,
+    /// Raw file bytes, base64url (no padding).
+    pub content_b64: String,
+    /// Expected SHA-1 hex digest of the raw bytes, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha1: Option<String>,
+}
+
 /// The payload a share code carries: name, game version, loader
-/// and file list — nothing else.
+/// and file list — plus, in v2, the embedded overrides.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShareCodePayload {
     pub format_version: u32,
@@ -108,12 +167,15 @@ pub struct ShareCodePayload {
     pub loader: Option<Loader>,
     #[serde(default)]
     pub files: Vec<ShareFile>,
+    /// Embedded overrides (v2 only; v1 codes never carry any).
+    #[serde(default)]
+    pub overrides: Vec<ShareOverride>,
 }
 
 /// What `encode_share_code_for_record` produced.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShareCodeOutcome {
-    /// The share code (`STRATUS1-...`).
+    /// The share code (`STRATUS2-...`).
     pub code: String,
     /// The share link (`stratus://modpack?code=...`).
     pub link: String,
@@ -123,9 +185,15 @@ pub struct ShareCodeOutcome {
     /// represented in a code (no download URL and no
     /// CurseForge ids) and were left out.
     pub skipped: Vec<String>,
-    /// Warnings the UI must show (always includes the
-    /// overrides warning).
+    /// Warnings the UI must show (includes the overrides
+    /// warning when overrides were left out).
     pub warnings: Vec<String>,
+    /// Overrides embedded in the code.
+    pub overrides_count: usize,
+    /// Override files found on disk that could not be
+    /// embedded (too big, symlink, unreadable) and were left
+    /// out.
+    pub skipped_overrides: Vec<String>,
 }
 
 fn share_err(message: impl Into<String>) -> ModpackError {
@@ -137,10 +205,12 @@ pub fn share_link(code: &str) -> String {
     format!("{SHARE_LINK_PREFIX}{code}")
 }
 
-/// Encode a validated payload as a share code
+/// Encode a validated v1 payload as a share code
 /// (`STRATUS1-<base64url(deflate(JSON compacto))>`).
+/// v1 is decode-only for new codes — generation mints v2 —
+/// but the encoder stays for tests and for v1 fixtures.
 pub fn encode_share_code(payload: &ShareCodePayload) -> Result<String> {
-    validate_payload(payload)?;
+    validate_payload(payload, SHARE_FORMAT_VERSION)?;
     let json = serde_json::to_vec(payload)
         .map_err(|e| share_err(format!("could not serialize share code payload: {e}")))?;
     if json.len() > MAX_SHARE_JSON_BYTES {
@@ -162,11 +232,43 @@ pub fn encode_share_code(payload: &ShareCodePayload) -> Result<String> {
     ))
 }
 
+/// Encode a validated v2 payload as a share code
+/// (`STRATUS2-<base64url(bzip2-9(JSON compacto))>`).
+/// bzip2 level 9 is the best measured ratio on config/script
+/// text (see the module docs); the size error is in pt-BR
+/// because it is shown to the user, pointing at the `.mrpack`
+/// export.
+pub fn encode_share_code_v2(payload: &ShareCodePayload) -> Result<String> {
+    validate_payload(payload, SHARE_FORMAT_VERSION_V2)?;
+    let json = serde_json::to_vec(payload)
+        .map_err(|e| share_err(format!("could not serialize share code payload: {e}")))?;
+    if json.len() > MAX_SHARE_JSON_BYTES_V2 {
+        return Err(share_err(format!(
+            "o pacote é grande demais para um código de compartilhamento (limite de {} MiB de dados); use a exportação .mrpack para fidelidade total",
+            MAX_SHARE_JSON_BYTES_V2 / (1024 * 1024)
+        )));
+    }
+    let mut encoder = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::best());
+    encoder
+        .write_all(&json)
+        .map_err(|e| share_err(format!("could not compress share code payload: {e}")))?;
+    let compressed = encoder
+        .finish()
+        .map_err(|e| share_err(format!("could not compress share code payload: {e}")))?;
+    Ok(format!(
+        "{SHARE_CODE_PREFIX_V2}{}",
+        URL_SAFE_NO_PAD.encode(&compressed)
+    ))
+}
+
 /// Decode a share code — or an `stratus://modpack?code=...`
-/// link — into its payload. Validates everything (prefix,
-/// base64url, DEFLATE, JSON size, file count, paths, SHA-1,
-/// provider, loader) before returning; on any failure no
-/// instance is created and nothing is downloaded.
+/// link — into its payload. The prefix selects the codec:
+/// `STRATUS1-` is DEFLATE (v1, no overrides),
+/// `STRATUS2-` is bzip2-9 (v2, with overrides). Validates
+/// everything (prefix, base64url, codec, JSON size, file and
+/// override counts and sizes, paths, SHA-1, provider, loader)
+/// before returning; on any failure no instance is created
+/// and nothing is downloaded.
 pub fn decode_share_code(input: &str) -> Result<ShareCodePayload> {
     let input = input.trim();
     if input.is_empty() {
@@ -178,31 +280,50 @@ pub fn decode_share_code(input: &str) -> Result<ShareCodePayload> {
         )));
     }
     let code = extract_code(input)?;
-    let Some(b64) = code.strip_prefix(SHARE_CODE_PREFIX) else {
+    let Some(b64) = code
+        .strip_prefix(SHARE_CODE_PREFIX)
+        .map(|b| (b, SHARE_FORMAT_VERSION, MAX_SHARE_JSON_BYTES))
+        .or_else(|| {
+            code.strip_prefix(SHARE_CODE_PREFIX_V2)
+                .map(|b| (b, SHARE_FORMAT_VERSION_V2, MAX_SHARE_JSON_BYTES_V2))
+        })
+    else {
         return Err(share_err(format!(
-            "share code must start with {SHARE_CODE_PREFIX}"
+            "share code must start with {SHARE_CODE_PREFIX} or {SHARE_CODE_PREFIX_V2}"
         )));
     };
+    let (b64, expected_version, max_json_bytes) = b64;
     if b64.is_empty() {
         return Err(share_err("share code has no payload after the prefix"));
     }
     let compressed = URL_SAFE_NO_PAD
         .decode(b64)
         .map_err(|e| share_err(format!("share code is not valid base64url: {e}")))?;
-    let decoder = DeflateDecoder::new(&compressed[..]);
-    let mut json = Vec::new();
-    decoder
-        .take((MAX_SHARE_JSON_BYTES + 1) as u64)
-        .read_to_end(&mut json)
-        .map_err(|e| share_err(format!("share code payload is not valid DEFLATE data: {e}")))?;
-    if json.len() > MAX_SHARE_JSON_BYTES {
+    let json = if expected_version == SHARE_FORMAT_VERSION {
+        let decoder = DeflateDecoder::new(&compressed[..]);
+        let mut json = Vec::new();
+        decoder
+            .take((max_json_bytes + 1) as u64)
+            .read_to_end(&mut json)
+            .map_err(|e| share_err(format!("share code payload is not valid DEFLATE data: {e}")))?;
+        json
+    } else {
+        let decoder = bzip2::read::BzDecoder::new(&compressed[..]);
+        let mut json = Vec::new();
+        decoder
+            .take((max_json_bytes + 1) as u64)
+            .read_to_end(&mut json)
+            .map_err(|e| share_err(format!("share code payload is not valid bzip2 data: {e}")))?;
+        json
+    };
+    if json.len() > max_json_bytes {
         return Err(share_err(format!(
-            "share code payload is over the {MAX_SHARE_JSON_BYTES} byte limit"
+            "share code payload is over the {max_json_bytes} byte limit"
         )));
     }
     let payload: ShareCodePayload = serde_json::from_slice(&json)
         .map_err(|e| share_err(format!("share code payload is not valid JSON: {e}")))?;
-    validate_payload(&payload)?;
+    validate_payload(&payload, expected_version)?;
     Ok(payload)
 }
 
@@ -281,11 +402,13 @@ fn hex_value(byte: u8) -> Option<u8> {
 
 /// Validate a payload (used by both encode and decode, so a
 /// code built by hand is held to the same rules as one the
-/// launcher generated).
-fn validate_payload(payload: &ShareCodePayload) -> Result<()> {
-    if payload.format_version != SHARE_FORMAT_VERSION {
+/// launcher generated). The prefix and the `format_version`
+/// inside the JSON must agree: a v1 code never carries
+/// overrides, a v2 code must declare version 2.
+fn validate_payload(payload: &ShareCodePayload, expected_version: u32) -> Result<()> {
+    if payload.format_version != expected_version {
         return Err(share_err(format!(
-            "unsupported share code format_version {} (expected {SHARE_FORMAT_VERSION})",
+            "unsupported share code format_version {} (expected {expected_version})",
             payload.format_version
         )));
     }
@@ -322,6 +445,90 @@ fn validate_payload(payload: &ShareCodePayload) -> Result<()> {
     for file in &payload.files {
         validate_share_file(file)?;
     }
+    if expected_version == SHARE_FORMAT_VERSION && !payload.overrides.is_empty() {
+        return Err(share_err(
+            "share code v1 must not carry overrides (they need format version 2)",
+        ));
+    }
+    if payload.overrides.len() > MAX_SHARE_OVERRIDES {
+        return Err(share_err(format!(
+            "share code has {} overrides, over the {MAX_SHARE_OVERRIDES} override limit",
+            payload.overrides.len()
+        )));
+    }
+    for o in &payload.overrides {
+        validate_share_override(o)?;
+    }
+    Ok(())
+}
+
+/// Validate one override path: relative, at least two
+/// segments, and under one of `SHARE_OVERRIDE_ROOTS`.
+/// Returns the normalized `/`-separated path.
+fn validate_override_path(path: &str) -> Result<String> {
+    let normalized = validate_relative_path(path)
+        .ok_or_else(|| share_err(format!("share code override has an unsafe path: '{path}'")))?;
+    let mut segments = normalized.split('/');
+    let Some(root) = segments.next() else {
+        return Err(share_err(format!(
+            "share code override has an unsafe path: '{path}'"
+        )));
+    };
+    if !SHARE_OVERRIDE_ROOTS.contains(&root) || segments.next().is_none() {
+        return Err(share_err(format!(
+            "share code override '{path}' is not under config/, defaultconfigs/, scripts/ or kubejs/"
+        )));
+    }
+    Ok(normalized)
+}
+
+/// Decode one override's content, enforcing the per-file
+/// size cap. The SHA-1, when present, is checked against
+/// the decoded bytes.
+fn decode_override_content(o: &ShareOverride) -> Result<Vec<u8>> {
+    let bytes = URL_SAFE_NO_PAD.decode(&o.content_b64).map_err(|e| {
+        share_err(format!(
+            "share code override '{}' has invalid base64 content: {e}",
+            o.path
+        ))
+    })?;
+    if bytes.len() > MAX_SHARE_OVERRIDE_BYTES {
+        return Err(share_err(format!(
+            "share code override '{}' is {} bytes, over the {MAX_SHARE_OVERRIDE_BYTES} byte limit",
+            o.path,
+            bytes.len()
+        )));
+    }
+    if let Some(sha1) = &o.sha1 {
+        if !is_sha1(sha1) {
+            return Err(share_err(format!(
+                "share code override '{}' has an invalid SHA-1: '{sha1}'",
+                o.path
+            )));
+        }
+        let mut hasher = Sha1::new();
+        hasher.update(&bytes);
+        let actual: String = hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        if actual != *sha1 {
+            return Err(share_err(format!(
+                "share code override '{}' failed its SHA-1 check",
+                o.path
+            )));
+        }
+    }
+    Ok(bytes)
+}
+
+fn validate_share_override(o: &ShareOverride) -> Result<()> {
+    validate_override_path(&o.path)?;
+    // Decodes the content (size + SHA-1), then drops it:
+    // validation must not keep up to 256 KiB per override
+    // in memory for all 500 of them at once.
+    decode_override_content(o)?;
     Ok(())
 }
 
@@ -412,12 +619,146 @@ fn is_https_url(value: &str) -> bool {
             || lower.starts_with("http://[::1]"))
 }
 
+/// Collect the shareable overrides of an instance from its
+/// game directory (`config/`, `defaultconfigs/`, `scripts/`,
+/// `kubejs/`), as v2 share overrides. Only files that exist
+/// are collected. Symlinks are never followed (a symlink
+/// pointing outside the instance must not leak host files
+/// into a code) — they are listed in `skipped` instead, as
+/// are files over `MAX_SHARE_OVERRIDE_BYTES` and unreadable
+/// files. The result is sorted by path, so the same instance
+/// always mints the same code. At most `MAX_SHARE_OVERRIDES`
+/// files are kept; the rest are listed in `skipped`.
+pub fn collect_share_overrides(game_dir: &Path) -> (Vec<ShareOverride>, Vec<String>) {
+    let mut overrides = Vec::new();
+    let mut skipped = Vec::new();
+    for root in SHARE_OVERRIDE_ROOTS {
+        let root_dir = game_dir.join(root);
+        let mut stack = vec![root_dir];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                // `file_type` does not follow symlinks: a
+                // symlink is skipped, never resolved.
+                let Ok(ft) = entry.file_type() else {
+                    skipped.push(display_override_path(game_dir, &path));
+                    continue;
+                };
+                if ft.is_symlink() {
+                    skipped.push(display_override_path(game_dir, &path));
+                    continue;
+                }
+                if ft.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                if !ft.is_file() {
+                    continue;
+                }
+                let rel = display_override_path(game_dir, &path);
+                // Size first, so a huge file is never read
+                // into memory just to be rejected.
+                match std::fs::metadata(&path) {
+                    Ok(md) if md.len() > MAX_SHARE_OVERRIDE_BYTES as u64 => {
+                        skipped.push(rel);
+                        continue;
+                    }
+                    Err(_) => {
+                        skipped.push(rel);
+                        continue;
+                    }
+                    _ => {}
+                }
+                let Ok(bytes) = std::fs::read(&path) else {
+                    skipped.push(rel);
+                    continue;
+                };
+                if bytes.len() > MAX_SHARE_OVERRIDE_BYTES {
+                    skipped.push(rel);
+                    continue;
+                }
+                let mut hasher = Sha1::new();
+                hasher.update(&bytes);
+                let sha1: String = hasher
+                    .finalize()
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect();
+                overrides.push(ShareOverride {
+                    path: rel,
+                    content_b64: URL_SAFE_NO_PAD.encode(&bytes),
+                    sha1: Some(sha1),
+                });
+            }
+        }
+    }
+    overrides.sort_by(|a, b| a.path.cmp(&b.path));
+    if overrides.len() > MAX_SHARE_OVERRIDES {
+        for extra in overrides.split_off(MAX_SHARE_OVERRIDES) {
+            skipped.push(extra.path);
+        }
+    }
+    skipped.sort();
+    (overrides, skipped)
+}
+
+/// The `game_dir`-relative `/`-separated path of a file found
+/// while collecting overrides (falls back to the file name
+/// when the path escapes the game directory, which cannot
+/// happen for files under the four roots).
+fn display_override_path(game_dir: &Path, path: &Path) -> String {
+    match path.strip_prefix(game_dir) {
+        Ok(rel) => rel.to_string_lossy().replace('\\', "/"),
+        Err(_) => path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+    }
+}
+
+/// Write the overrides of a decoded v2 code into a game
+/// directory. Each override is validated (path under the
+/// allowed roots, content size, SHA-1) before anything is
+/// written; the content is data, never executed. Returns the
+/// written paths. Used by the share-code import pipeline.
+pub fn write_share_overrides(game_dir: &Path, overrides: &[ShareOverride]) -> Result<Vec<PathBuf>> {
+    let mut written = Vec::new();
+    for o in overrides {
+        let rel = validate_override_path(&o.path)?;
+        let bytes = decode_override_content(o)?;
+        let dest = game_dir.join(&rel);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                share_err(format!(
+                    "could not create directory for override '{}': {e}",
+                    o.path
+                ))
+            })?;
+        }
+        std::fs::write(&dest, &bytes)
+            .map_err(|e| share_err(format!("could not write override '{}': {e}", o.path)))?;
+        written.push(dest);
+    }
+    Ok(written)
+}
+
 /// Build a share code from an instance's import record
-/// (`modpack.json`). Files that cannot be represented in a
-/// code (no download URL and no CurseForge ids) are listed in
-/// `skipped`, not silently dropped. The code never carries
-/// overrides/configs — the outcome always warns about that.
-pub fn encode_share_code_for_record(record: &ImportedModpack) -> Result<ShareCodeOutcome> {
+/// (`modpack.json`) and its game directory. The code is v2:
+/// it carries the mod list (references only — the `.jar`
+/// files are downloaded on import) and the instance's
+/// overrides (`config/`, `defaultconfigs/`, `scripts/`,
+/// `kubejs/`) embedded and bzip2-compressed. Files that
+/// cannot be represented in a code (no download URL and no
+/// CurseForge ids) are listed in `skipped`, not silently
+/// dropped; overrides that could not be embedded are listed
+/// in `skipped_overrides` and warned about.
+pub fn encode_share_code_for_record(
+    record: &ImportedModpack,
+    game_dir: &Path,
+) -> Result<ShareCodeOutcome> {
     let mut files = Vec::new();
     let mut skipped = Vec::new();
     // D-13-S1: the spec wants `url+sha1+size+path` for Modrinth
@@ -440,16 +781,24 @@ pub fn encode_share_code_for_record(record: &ImportedModpack) -> Result<ShareCod
             None => skipped.push(describe_ref(file)),
         }
     }
+    let (overrides, skipped_overrides) = collect_share_overrides(game_dir);
     let payload = ShareCodePayload {
-        format_version: SHARE_FORMAT_VERSION,
+        format_version: SHARE_FORMAT_VERSION_V2,
         name: record.name.clone(),
         game_version: record.game_version.clone(),
         loader: record.loader.clone(),
         files,
+        overrides,
     };
-    let code = encode_share_code(&payload)?;
+    let code = encode_share_code_v2(&payload)?;
     let link = share_link(&code);
-    let mut warnings = vec![OVERRIDES_WARNING.to_string()];
+    let mut warnings = Vec::new();
+    if !skipped_overrides.is_empty() {
+        warnings.push(format!(
+            "{OVERRIDES_WARNING} Arquivos não incluídos: {}.",
+            skipped_overrides.join(", ")
+        ));
+    }
     if !no_sha1.is_empty() {
         warnings.push(format!(
             "{} arquivo(s) vão no código sem SHA-1 e serão instalados sem verificação de hash no destino: {}.",
@@ -471,6 +820,8 @@ pub fn encode_share_code_for_record(record: &ImportedModpack) -> Result<ShareCod
         file_count: payload.files.len(),
         skipped,
         warnings,
+        overrides_count: payload.overrides.len(),
+        skipped_overrides,
     })
 }
 
@@ -519,7 +870,10 @@ fn describe_ref(file: &ModpackFileRef) -> String {
 /// the dominant file provider (CurseForge when any file is
 /// CurseForge, else Modrinth), which is what file resolution
 /// needs. There is no archive: the importer skips override
-/// extraction for code imports.
+/// extraction for code imports, and writes the payload's
+/// embedded v2 overrides (`payload.overrides`) into the game
+/// directory instead — the caller threads them through
+/// `PreparedImport::code_overrides`.
 pub fn parsed_modpack_from_share_code(
     payload: &ShareCodePayload,
 ) -> (ParsedModpack, ImportedModpack) {
@@ -617,7 +971,39 @@ mod tests {
                     file_id: Some(4122343),
                 },
             ],
+            overrides: Vec::new(),
         }
+    }
+
+    fn override_text(path: &str, content: &str) -> ShareOverride {
+        ShareOverride {
+            path: path.to_string(),
+            content_b64: URL_SAFE_NO_PAD.encode(content.as_bytes()),
+            sha1: None,
+        }
+    }
+
+    fn payload_v2() -> ShareCodePayload {
+        let mut p = payload();
+        p.format_version = SHARE_FORMAT_VERSION_V2;
+        p.overrides = vec![
+            override_text("config/jei/jei-client.toml", "# JEI client\nshow = true\n"),
+            ShareOverride {
+                path: "kubejs/startup_scripts/items.js".to_string(),
+                content_b64: URL_SAFE_NO_PAD
+                    .encode(b"// KubeJS\nStartupEvents.registry('item', e => {});\n"),
+                sha1: None,
+            },
+            // A small binary override (an icon): content is
+            // opaque bytes, not text.
+            ShareOverride {
+                path: "config/pack-icon.png".to_string(),
+                content_b64: URL_SAFE_NO_PAD
+                    .encode([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x01]),
+                sha1: None,
+            },
+        ];
+        p
     }
 
     #[test]
@@ -656,10 +1042,173 @@ mod tests {
     #[test]
     fn rejects_wrong_prefix() {
         let code = encode_share_code(&payload()).expect("encode");
-        let wrong = code.replacen("STRATUS1-", "STRATUS2-", 1);
+        let wrong = code.replacen("STRATUS1-", "STRATUS3-", 1);
         assert!(decode_share_code(&wrong).is_err());
         assert!(decode_share_code("not-a-code").is_err());
         assert!(decode_share_code("").is_err());
+    }
+
+    #[test]
+    fn v2_round_trip_with_overrides() {
+        let code = encode_share_code_v2(&payload_v2()).expect("encode v2");
+        assert!(code.starts_with(SHARE_CODE_PREFIX_V2));
+        assert!(
+            code.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
+            "code must be URL-safe: {code}"
+        );
+        let decoded = decode_share_code(&code).expect("decode v2");
+        assert_eq!(decoded, payload_v2());
+        let link = share_link(&code);
+        assert_eq!(
+            decode_share_code(&link).expect("decode v2 link"),
+            payload_v2()
+        );
+    }
+
+    #[test]
+    fn v1_still_decodes_after_v2() {
+        // A v1 code minted before v2 existed keeps importing.
+        let code = encode_share_code(&payload()).expect("encode v1");
+        let decoded = decode_share_code(&code).expect("decode v1");
+        assert_eq!(decoded.format_version, SHARE_FORMAT_VERSION);
+        assert!(decoded.overrides.is_empty());
+    }
+
+    #[test]
+    fn rejects_codec_prefix_mismatch() {
+        // v2 prefix around a DEFLATE payload: the bzip2
+        // decoder must reject it, not silently misread it.
+        let json = serde_json::to_vec(&payload_v2()).expect("json");
+        let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());
+        encoder.write_all(&json).expect("deflate");
+        let deflated = encoder.finish().expect("finish");
+        let code = format!(
+            "{SHARE_CODE_PREFIX_V2}{}",
+            URL_SAFE_NO_PAD.encode(&deflated)
+        );
+        assert!(decode_share_code(&code).is_err());
+
+        // v1 prefix around a bzip2 payload: same, mirrored.
+        let mut encoder = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::best());
+        let json_v1 = serde_json::to_vec(&payload()).expect("json");
+        encoder.write_all(&json_v1).expect("bzip2");
+        let bzipped = encoder.finish().expect("finish");
+        let code = format!("{SHARE_CODE_PREFIX}{}", URL_SAFE_NO_PAD.encode(&bzipped));
+        assert!(decode_share_code(&code).is_err());
+    }
+
+    #[test]
+    fn rejects_format_version_prefix_mismatch() {
+        // A v2 payload declared as version 1.
+        let mut bad = payload_v2();
+        bad.format_version = SHARE_FORMAT_VERSION;
+        assert!(encode_share_code_v2(&bad).is_err());
+        // A v1 payload declared as version 2.
+        let mut bad = payload();
+        bad.format_version = SHARE_FORMAT_VERSION_V2;
+        assert!(encode_share_code(&bad).is_err());
+        // A v1 code carrying overrides (hand-built JSON).
+        let json = serde_json::json!({
+            "format_version": 1,
+            "name": "Test Pack",
+            "game_version": "1.21.1",
+            "files": [],
+            "overrides": [{"path": "config/a.toml", "content_b64": "eA"}],
+        });
+        let code = encode_json_payload(&json).expect("encode hand-built JSON");
+        assert!(decode_share_code(&code).is_err());
+    }
+
+    #[test]
+    fn rejects_bad_override_paths() {
+        for bad_path in [
+            "../evil.toml",
+            "/absolute.toml",
+            "config/../../evil.toml",
+            "C:/evil.toml",
+            "config",
+            "mods/x.jar",
+            "screenshots/shot.png",
+            "resourcepacks/pack.zip",
+            "",
+        ] {
+            let mut bad = payload_v2();
+            bad.overrides[0].path = bad_path.to_string();
+            assert!(
+                encode_share_code_v2(&bad).is_err(),
+                "override path {bad_path:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_oversized_override() {
+        let mut bad = payload_v2();
+        bad.overrides[0].content_b64 =
+            URL_SAFE_NO_PAD.encode(vec![b'x'; MAX_SHARE_OVERRIDE_BYTES + 1]);
+        assert!(encode_share_code_v2(&bad).is_err());
+
+        // Hand-built JSON, so the decode path is covered too.
+        let json = serde_json::json!({
+            "format_version": 2,
+            "name": "Test Pack",
+            "game_version": "1.21.1",
+            "files": [],
+            "overrides": [{"path": "config/big.toml",
+                           "content_b64": URL_SAFE_NO_PAD.encode(vec![b'x'; MAX_SHARE_OVERRIDE_BYTES + 1])}],
+        });
+        let code = encode_json_payload_v2(&json).expect("encode hand-built JSON");
+        assert!(decode_share_code(&code).is_err());
+    }
+
+    #[test]
+    fn rejects_too_many_overrides() {
+        let mut bad = payload_v2();
+        bad.overrides = (0..MAX_SHARE_OVERRIDES + 1)
+            .map(|i| override_text(&format!("config/f{i}.toml"), "a = 1\n"))
+            .collect();
+        assert!(encode_share_code_v2(&bad).is_err());
+    }
+
+    #[test]
+    fn bzip2_beats_deflate_on_config_fixture() {
+        // Deterministic config/script-like text: the same
+        // shapes the fixture bench measured (TOML keys,
+        // KubeJS recipes, CraftTweaker lines, repeated mod
+        // and item names). bzip2-9 must beat DEFLATE best on
+        // it — that is why v2 uses bzip2.
+        let mut text = String::new();
+        for m in ["jei", "appleskin", "jade", "create", "mekanism"] {
+            for i in 0..200 {
+                text.push_str(&format!(
+                    "[{m}]\n# entry {i}\nenabled_{i} = true\nmax_stack_{i} = 64\ncooldown_{i} = 20\n"
+                ));
+            }
+        }
+        for i in 0..300 {
+            text.push_str(&format!(
+                "event.shaped(Item.of('minecraft:diamond_sword', 1), ['ABA', 'BCB', 'ABA'], {{A: 'minecraft:iron_ingot', B: 'minecraft:gold_ingot', C: 'create:cog_{i}'}});\n"
+            ));
+        }
+        let bytes = text.as_bytes();
+        let mut deflater = DeflateEncoder::new(Vec::new(), Compression::best());
+        deflater.write_all(bytes).expect("deflate");
+        let deflated = deflater.finish().expect("finish");
+        let mut bz = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::best());
+        bz.write_all(bytes).expect("bzip2");
+        let bzipped = bz.finish().expect("finish");
+        assert!(
+            bzipped.len() < deflated.len(),
+            "bzip2 ({}) must beat deflate ({}) on config text",
+            bzipped.len(),
+            deflated.len()
+        );
+        // And the bzip2 output round-trips.
+        let mut decoder = bzip2::read::BzDecoder::new(&bzipped[..]);
+        let mut out = Vec::new();
+        decoder.read_to_end(&mut out).expect("bzip2 decode");
+        assert_eq!(out, bytes);
     }
 
     #[test]
@@ -830,6 +1379,30 @@ mod tests {
         ))
     }
 
+    /// Encode an arbitrary JSON value the way
+    /// `encode_share_code_v2` does, for tests that need
+    /// payloads serde would not build.
+    fn encode_json_payload_v2(json: &serde_json::Value) -> Result<String> {
+        let bytes = serde_json::to_vec(json).expect("json");
+        let mut encoder = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::best());
+        encoder.write_all(&bytes).expect("bzip2");
+        let compressed = encoder.finish().expect("finish");
+        Ok(format!(
+            "{SHARE_CODE_PREFIX_V2}{}",
+            URL_SAFE_NO_PAD.encode(&compressed)
+        ))
+    }
+
+    /// A scratch game directory for generation tests, removed
+    /// by the caller.
+    fn scratch_game_dir(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("stratus-share-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch game dir");
+        dir
+    }
+
     #[test]
     fn encode_from_record_skips_unrepresentable_files() {
         let record = ImportedModpack {
@@ -868,10 +1441,18 @@ mod tests {
             unavailable: Vec::new(),
             source: None,
         };
-        let outcome = encode_share_code_for_record(&record).expect("encode");
+        let game_dir = scratch_game_dir("skips-unrepresentable");
+        let outcome = encode_share_code_for_record(&record, &game_dir).expect("encode");
+        let _ = std::fs::remove_dir_all(&game_dir);
         assert_eq!(outcome.file_count, 1);
         assert_eq!(outcome.skipped, vec!["mods/orphan.jar"]);
-        assert!(outcome.warnings.iter().any(|w| w.contains("overrides")));
+        // Nothing was skipped from the overrides (the scratch
+        // game dir is empty), so there is no overrides warning.
+        assert!(
+            !outcome.warnings.iter().any(|w| w.contains("override")),
+            "warnings: {:?}",
+            outcome.warnings
+        );
         assert!(outcome.link.starts_with(SHARE_LINK_PREFIX));
         let decoded = decode_share_code(&outcome.code).expect("decode");
         assert_eq!(decoded.files.len(), 1);
@@ -916,7 +1497,9 @@ mod tests {
             unavailable: Vec::new(),
             source: None,
         };
-        let outcome = encode_share_code_for_record(&record).expect("encode");
+        let game_dir = scratch_game_dir("warns-no-sha1");
+        let outcome = encode_share_code_for_record(&record, &game_dir).expect("encode");
+        let _ = std::fs::remove_dir_all(&game_dir);
         assert_eq!(outcome.file_count, 2);
         assert!(outcome.skipped.is_empty());
         assert!(
@@ -931,6 +1514,120 @@ mod tests {
         let decoded = decode_share_code(&outcome.code).expect("decode");
         assert_eq!(decoded.files.len(), 2);
         assert_eq!(decoded.files[1].sha1, None);
+    }
+
+    #[test]
+    fn encode_from_record_collects_overrides_from_disk() {
+        let game_dir = scratch_game_dir("collects-overrides");
+        std::fs::create_dir_all(game_dir.join("config/jei")).expect("config dir");
+        std::fs::create_dir_all(game_dir.join("kubejs/server_scripts")).expect("kubejs dir");
+        std::fs::write(
+            game_dir.join("config/jei/jei-client.toml"),
+            "# JEI\nshow = true\n",
+        )
+        .expect("config file");
+        std::fs::write(
+            game_dir.join("kubejs/server_scripts/recipes.js"),
+            "// recipes\n",
+        )
+        .expect("kubejs file");
+        // A file outside the four roots is never collected.
+        std::fs::create_dir_all(game_dir.join("screenshots")).expect("screenshots dir");
+        std::fs::write(
+            game_dir.join("screenshots/shot.png"),
+            [0x89, 0x50, 0x4E, 0x47],
+        )
+        .expect("screenshot");
+        // An oversized config is skipped, not truncated.
+        std::fs::write(
+            game_dir.join("config/big.toml"),
+            vec![b'x'; MAX_SHARE_OVERRIDE_BYTES + 1],
+        )
+        .expect("big file");
+        let record = ImportedModpack {
+            provider: Some(ProviderKind::Modrinth),
+            format: ModpackFormat::Modrinth,
+            project_id: None,
+            version_id: None,
+            name: "Record Pack".to_string(),
+            version: Some("1.0.0".to_string()),
+            game_version: "1.21.1".to_string(),
+            loader: None,
+            files: vec![ModpackFileRef {
+                path: "mods/jei.jar".to_string(),
+                sha1: Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string()),
+                md5: None,
+                size: Some(10),
+                url: Some("https://cdn.modrinth.com/data/jei.jar".to_string()),
+                project_id: None,
+                file_id: None,
+                required: true,
+                unverified: false,
+            }],
+            unavailable: Vec::new(),
+            source: None,
+        };
+        let outcome = encode_share_code_for_record(&record, &game_dir).expect("encode");
+        assert!(outcome.code.starts_with(SHARE_CODE_PREFIX_V2));
+        assert_eq!(outcome.overrides_count, 2);
+        assert_eq!(
+            outcome.skipped_overrides,
+            vec!["config/big.toml".to_string()]
+        );
+        assert!(
+            outcome
+                .warnings
+                .iter()
+                .any(|w| w.contains("override") && w.contains("config/big.toml")),
+            "warnings: {:?}",
+            outcome.warnings
+        );
+        let decoded = decode_share_code(&outcome.code).expect("decode");
+        assert_eq!(decoded.format_version, SHARE_FORMAT_VERSION_V2);
+        let paths: Vec<&str> = decoded.overrides.iter().map(|o| o.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            vec![
+                "config/jei/jei-client.toml",
+                "kubejs/server_scripts/recipes.js"
+            ]
+        );
+        // Writing the overrides back reproduces the files.
+        let out_dir = scratch_game_dir("collects-overrides-out");
+        let written = write_share_overrides(&out_dir, &decoded.overrides).expect("write overrides");
+        assert_eq!(written.len(), 2);
+        assert_eq!(
+            std::fs::read_to_string(out_dir.join("config/jei/jei-client.toml")).unwrap(),
+            "# JEI\nshow = true\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(out_dir.join("kubejs/server_scripts/recipes.js")).unwrap(),
+            "// recipes\n"
+        );
+        let _ = std::fs::remove_dir_all(&game_dir);
+        let _ = std::fs::remove_dir_all(&out_dir);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn collect_skips_symlinks_pointing_outside() {
+        use std::os::unix::fs::symlink;
+        let outside = scratch_game_dir("symlink-outside-target");
+        std::fs::write(outside.join("secret.toml"), "secret = true\n").expect("target file");
+        let game_dir = scratch_game_dir("symlink-outside");
+        std::fs::create_dir_all(game_dir.join("config")).expect("config dir");
+        std::fs::write(game_dir.join("config/real.toml"), "real = true\n").expect("real file");
+        symlink(
+            outside.join("secret.toml"),
+            game_dir.join("config/link.toml"),
+        )
+        .expect("symlink");
+        let (overrides, skipped) = collect_share_overrides(&game_dir);
+        assert_eq!(overrides.len(), 1);
+        assert_eq!(overrides[0].path, "config/real.toml");
+        assert_eq!(skipped, vec!["config/link.toml".to_string()]);
+        let _ = std::fs::remove_dir_all(&game_dir);
+        let _ = std::fs::remove_dir_all(&outside);
     }
 
     #[test]

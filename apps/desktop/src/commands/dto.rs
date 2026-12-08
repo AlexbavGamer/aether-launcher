@@ -900,6 +900,8 @@ pub struct ShareCodeDto {
     pub file_count: usize,
     pub skipped: Vec<String>,
     pub warnings: Vec<String>,
+    /// Overrides embedded in the code (v2).
+    pub overrides_count: usize,
 }
 
 impl ShareCodeDto {
@@ -911,6 +913,7 @@ impl ShareCodeDto {
             file_count: outcome.file_count,
             skipped: outcome.skipped.clone(),
             warnings: outcome.warnings.clone(),
+            overrides_count: outcome.overrides_count,
         }
     }
 }
