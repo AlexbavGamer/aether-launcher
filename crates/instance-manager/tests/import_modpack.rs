@@ -941,3 +941,204 @@ async fn import_technic_single_zip_unknown_forge_version_fails() {
     assert_eq!(manager.list_instances().unwrap().len(), 0);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Fake CurseForge provider: the version lists one file with
+/// no download URL (the real API returns `downloadUrl: null`
+/// for some files, e.g. NightfallCraft file 9330272), but
+/// `get_file` resolves it to the archive served by the
+/// fixture server. `install_manifest` is deliberately left at
+/// the trait default (`Unsupported`): the import must never
+/// take the manifest path for this provider.
+struct FakeCurseForgeProvider {
+    base_url: String,
+    // Hash/size of the served archive: `build_cf_zip` embeds
+    // timestamps, so every call builds different bytes — the
+    // listing, the resolved file and the served archive must
+    // all agree on one build.
+    pack_sha1: String,
+    pack_size: u64,
+}
+
+impl ModpackProvider for FakeCurseForgeProvider {
+    fn kind(&self) -> ProviderKind {
+        ProviderKind::CurseForge
+    }
+
+    fn is_configured(&self) -> bool {
+        true
+    }
+
+    fn search<'life0, 'life1, 'async_trait>(
+        &'life0 self,
+        _filters: &'life1 SearchFilters,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = modpack_manager::Result<Vec<ModpackSummary>>> + Send + 'async_trait,
+        >,
+    >
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        Self: Sync + 'async_trait,
+    {
+        Box::pin(async move { Ok(Vec::new()) })
+    }
+
+    fn get_project<'life0, 'life1, 'async_trait>(
+        &'life0 self,
+        _project_id: &'life1 str,
+    ) -> Pin<Box<dyn Future<Output = modpack_manager::Result<ModpackSummary>> + Send + 'async_trait>>
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        Self: Sync + 'async_trait,
+    {
+        Box::pin(async move {
+            Ok(ModpackSummary {
+                provider: ProviderKind::CurseForge,
+                project_id: "1354886".to_string(),
+                slug: Some("nightfallcraft-the-casket-of-reveries".to_string()),
+                name: "NightfallCraft - The Casket of Reveries".to_string(),
+                summary: None,
+                icon_url: None,
+                downloads: None,
+                legacy: false,
+                game_versions: vec!["1.20.1".to_string()],
+                loaders: vec![LoaderType::Forge],
+            })
+        })
+    }
+
+    fn get_versions<'life0, 'life1, 'life2, 'async_trait>(
+        &'life0 self,
+        _project_id: &'life1 str,
+        _game_version: Option<&'life2 str>,
+        _loader: Option<LoaderType>,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = modpack_manager::Result<Vec<ModpackVersion>>> + Send + 'async_trait,
+        >,
+    >
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        'life2: 'async_trait,
+        Self: Sync + 'async_trait,
+    {
+        let pack_sha1 = self.pack_sha1.clone();
+        let pack_size = self.pack_size;
+        Box::pin(async move {
+            // The listing carries the file but no download URL.
+            Ok(vec![ModpackVersion {
+                provider: ProviderKind::CurseForge,
+                project_id: "1354886".to_string(),
+                version_id: "9330272".to_string(),
+                version_number: "The Casket of Reveries -2.2.9.8".to_string(),
+                name: Some("The Casket of Reveries -2.2.9.8.zip".to_string()),
+                game_versions: vec!["1.20.1".to_string()],
+                loaders: vec![LoaderType::Forge],
+                files: vec![ModpackFile {
+                    path: "The Casket of Reveries -2.2.9.8.zip".to_string(),
+                    url: None,
+                    sha1: Some(pack_sha1),
+                    size: Some(pack_size),
+                }],
+                date_published: None,
+            }])
+        })
+    }
+
+    fn get_file<'life0, 'life1, 'life2, 'async_trait>(
+        &'life0 self,
+        _project_id: &'life1 str,
+        file_id: &'life2 str,
+    ) -> Pin<Box<dyn Future<Output = modpack_manager::Result<ModpackFile>> + Send + 'async_trait>>
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        'life2: 'async_trait,
+        Self: Sync + 'async_trait,
+    {
+        let url = format!("{}/cf-pack.zip", self.base_url);
+        let file_id = file_id.to_string();
+        let pack_sha1 = self.pack_sha1.clone();
+        let pack_size = self.pack_size;
+        Box::pin(async move {
+            if file_id != "9330272" {
+                return Err(ModpackError::NotFound(format!(
+                    "CurseForge file {file_id} not found"
+                )));
+            }
+            Ok(ModpackFile {
+                path: "The Casket of Reveries -2.2.9.8.zip".to_string(),
+                url: Some(url),
+                sha1: Some(pack_sha1),
+                size: Some(pack_size),
+            })
+        })
+    }
+}
+
+/// A CurseForge version whose listing carries no download URL
+/// must resolve the archive through `get_file` instead of
+/// failing with the install-manifest error — the NightfallCraft
+/// case (`downloadUrl: null` on the real API).
+#[tokio::test]
+async fn import_curseforge_provider_version_without_url_resolves_via_get_file() {
+    let server = FixtureServer::start().await;
+    build_vanilla_fixtures(&server);
+    let pack = build_cf_zip();
+    let pack_sha1 = sha1_hex(&pack);
+    let pack_size = pack.len() as u64;
+    server.serve("/cf-pack.zip", pack);
+    let (root, manager) = setup("cf-nourl", &server).await;
+    let registry = Arc::new(ModpackManager::new().with_provider(Arc::new(
+        FakeCurseForgeProvider {
+            base_url: server.base_url.clone(),
+            pack_sha1,
+            pack_size,
+        },
+    )));
+    let manager = manager.with_modpack_manager(registry);
+
+    let job = manager
+        .import_modpack(ImportModpackRequest {
+            source: ImportSource::Provider {
+                provider: ProviderKind::CurseForge,
+                project_id: "1354886".to_string(),
+                version_id: "9330272".to_string(),
+            },
+            name: Some("NightfallCraft Test".to_string()),
+        })
+        .await
+        .expect("provider import starts");
+    let job = wait_for_job(&manager, job.id).await;
+    assert_eq!(job.state, JobState::Completed, "job error: {:?}", job.error);
+
+    let instances = manager.list_instances().unwrap();
+    assert_eq!(instances.len(), 1);
+    assert_eq!(instances[0].name, "NightfallCraft Test");
+    assert_eq!(instances[0].install_status, InstallStatus::Installed);
+    assert_eq!(
+        instances[0].modpack.as_ref().unwrap().provider,
+        "curseforge"
+    );
+    // The archive was downloaded and its overrides extracted.
+    let mc = root
+        .join("instances")
+        .join("nightfallcraft-test")
+        .join("minecraft");
+    assert_eq!(
+        std::fs::read_to_string(mc.join("config/cf.cfg")).unwrap(),
+        "cf=true"
+    );
+    // The pack's own mod file is not resolved by the fake
+    // provider, so it is reported unavailable — the import
+    // still succeeds.
+    let record = manager
+        .get_instance_modpack(instances[0].id)
+        .unwrap()
+        .expect("modpack record");
+    assert_eq!(record.unavailable.len(), 1);
+    let _ = std::fs::remove_dir_all(&root);
+}

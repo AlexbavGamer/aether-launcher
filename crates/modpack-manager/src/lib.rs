@@ -194,6 +194,20 @@ impl ModpackManager {
         provider.install_manifest(project_id, version_id).await
     }
 
+    /// Resolve one file of a provider version to a downloadable
+    /// file (see `ModpackProvider::get_file`). Only CurseForge
+    /// implements the per-file lookup; the other providers
+    /// return `Unsupported`.
+    pub async fn get_file(
+        &self,
+        kind: ProviderKind,
+        project_id: &str,
+        file_id: &str,
+    ) -> Result<ModpackFile> {
+        let provider = self.require_provider(kind)?;
+        provider.get_file(project_id, file_id).await
+    }
+
     fn require_provider(&self, kind: ProviderKind) -> Result<Arc<dyn ModpackProvider>> {
         match self.provider(kind) {
             Some(provider) => {

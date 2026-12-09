@@ -477,17 +477,57 @@ impl InstanceManager {
                             "modpack version {version_id} was not found for project {project_id}"
                         ))
                     })?;
-                let file = version.files.iter().find(|f| f.url.is_some());
-                let Some(file) = file else {
-                    // Providers whose versions have no single
-                    // archive (ATLauncher, FTB, Technic) publish
-                    // a file list instead: fetch the install
-                    // manifest (game version, loader, files with
-                    // direct URLs) plus, optionally, one archive
-                    // to extract over the game directory.
-                    return self
-                        .prepare_manifest_import(*provider, project_id, version_id, &project)
-                        .await;
+                let file = match version.files.iter().find(|f| f.url.is_some()) {
+                    Some(file) => file.clone(),
+                    None => {
+                        if version.files.is_empty() {
+                            // Providers whose versions have no single
+                            // archive (ATLauncher, FTB, Technic) publish
+                            // a file list instead: fetch the install
+                            // manifest (game version, loader, files with
+                            // direct URLs) plus, optionally, one archive
+                            // to extract over the game directory.
+                            return self
+                                .prepare_manifest_import(
+                                    *provider, project_id, version_id, &project,
+                                )
+                                .await;
+                        }
+                        // The version lists files but none carries a
+                        // download URL (CurseForge lists
+                        // `downloadUrl: null` for some files): resolve
+                        // the single archive through the provider
+                        // instead of treating this as a manifest
+                        // provider, whose `install_manifest` only
+                        // returns `Unsupported` for archive providers.
+                        // For CurseForge the version id is the file id.
+                        match self
+                            .modpack_manager
+                            .get_file(*provider, project_id, version_id)
+                            .await
+                        {
+                            Ok(resolved) => {
+                                if resolved.url.is_none() {
+                                    return Err(LauncherError::Operation(format!(
+                                        "{} não retornou URL de download para este arquivo",
+                                        provider.display_name()
+                                    )));
+                                }
+                                resolved
+                            }
+                            // Providers without a per-file lookup
+                            // (ATLauncher, FTB, Modrinth, Technic)
+                            // keep the manifest path.
+                            Err(ModpackError::Unsupported(_)) => {
+                                return self
+                                    .prepare_manifest_import(
+                                        *provider, project_id, version_id, &project,
+                                    )
+                                    .await;
+                            }
+                            Err(err) => return Err(modpack_err(err)),
+                        }
+                    }
                 };
                 let url = file.url.clone().unwrap_or_default();
                 let archive_path = self
