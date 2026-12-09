@@ -1129,10 +1129,13 @@ mod tests {
         assert!(args.contains(&"-Xmx4096M".to_string()));
         assert!(args.contains(&"net.minecraft.client.main.Main".to_string()));
         // Classpath: client JAR first, then fixture libraries in
-        // version-JSON order, joined with ':'.
+        // version-JSON order, joined with the platform separator.
         let cp_idx = args.iter().position(|a| a == "-cp").unwrap();
         let cp = &args[cp_idx + 1];
-        assert!(cp.starts_with("/game/.minecraft/versions/1.21.1/1.21.1.jar:"));
+        assert!(cp.starts_with(&format!(
+            "/game/.minecraft/versions/1.21.1/1.21.1.jar{}",
+            path_separator()
+        )));
         assert!(cp.contains("logging-1.4.0.jar"));
         assert!(cp.contains("lwjgl-3.3.3.jar"));
         assert!(
@@ -1825,10 +1828,11 @@ mod tests {
                 .any(|a| a == "-DlibraryDirectory=/game/.minecraft/libraries")
         );
         assert!(args.iter().any(|a| a == "-DignoreList=forge-,1.21.1.jar"));
-        assert!(
-            args.iter()
-                .any(|a| a == "/game/.minecraft/libraries/a.jar:/game/.minecraft/libraries/b.jar")
+        let separator_arg = format!(
+            "/game/.minecraft/libraries/a.jar{}/game/.minecraft/libraries/b.jar",
+            path_separator()
         );
+        assert!(args.iter().any(|a| a == &separator_arg));
         assert!(
             !args.iter().any(|a| a.contains("${")),
             "no placeholder may survive: {args:?}"
@@ -2064,7 +2068,7 @@ mod tests {
             Path::new("/game/.minecraft/versions/1.21.1/1.21.1.jar"),
         );
         let cp = classpath_of(&command);
-        let entries: Vec<&str> = cp.split(':').collect();
+        let entries: Vec<&str> = cp.split(path_separator()).collect();
         // Client JAR + the 3 Linux-applicable fixture
         // libraries (logging, lwjgl, not-osx — windows-only is
         // excluded on Linux); the duplicated logging entry
@@ -2143,7 +2147,10 @@ mod tests {
             );
             let cp = classpath_of(&command);
             assert!(
-                cp.starts_with("/game/.minecraft/versions/1.21.1/1.21.1.jar:"),
+                cp.starts_with(&format!(
+                    "/game/.minecraft/versions/1.21.1/1.21.1.jar{}",
+                    path_separator()
+                )),
                 "{kind:?} must keep the Vanilla client JAR first on the classpath: {cp}"
             );
         }

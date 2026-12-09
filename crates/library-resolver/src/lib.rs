@@ -531,7 +531,10 @@ mod tests {
         }
         let dest = dir.join("out");
         let extracted = extract_natives(&jar_path, &dest, &[]).unwrap();
-        assert_eq!(extracted, vec![dest.join("libgood.so")]);
+        assert_eq!(
+            extracted,
+            vec![dest.canonicalize().unwrap().join("libgood.so")]
+        );
         assert!(!dest.join("liblink.so").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }

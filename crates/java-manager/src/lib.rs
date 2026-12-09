@@ -633,6 +633,7 @@ impl JavaInstallation {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::io::Write;
 
     #[test]
@@ -762,6 +763,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn managed_runtime_is_detected() {
         let dir =
             std::env::temp_dir().join(format!("stratus-java-test-managed-{}", std::process::id()));
@@ -798,6 +800,7 @@ mod tests {
     /// A fake `java` executable: a shell script that answers
     /// `-version` and `-XshowSettings:properties -version` the way
     /// a real JVM does (version on stderr).
+    #[cfg(unix)]
     fn fake_java(dir: &Path, version: &str, vendor_line: &str, arch: &str) -> PathBuf {
         let exe = dir.join("java");
         let script = format!(
@@ -820,6 +823,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn detect_with_fake_java_home() {
         let dir =
             std::env::temp_dir().join(format!("stratus-java-test-home-{}", std::process::id()));
@@ -846,7 +850,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    // The fixture is a shell script; `java.exe` on Windows cannot be
+    // a script, so probing it would test nothing useful there.
     #[test]
+    #[cfg(unix)]
     fn detect_skips_broken_candidates() {
         let dir =
             std::env::temp_dir().join(format!("stratus-java-test-broken-{}", std::process::id()));

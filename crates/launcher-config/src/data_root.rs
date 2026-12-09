@@ -184,8 +184,44 @@ fn lexical_normalize(path: &Path) -> PathBuf {
 }
 
 fn normalize_for_compare(path: &Path) -> PathBuf {
-    path.canonicalize()
-        .unwrap_or_else(|_| lexical_normalize(path))
+    // Canonicalize the longest existing prefix so a path that does
+    // not exist yet compares in the same form as an existing one
+    // (Windows may spell the same directory with 8.3 short names).
+    let lexical = lexical_normalize(path);
+    let mut ancestor = lexical.as_path();
+    let mut missing = Vec::new();
+    while !ancestor.exists() {
+        match ancestor.file_name() {
+            Some(name) => {
+                missing.push(name.to_os_string());
+                ancestor = ancestor.parent().unwrap_or_else(|| Path::new(""));
+            }
+            None => break,
+        }
+    }
+    let out = if ancestor.as_os_str().is_empty() {
+        lexical
+    } else {
+        let mut resolved = ancestor
+            .canonicalize()
+            .unwrap_or_else(|_| ancestor.to_path_buf());
+        for name in missing.into_iter().rev() {
+            resolved.push(name);
+        }
+        resolved
+    };
+    // canonicalize() adds a \\?\ prefix on Windows; lexical paths have none.
+    #[cfg(windows)]
+    {
+        let text = out.to_string_lossy();
+        if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = text.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+    }
+    out
 }
 
 fn components_equal(a: &Path, b: &Path) -> bool {
