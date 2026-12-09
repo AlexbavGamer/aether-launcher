@@ -8,8 +8,10 @@
 # versão da tag com scripts/set-version.mjs antes de buildar.
 #
 # Cortar uma release: docs/RELEASING.md (ou release.bat no Windows).
-# Não há auto-updater: a release é só download manual dos binários.
-#
+# Assinatura (minisign) já cabeada via secrets; inerte ate o codigo
+# do updater ligar createUpdaterArtifacts no tauri.conf.json.
+# Sem os segredos, o build com updater ligado falha (nunca publica
+# artefato sem assinatura).
 # O workflow NÃO dispara em push comum na main — só tag e dispatch.
 
 name: Release
@@ -123,7 +125,10 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libgtk-3-dev libsoup-3.0-dev pkg-config patchelf
+          sudo apt-get install -y libwebkit2gtk-4.1-dev \
+            build-essential curl wget file libxdo-dev libssl-dev \
+            libayatana-appindicator3-dev librsvg2-dev libgtk-3-dev \
+            libsoup-3.0-dev pkg-config patchelf
 
       - name: Install Tauri CLI
         run: cargo install tauri-cli --version "^2" --locked
@@ -152,6 +157,12 @@ jobs:
         # No Windows a variável não faz nada.
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
+          # Assina os artefatos do updater (minisign). Segredos do repo;
+          # sem eles o `cargo tauri build` com createUpdaterArtifacts
+          # falha em vez de publicar artefato sem assinatura.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: >-
+            ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: cargo tauri build --bundles ${{ matrix.bundles }}
 
       - name: Upload artifacts
