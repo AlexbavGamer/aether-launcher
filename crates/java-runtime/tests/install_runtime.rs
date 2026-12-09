@@ -99,6 +99,16 @@ fn fake_java_script() -> Vec<u8> {
         .to_vec()
 }
 
+/// Executable name inside `bin/` for this platform; the manager
+/// only treats a runtime as installed when that file exists.
+fn java_exe_name() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "java.exe"
+    } else {
+        "java"
+    }
+}
+
 /// Serve index + manifest + payloads for one fake gamma runtime.
 fn build_fixtures(server: &FixtureServer, manifest_override: Option<serde_json::Value>) {
     let java_bytes = fake_java_script();
@@ -107,11 +117,13 @@ fn build_fixtures(server: &FixtureServer, manifest_override: Option<serde_json::
     let data_bytes = b"runtime data file".to_vec();
     let base = &server.base_url;
 
+    let java_name = format!("bin/{}", java_exe_name());
+    let link_name = "bin/java-link";
     let manifest = manifest_override.unwrap_or_else(|| {
         json!({
             "files": {
                 "bin": {"type": "directory"},
-                "bin/java": {
+                java_name: {
                     "type": "file", "executable": true,
                     "downloads": {"raw": {
                         "sha1": sha1_hex(&java_bytes), "size": java_bytes.len(),
@@ -129,7 +141,7 @@ fn build_fixtures(server: &FixtureServer, manifest_override: Option<serde_json::
                         "sha1": sha1_hex(&data_bytes), "size": data_bytes.len(),
                         "url": format!("{base}/data")}}
                 },
-                "bin/java-link": {"type": "link", "target": "java"}
+                link_name: {"type": "link", "target": java_exe_name()}
             }
         })
     });
@@ -200,7 +212,7 @@ async fn install_runtime_happy_path() {
     );
 
     // Raw file: exact bytes, executable bit set.
-    let java = installed.path.join("bin").join("java");
+    let java = installed.path.join("bin").join(java_exe_name());
     assert_eq!(std::fs::read(&java).unwrap(), fake_java_script());
     #[cfg(unix)]
     {
@@ -223,7 +235,7 @@ async fn install_runtime_happy_path() {
     let link = installed.path.join("bin").join("java-link");
     assert_eq!(
         std::fs::read_link(&link).unwrap(),
-        std::path::PathBuf::from("java")
+        std::path::PathBuf::from(java_exe_name())
     );
     // Marker + listing.
     assert!(manager.is_installed("java-runtime-gamma", "17.0.2-test"));
@@ -252,9 +264,10 @@ async fn install_runtime_happy_path() {
 async fn install_runtime_hash_mismatch_promotes_nothing() {
     let server = FixtureServer::start().await;
     let java_bytes = fake_java_script();
+    let java_name = format!("bin/{}", java_exe_name());
     let bad_manifest = json!({
         "files": {
-            "bin/java": {
+            java_name: {
                 "type": "file", "executable": true,
                 "downloads": {"raw": {
                     // Hash of other bytes: the served file fails.
@@ -287,9 +300,10 @@ async fn install_runtime_hash_mismatch_promotes_nothing() {
 async fn install_runtime_escaping_symlink_is_rejected() {
     let server = FixtureServer::start().await;
     let java_bytes = fake_java_script();
+    let java_name = format!("bin/{}", java_exe_name());
     let evil_manifest = json!({
         "files": {
-            "bin/java": {
+            java_name: {
                 "type": "file",
                 "downloads": {"raw": {
                     "sha1": sha1_hex(&java_bytes), "size": java_bytes.len(),
