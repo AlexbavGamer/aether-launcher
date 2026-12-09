@@ -548,6 +548,41 @@ struct HashData {
 }
 
 impl FileData {
+    /// Direct CDN URL as the fallback when the API omits
+    /// `downloadUrl` (`null`) — e.g. NightfallCraft files
+    /// (project 1354886, file 9330272), which are downloadable
+    /// only through the CDN / web page. The canonical shape is
+    /// `https://edge.forgecdn.net/files/{id/1000}/{id%1000}/{fileName}`
+    /// with the file name percent-encoded. Empty/invalid names
+    /// yield `None`, so a bogus synthesized URL is never built.
+    fn synthesized_download_url(&self) -> Option<String> {
+        let name = validate_provider_file_name(&self.file_name)?;
+        let mut encoded = String::with_capacity(name.len());
+        for byte in name.bytes() {
+            match byte {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                    encoded.push(byte as char)
+                }
+                _ => encoded.push_str(&format!("%{byte:02X}")),
+            }
+        }
+        Some(format!(
+            "https://edge.forgecdn.net/files/{}/{}/{encoded}",
+            self.id / 1000,
+            self.id % 1000
+        ))
+    }
+
+    /// The `downloadUrl` the API reports, or the synthesized
+    /// CDN URL as fallback when it is missing/empty.
+    fn resolved_download_url(&self) -> Option<String> {
+        self.download_url
+            .as_ref()
+            .filter(|u| !u.trim().is_empty())
+            .cloned()
+            .or_else(|| self.synthesized_download_url())
+    }
+
     fn sha1(&self) -> Option<String> {
         self.hashes
             .iter()
@@ -595,7 +630,7 @@ impl FileData {
         let files = match validate_provider_file_name(&self.file_name) {
             Some(_) => vec![provider_file(
                 self.file_name.clone(),
-                self.download_url.clone(),
+                self.resolved_download_url(),
                 self.sha1(),
                 self.file_length,
             )],
@@ -625,7 +660,7 @@ impl FileData {
 
     fn into_modpack_file(self) -> Result<ModpackFile> {
         let sha1 = self.sha1();
-        let download_url = self.download_url;
+        let download_url = self.resolved_download_url();
         let file_length = self.file_length;
         // D-1: `curseforge_file_path` validates the API-supplied
         // file name before it becomes `mods/<name>`.
@@ -686,6 +721,68 @@ mod tests {
             Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
         );
         assert_eq!(file.size, Some(54321));
+    }
+
+    #[test]
+    fn null_download_url_synthesizes_cdn_url() {
+        // NightfallCraft (project 1354886, file 9330272): the API
+        // lists `downloadUrl: null` for every file, so the import
+        // fell through to "não retornou URL". The fallback is the
+        // canonical CDN URL with a percent-encoded file name.
+        let file = FileData {
+            id: 9330272,
+            display_name: "The Casket of Reveries -2.2.9.8.zip".to_string(),
+            file_name: "The Casket of Reveries -2.2.9.8.zip".to_string(),
+            file_length: Some(161365),
+            download_url: None,
+            hashes: vec![HashData {
+                value: "c46b4adb92ba617d7c38bfac9539031d3618b7e1".to_string(),
+                algo: 1,
+            }],
+            game_versions: vec!["1.20.1".to_string(), "Forge".to_string()],
+            mod_loader_type: 1,
+        };
+        assert_eq!(
+            file.synthesized_download_url().as_deref(),
+            Some(
+                "https://edge.forgecdn.net/files/9330/272/The%20Casket%20of%20Reveries%20-2.2.9.8.zip"
+            )
+        );
+        let version = file.into_version("1354886");
+        assert_eq!(version.files.len(), 1);
+        assert_eq!(
+            version.files[0].url.as_deref(),
+            Some(
+                "https://edge.forgecdn.net/files/9330/272/The%20Casket%20of%20Reveries%20-2.2.9.8.zip"
+            )
+        );
+        // An API-provided URL still wins over the synthesized one.
+        let reported = FileData {
+            id: 4122343,
+            display_name: "JEI".to_string(),
+            file_name: "jei.jar".to_string(),
+            file_length: None,
+            download_url: Some("https://edge.forgecdn.net/files/4122/343/jei.jar".to_string()),
+            hashes: Vec::new(),
+            game_versions: Vec::new(),
+            mod_loader_type: 0,
+        };
+        assert_eq!(
+            reported.resolved_download_url().as_deref(),
+            Some("https://edge.forgecdn.net/files/4122/343/jei.jar")
+        );
+        // An unsafe file name never yields a synthesized URL.
+        let evil = FileData {
+            id: 9330272,
+            display_name: "evil".to_string(),
+            file_name: "../../evil.zip".to_string(),
+            file_length: None,
+            download_url: None,
+            hashes: Vec::new(),
+            game_versions: Vec::new(),
+            mod_loader_type: 0,
+        };
+        assert_eq!(evil.synthesized_download_url(), None);
     }
 
     #[test]
