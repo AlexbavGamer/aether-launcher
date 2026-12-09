@@ -7,11 +7,30 @@
 # muda os arquivos no disco sem commitar), então o workflow grava a
 # versão da tag com scripts/set-version.mjs antes de buildar.
 #
+# Gate de testes: o job `test` roda fmt, clippy, os testes do
+# workspace e o build do frontend ANTES dos builds — se ele falhar,
+# nenhum binário é buildado e nada é publicado. Cada artefato
+# publicado leva um arquivo `.sha256` ao lado (mesmo nome +
+# `.sha256`), gerado dos bytes exatos que vão para a release.
+#
+# Auto-updater (Tauri v2, canal stable): os builds assinam os
+# artefatos do updater (NSIS no Windows, AppImage no Linux) com a
+# chave privada dos secrets TAURI_SIGNING_PRIVATE_KEY e
+# TAURI_SIGNING_PRIVATE_KEY_PASSWORD, e o job `release` gera o
+# `latest.json` (scripts/generate-latest-json.mjs) e o publica
+# como anexo — é ele que o app consulta em
+# `.../releases/latest/download/latest.json`. A versão do
+# latest.json vem do job `prepare` (a mesma fonte da tag): uma
+# divergência entre tag e latest.json quebra o updater (a release
+# v0.1.81 saiu com o app em 0.1.83 em 2026-12-09 — nunca mais
+# digite a versão à mão num dispatch, deixe a tag mandar).
+# Sem os secrets, o build falha na assinatura (fail fast) — veja
+# docs/RELEASING.md para gerar o keypair.
+#
 # Cortar uma release: docs/RELEASING.md (ou release.bat no Windows).
-# Assinatura (minisign) já cabeada via secrets; inerte ate o codigo
-# do updater ligar createUpdaterArtifacts no tauri.conf.json.
-# Sem os segredos, o build com updater ligado falha (nunca publica
-# artefato sem assinatura).
+# A release também alimenta o auto-updater (latest.json); o download
+# manual dos binários continua funcionando como antes.
+#
 # O workflow NÃO dispara em push comum na main — só tag e dispatch.
 
 name: Release
@@ -78,9 +97,65 @@ jobs:
             echo "prerelease=$PRERELEASE"
           } >> "$GITHUB_OUTPUT"
 
+  # Gate de testes e lint: roda ANTES de qualquer build. Se um
+  # passo aqui falhar, os jobs `build` nem começam (via `needs`) e
+  # nada é publicado. É o mesmo conjunto que o CI (`build.yml`)
+  # roda, mas aqui sem `continue-on-error`: a release só sai de um
+  # workspace verde. Roda só no Linux — o `cargo test --workspace`
+  # cobre os crates de domínio e o desktop (as dependências de
+  # sistema do Tauri são instaladas abaixo, como no `build.yml`).
+  # Falhas de teste só-Windows não travam a release (o job
+  # Windows do CI as roda com `continue-on-error`); essa lacuna
+  # é da área de CI, não deste workflow.
+  test:
+    name: Testes e lint (gate)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      # Sem as libs do sistema o `cargo test --workspace` falha ao
+      # compilar o crate do desktop (Tauri), como no `build.yml`.
+      - name: Install Tauri system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libgtk-3-dev libsoup-3.0-dev pkg-config patchelf
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Lint (clippy)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace
+
+      - name: Build frontend
+        working-directory: frontend
+        run: npm run build
+
   build:
     name: Build (${{ matrix.os }})
-    needs: prepare
+    needs: [prepare, test]
     strategy:
       fail-fast: false
       matrix:
@@ -93,12 +168,14 @@ jobs:
               target/release/stratus-launcher.exe
               target/release/bundle/msi/*.msi
               target/release/bundle/nsis/*-setup.exe
+              target/release/bundle/nsis/*.sig
           - os: ubuntu-24.04
             artifact: stratus-launcher-linux
             bundles: deb,appimage
             files: |
               target/release/bundle/deb/*.deb
               target/release/bundle/appimage/*.AppImage
+              target/release/bundle/appimage/*.sig
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
@@ -125,10 +202,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev \
-            build-essential curl wget file libxdo-dev libssl-dev \
-            libayatana-appindicator3-dev librsvg2-dev libgtk-3-dev \
-            libsoup-3.0-dev pkg-config patchelf
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libgtk-3-dev libsoup-3.0-dev pkg-config patchelf
 
       - name: Install Tauri CLI
         run: cargo install tauri-cli --version "^2" --locked
@@ -148,6 +222,30 @@ jobs:
         working-directory: frontend
         run: npm run build
 
+      # Assinatura do auto-updater: sem a chave privada o
+      # `cargo tauri build` falha ao assinar (o tauri.conf.json
+      # configura `plugins.updater`, então a assinatura roda em
+      # todo build). Falhar aqui, com mensagem clara, é melhor
+      # que um erro críptico do bundler — ou, pior, uma release
+      # sem .sig (o latest.json nem seria gerado). A chave
+      # PRECISA ter senha não-vazia: uma chave gerada com senha
+      # vazia não pode ser descriptografada pelo `TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""`
+      # (o rsign2 trata string vazia como ausência de senha).
+      # Veja docs/RELEASING.md para gerar o keypair.
+      - name: Check updater signing key
+        # O runner Windows usa PowerShell por padrão; o teste
+        # abaixo é bash (o Git Bash existe no windows-latest).
+        shell: bash
+        run: |
+          if [ -z "${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}" ]; then
+            echo "::error::TAURI_SIGNING_PRIVATE_KEY não está configurado (Settings → Secrets → Actions). Veja docs/RELEASING.md."
+            exit 1
+          fi
+          if [ -z "${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}" ]; then
+            echo "::error::TAURI_SIGNING_PRIVATE_KEY_PASSWORD não está configurado (a chave precisa ter senha não-vazia). Veja docs/RELEASING.md."
+            exit 1
+          fi
+
       - name: Build Tauri app
         working-directory: apps/desktop
         # APPIMAGE_EXTRACT_AND_RUN=1: o linuxdeploy (que gera o
@@ -155,14 +253,12 @@ jobs:
         # FUSE (/dev/fuse); em runners sem FUSE ele falha. Com a
         # variável ele extrai e roda do disco em vez de montar.
         # No Windows a variável não faz nada.
+        # TAURI_SIGNING_PRIVATE_KEY(_PASSWORD): assina os artefatos
+        # do updater (NSIS/AppImage) e gera os .sig ao lado deles.
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
-          # Assina os artefatos do updater (minisign). Segredos do repo;
-          # sem eles o `cargo tauri build` com createUpdaterArtifacts
-          # falha em vez de publicar artefato sem assinatura.
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: >-
-            ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: cargo tauri build --bundles ${{ matrix.bundles }}
 
       - name: Upload artifacts
@@ -179,6 +275,12 @@ jobs:
     permissions:
       contents: write
     steps:
+      # Sem checkout o `scripts/generate-latest-json.mjs` não
+      # existiria neste job (os passos anteriores só baixam os
+      # artefatos dos builds).
+      - name: Checkout
+        uses: actions/checkout@v4
+
       - name: Download Windows artifacts
         uses: actions/download-artifact@v4
         with:
@@ -191,10 +293,40 @@ jobs:
           name: stratus-launcher-linux
           path: artifacts/linux
 
+      # Um arquivo `.sha256` ao lado de cada binário publicado
+      # (mesmo nome + `.sha256`, conteúdo no formato do
+      # `sha256sum`: `"<hash>  <arquivo>"`), gerado dos bytes
+      # exatos que vão para a release — quem baixa confere com
+      # `sha256sum -c <arquivo>.sha256`. Gerar aqui, depois do
+      # download, e não em cada build, para haver um só lugar
+      # que decide o que é publicado.
+      - name: Generate SHA-256 checksums
+        run: |
+          find artifacts -type f \( -name '*.exe' -o -name '*.msi' -o -name '*.deb' -o -name '*.AppImage' \) -exec sh -c 'cd "$(dirname "$1")" && sha256sum "$(basename "$1")" > "$(basename "$1").sha256"' _ {} \;
+          find artifacts -name '*.sha256' -print
+
+      # latest.json do auto-updater: a versão vem do job
+      # `prepare` (a mesma fonte da tag — nunca digitada aqui),
+      # as assinaturas são o conteúdo dos .sig gerados pelos
+      # builds e as URLs apontam para os anexos desta mesma
+      # release. O script falha se faltar algum artefato ou
+      # alguma .sig: sem assinatura não há latest.json, e sem
+      # latest.json o updater não tem o que consultar — melhor
+      # falhar o workflow do que publicar uma release que
+      # promete update e não entrega.
+      - name: Generate latest.json (auto-updater)
+        run: |
+          node scripts/generate-latest-json.mjs "${{ needs.prepare.outputs.version }}" artifacts latest.json
+          node -e "const d = require('./latest.json'); console.log('latest.json OK:', d.version, Object.keys(d.platforms));"
+
       # Cria a release na tag (se a tag ainda não existir — caso do
       # dispatch manual — a API do GitHub a cria no commit atual).
       # As notas são geradas pelo GitHub a partir dos commits
       # (generate_release_notes); nada de changelog inventado.
+      # O latest.json e os .sig também vão como anexos: o
+      # latest.json é o que o app consulta para se atualizar, e
+      # os .sig deixam qualquer um conferir a assinatura dos
+      # artefatos sem precisar do latest.json.
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
         with:
@@ -208,5 +340,9 @@ jobs:
             artifacts/windows/**/stratus-launcher.exe
             artifacts/windows/**/*.msi
             artifacts/windows/**/*-setup.exe
+            artifacts/windows/**/*.sig
             artifacts/linux/**/*.deb
             artifacts/linux/**/*.AppImage
+            artifacts/linux/**/*.sig
+            artifacts/**/*.sha256
+            latest.json

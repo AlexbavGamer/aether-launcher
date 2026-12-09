@@ -64,10 +64,7 @@ jobs:
       - name: Install Tauri system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev \
-            build-essential curl wget file libxdo-dev libssl-dev \
-            libayatana-appindicator3-dev librsvg2-dev libgtk-3-dev \
-            libsoup-3.0-dev pkg-config patchelf
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libgtk-3-dev libsoup-3.0-dev pkg-config patchelf
 
       - name: Install Tauri CLI
         run: cargo install tauri-cli --version "^2" --locked
@@ -89,19 +86,37 @@ jobs:
         working-directory: frontend
         run: npm run build
 
+      # Assinatura do auto-updater: sem a chave privada o
+      # `cargo tauri build` falha ao assinar (o tauri.conf.json
+      # configura `plugins.updater`). Falhar aqui, com mensagem
+      # clara, é melhor que um erro críptico do bundler. Veja
+      # docs/RELEASING.md para gerar o keypair.
+      - name: Check updater signing key
+        run: |
+          if [ -z "${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}" ]; then
+            echo "::error::TAURI_SIGNING_PRIVATE_KEY não está configurado (Settings → Secrets → Actions). Veja docs/RELEASING.md."
+            exit 1
+          fi
+          if [ -z "${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}" ]; then
+            echo "::error::TAURI_SIGNING_PRIVATE_KEY_PASSWORD não está configurado (a chave precisa ter senha não-vazia). Veja docs/RELEASING.md."
+            exit 1
+          fi
+
       - name: Build Tauri app (.deb + .AppImage)
         working-directory: apps/desktop
         # APPIMAGE_EXTRACT_AND_RUN=1: o linuxdeploy (que gera o
         # AppImage) é ele próprio um AppImage e precisa montar via
         # FUSE (/dev/fuse); em runners sem FUSE ele falha. Com a
         # variável ele extrai e roda do disco em vez de montar.
+        # TAURI_SIGNING_PRIVATE_KEY(_PASSWORD): o tauri.conf.json
+        # configura `plugins.updater`, então todo `cargo tauri
+        # build` tenta assinar — sem a chave o build falha. Os
+        # .sig gerados aqui não são publicados; só a release
+        # usa as assinaturas (veja release.yml).
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
-          # Assinatura (minisign) via secrets do repo; inerte ate o
-          # updater ligar createUpdaterArtifacts no tauri.conf.json.
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: >-
-            ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: cargo tauri build --bundles deb,appimage
 
       - name: Upload artifacts
@@ -156,12 +171,35 @@ jobs:
         working-directory: frontend
         run: npm run build
 
+      # Assinatura do auto-updater: sem a chave privada o
+      # `cargo tauri build` falha ao assinar (o tauri.conf.json
+      # configura `plugins.updater`). Falhar aqui, com mensagem
+      # clara, é melhor que um erro críptico do bundler. Veja
+      # docs/RELEASING.md para gerar o keypair.
+      - name: Check updater signing key
+        # O runner Windows usa PowerShell por padrão; o teste
+        # abaixo é bash (o Git Bash existe no windows-latest).
+        shell: bash
+        run: |
+          if [ -z "${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}" ]; then
+            echo "::error::TAURI_SIGNING_PRIVATE_KEY não está configurado (Settings → Secrets → Actions). Veja docs/RELEASING.md."
+            exit 1
+          fi
+          if [ -z "${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}" ]; then
+            echo "::error::TAURI_SIGNING_PRIVATE_KEY_PASSWORD não está configurado (a chave precisa ter senha não-vazia). Veja docs/RELEASING.md."
+            exit 1
+          fi
+
       - name: Build Tauri app (MSI + NSIS)
         working-directory: apps/desktop
+        # TAURI_SIGNING_PRIVATE_KEY(_PASSWORD): o tauri.conf.json
+        # configura `plugins.updater`, então todo `cargo tauri
+        # build` tenta assinar — sem a chave o build falha. Os
+        # .sig gerados aqui não são publicados; só a release
+        # usa as assinaturas (veja release.yml).
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: >-
-            ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: cargo tauri build --bundles nsis,msi
 
       - name: Upload artifacts
