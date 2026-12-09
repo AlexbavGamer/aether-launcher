@@ -229,12 +229,31 @@ fn manager_for(base: &str) -> (Arc<AccountManager>, Arc<MemoryTokenStore>) {
 /// loopback redirect with the code and state of `start`, like
 /// Microsoft would after the sign-in. Returns the callback's
 /// HTTP status and body.
+///
+/// The GET is retried on transient transport errors: on Windows
+/// the loopback connection is occasionally aborted by the host
+/// (WSAECONNABORTED) before the server answers, and a real
+/// browser would simply be retried by the user — a single
+/// aborted callback must not fail the test.
 async fn callback_get(url: &str) -> (u16, String) {
     let client = reqwest::Client::new();
-    let response = client.get(url).send().await.unwrap();
-    let status = response.status().as_u16();
-    let body = response.text().await.unwrap();
-    (status, body)
+    let mut attempts = 0;
+    loop {
+        match client.get(url).send().await {
+            Ok(response) => {
+                let status = response.status().as_u16();
+                let body = response.text().await.unwrap();
+                return (status, body);
+            }
+            Err(err) => {
+                attempts += 1;
+                if attempts >= 3 {
+                    panic!("callback GET {url} failed after {attempts} attempts: {err}");
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        }
+    }
 }
 
 async fn begin_and_callback(manager: &AccountManager) -> LoginStart {
