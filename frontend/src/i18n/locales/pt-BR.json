@@ -702,5 +702,19 @@
   "sidebar.status_running": "Rodando",
   "sidebar.theme": "Tema",
   "sidebar.theme_dark": "Tema escuro",
-  "sidebar.theme_light": "Tema claro"
+  "sidebar.theme_light": "Tema claro",
+  "updater.available": "Nova versão {version} disponível.",
+  "updater.check": "Verificar atualizações",
+  "updater.checking": "Verificando atualizações…",
+  "updater.dismiss": "Dispensar",
+  "updater.download": "Baixar e instalar",
+  "updater.downloading": "Baixando atualização… {percent}%",
+  "updater.downloading_unknown": "Baixando atualização…",
+  "updater.error": "Não foi possível verificar atualizações: {message}",
+  "updater.hint": "O Stratus Launcher verifica atualizações ao abrir. Você também pode verificar manualmente.",
+  "updater.installing": "Instalando atualização…",
+  "updater.ready": "Atualização instalada. Reiniciando…",
+  "updater.title": "Atualizações",
+  "updater.up_to_date": "Você está na versão mais recente.",
+  "updater.view": "Ver atualização"
 }

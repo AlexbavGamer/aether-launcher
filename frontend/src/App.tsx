@@ -11,6 +11,9 @@ import { Settings } from "./pages/Settings";
 import { About } from "./pages/About";
 import { useInstances } from "./hooks/useInstances";
 import { useJobs } from "./hooks/useJobs";
+import { checkForUpdates, useUpdater } from "./hooks/useUpdater";
+import { Button } from "./components/common/Button";
+import { useTranslation } from "./i18n";
 import { api } from "./services/tauri";
 import type { AccountDto, InstanceDto, Page } from "./types";
 
@@ -34,6 +37,16 @@ export default function App() {
   const { instances, refresh: refreshInstances } = useInstances();
   const { jobs, activeCount, refresh: refreshJobs } = useJobs();
   const [defaultAccount, setDefaultAccount] = useState<AccountDto | null>(null);
+  const updater = useUpdater();
+  const { t } = useTranslation();
+
+  // Auto-updater: silent check on startup — only an update that
+  // is actually found surfaces (as a banner); no update or an
+  // error stays invisible. The check is shared with the About
+  // page through the hook, so it runs once per session.
+  useEffect(() => {
+    void checkForUpdates({ silent: true });
+  }, []);
 
   // The header shows the default account's player name (or
   // "Convidado" with no account). Refreshed when leaving the
@@ -119,6 +132,33 @@ export default function App() {
       }
       account={defaultAccount}
     >
+      {page !== "about" &&
+        updater.status === "available" &&
+        updater.availableVersion && (
+          <div
+            className="card"
+            style={{
+              marginBottom: 20,
+              display: "flex",
+              alignItems: "center",
+              gap: 12,
+            }}
+          >
+            <p style={{ flex: 1, margin: 0 }}>
+              {t("updater.available", { version: updater.availableVersion })}
+            </p>
+            <Button variant="primary" size="small" onClick={() => setPage("about")}>
+              {t("updater.view")}
+            </Button>
+            <Button
+              variant="default"
+              size="small"
+              onClick={() => updater.dismissUpdate()}
+            >
+              {t("updater.dismiss")}
+            </Button>
+          </div>
+        )}
       {page === "library" && (
         <Library
           query={query}

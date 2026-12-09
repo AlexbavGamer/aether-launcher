@@ -702,5 +702,19 @@
   "sidebar.status_running": "Running",
   "sidebar.theme": "Theme",
   "sidebar.theme_dark": "Dark theme",
-  "sidebar.theme_light": "Light theme"
+  "sidebar.theme_light": "Light theme",
+  "updater.available": "New version {version} available.",
+  "updater.check": "Check for updates",
+  "updater.checking": "Checking for updates…",
+  "updater.dismiss": "Dismiss",
+  "updater.download": "Download and install",
+  "updater.downloading": "Downloading update… {percent}%",
+  "updater.downloading_unknown": "Downloading update…",
+  "updater.error": "Could not check for updates: {message}",
+  "updater.hint": "Stratus Launcher checks for updates on startup. You can also check manually.",
+  "updater.installing": "Installing update…",
+  "updater.ready": "Update installed. Restarting…",
+  "updater.title": "Updates",
+  "updater.up_to_date": "You are on the latest version.",
+  "updater.view": "View update"
 }

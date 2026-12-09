@@ -78,6 +78,16 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        // Auto-updater (Tauri v2, canal stable via GitHub Releases):
+        // `tauri-plugin-process` fornece o `relaunch()` depois de
+        // instalar a atualização; `tauri-plugin-updater` verifica o
+        // `latest.json` da release. A chave pública está em
+        // `tauri.conf.json` (`plugins.updater.pubkey`, key id
+        // F52E655C1C83E708) e a privada nos secrets do repo — sem
+        // ela a verificação de assinatura falha e o `check()`
+        // retorna erro. Ver docs/RELEASING.md.
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(move |app| {
             let sink = TauriEventSink::new(app.handle().clone()).into_arc();
             let jobs = match JobManager::new(config.database_path(), Arc::clone(&sink)) {

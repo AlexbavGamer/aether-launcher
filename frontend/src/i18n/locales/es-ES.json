@@ -702,5 +702,19 @@
   "sidebar.status_running": "En ejecución",
   "sidebar.theme": "Tema",
   "sidebar.theme_dark": "Tema oscuro",
-  "sidebar.theme_light": "Tema claro"
+  "sidebar.theme_light": "Tema claro",
+  "updater.available": "Nueva versión {version} disponible.",
+  "updater.check": "Buscar actualizaciones",
+  "updater.checking": "Buscando actualizaciones…",
+  "updater.dismiss": "Descartar",
+  "updater.download": "Descargar e instalar",
+  "updater.downloading": "Descargando actualización… {percent}%",
+  "updater.downloading_unknown": "Descargando actualización…",
+  "updater.error": "No se pudo buscar actualizaciones: {message}",
+  "updater.hint": "Stratus Launcher busca actualizaciones al abrir. También puedes buscar manualmente.",
+  "updater.installing": "Instalando actualización…",
+  "updater.ready": "Actualización instalada. Reiniciando…",
+  "updater.title": "Actualizaciones",
+  "updater.up_to_date": "Tienes la versión más reciente.",
+  "updater.view": "Ver actualización"
 }
