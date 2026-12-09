@@ -72,7 +72,7 @@ dependencies = [
 
 [[package]]
 name = "asset-manager"
-version = "0.1.0"
+version = "0.1.86"
 dependencies = [
  "download-manager",
  "launcher-core",
@@ -246,7 +246,7 @@ checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
 name = "auth-manager"
-version = "0.1.0"
+version = "0.1.86"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -1018,7 +1018,7 @@ dependencies = [
 
 [[package]]
 name = "download-manager"
-version = "0.1.0"
+version = "0.1.86"
 dependencies = [
  "futures-util",
  "md5",
@@ -2062,7 +2062,7 @@ dependencies = [
 
 [[package]]
 name = "instance-manager"
-version = "0.1.0"
+version = "0.1.86"
 dependencies = [
  "asset-manager",
  "auth-manager",
@@ -2115,7 +2115,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "java-manager"
-version = "0.1.0"
+version = "0.1.86"
 dependencies = [
  "java-runtime",
  "launcher-core",
@@ -2126,7 +2126,7 @@ dependencies = [
 
 [[package]]
 name = "java-runtime"
-version = "0.1.0"
+version = "0.1.86"
 dependencies = [
  "download-manager",
  "launcher-core",
@@ -2417,7 +2417,7 @@ dependencies = [
 
 [[package]]
 name = "launch-engine"
-version = "0.1.0"
+version = "0.1.86"
 dependencies = [
  "chrono",
  "launcher-core",
@@ -2435,7 +2435,7 @@ dependencies = [
 
 [[package]]
 name = "launcher-config"
-version = "0.1.0"
+version = "0.1.86"
 dependencies = [
  "dirs 6.0.0",
  "launcher-core",
@@ -2445,7 +2445,7 @@ dependencies = [
 
 [[package]]
 name = "launcher-core"
-version = "0.1.0"
+version = "0.1.86"
 dependencies = [
  "chrono",
  "serde",
@@ -2456,7 +2456,7 @@ dependencies = [
 
 [[package]]
 name = "launcher-storage"
-version = "0.1.0"
+version = "0.1.86"
 dependencies = [
  "chrono",
  "launcher-core",
@@ -2545,7 +2545,7 @@ dependencies = [
 
 [[package]]
 name = "library-resolver"
-version = "0.1.0"
+version = "0.1.86"
 dependencies = [
  "launcher-core",
  "metadata-parser",
@@ -2595,7 +2595,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "loader-manager"
-version = "0.1.0"
+version = "0.1.86"
 dependencies = [
  "launcher-core",
  "metadata-parser",
@@ -2691,7 +2691,7 @@ dependencies = [
 
 [[package]]
 name = "metadata-parser"
-version = "0.1.0"
+version = "0.1.86"
 dependencies = [
  "launcher-core",
  "serde",
@@ -2744,7 +2744,7 @@ dependencies = [
 
 [[package]]
 name = "mod-manager"
-version = "0.1.0"
+version = "0.1.86"
 dependencies = [
  "chrono",
  "launcher-core",
@@ -2758,7 +2758,7 @@ dependencies = [
 
 [[package]]
 name = "modpack-manager"
-version = "0.1.0"
+version = "0.1.86"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -3487,7 +3487,7 @@ dependencies = [
 
 [[package]]
 name = "provider-atlauncher"
-version = "0.1.0"
+version = "0.1.86"
 dependencies = [
  "async-trait",
  "chrono",
@@ -3503,7 +3503,7 @@ dependencies = [
 
 [[package]]
 name = "provider-curseforge"
-version = "0.1.0"
+version = "0.1.86"
 dependencies = [
  "async-trait",
  "launcher-core",
@@ -3518,7 +3518,7 @@ dependencies = [
 
 [[package]]
 name = "provider-ftb"
-version = "0.1.0"
+version = "0.1.86"
 dependencies = [
  "async-trait",
  "launcher-core",
@@ -3533,7 +3533,7 @@ dependencies = [
 
 [[package]]
 name = "provider-modrinth"
-version = "0.1.0"
+version = "0.1.86"
 dependencies = [
  "async-trait",
  "launcher-core",
@@ -3548,7 +3548,7 @@ dependencies = [
 
 [[package]]
 name = "provider-technic"
-version = "0.1.0"
+version = "0.1.86"
 dependencies = [
  "async-trait",
  "launcher-core",
@@ -4433,7 +4433,7 @@ checksum = "ff7589a1859b09232522bb9edf076ca7fcf14ded96685d3fa629db73023ffbb7"
 
 [[package]]
 name = "stratus-launcher-desktop"
-version = "0.1.0"
+version = "0.1.86"
 dependencies = [
  "anyhow",
  "auth-manager",
@@ -5469,7 +5469,7 @@ checksum = "03c2856837ef78f57382f06b2b8563a2f512f7185d732608fd9176cb3b8edf0e"
 
 [[package]]
 name = "version-manager"
-version = "0.1.0"
+version = "0.1.86"
 dependencies = [
  "launcher-core",
  "metadata-parser",

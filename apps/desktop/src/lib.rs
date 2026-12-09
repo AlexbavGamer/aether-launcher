@@ -83,7 +83,7 @@ pub fn run() {
         // instalar a atualização; `tauri-plugin-updater` verifica o
         // `latest.json` da release. A chave pública está em
         // `tauri.conf.json` (`plugins.updater.pubkey`, key id
-        // F52E655C1C83E708) e a privada nos secrets do repo — sem
+        // AB95B072F495D9A8) e a privada nos secrets do repo — sem
         // ela a verificação de assinatura falha e o `check()`
         // retorna erro. Ver docs/RELEASING.md.
         .plugin(tauri_plugin_process::init())

@@ -37,6 +37,26 @@ echo [2/4] Sincronizando versao com o git (0.1.^<numero de commits^>)...
 call node scripts\sync-version.mjs
 
 echo.
+echo [2b/4] Carregando chave de assinatura do updater...
+:: A chave privada NUNCA entra no repo/.bat: fica fora dele, so o
+:: caminho vai por env. Override: set STRATUS_SIGNING_KEY=C:\\caminho\\chave.key
+:: A senha (TAURI_SIGNING_PRIVATE_KEY_PASSWORD) fica no ambiente do
+:: usuario; sem ela o Tauri pede interativamente durante o build.
+if not defined STRATUS_SIGNING_KEY set "STRATUS_SIGNING_KEY=%USERPROFILE%\.tauri\stratus-launcher.key"
+if not exist "%STRATUS_SIGNING_KEY%" (
+    echo ERRO: chave de assinatura nao encontrada em "%STRATUS_SIGNING_KEY%".
+    echo Gere com: cargo tauri signer generate -w "%USERPROFILE%\.tauri\stratus-launcher.key"
+    echo ou aponte STRATUS_SIGNING_KEY para o arquivo da chave.
+    pause
+    exit /b 1
+)
+if not defined TAURI_SIGNING_PRIVATE_KEY (
+    for /f "delims=" %%K in ('type "%STRATUS_SIGNING_KEY%"') do set "TAURI_SIGNING_PRIVATE_KEY=%%K"
+)
+if not defined TAURI_SIGNING_PRIVATE_KEY_PASSWORD set /p "TAURI_SIGNING_PRIVATE_KEY_PASSWORD=Senha da chave de assinatura (minisign): "
+echo Chave de assinatura: %STRATUS_SIGNING_KEY%
+
+echo.
 echo [3/4] Buildando frontend...
 cd frontend || (
     echo ERRO: nao consegui entrar na pasta frontend.
@@ -74,7 +94,7 @@ cd ..\apps\desktop || (
 set CARGO_BUILD_JOBS=%NUMBER_OF_PROCESSORS%
 call cargo tauri build
 if errorlevel 1 (
-    echo ERRO no build do Tauri.
+    echo ERRO no build do Tauri. O artefato do updater exige a chave minisign (TAURI_SIGNING_PRIVATE_KEY); veja o passo [2b/4].
     pause
     exit /b 1
 )
