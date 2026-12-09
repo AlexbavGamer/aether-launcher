@@ -40,8 +40,10 @@ echo.
 echo [2b/4] Carregando chave de assinatura do updater...
 :: A chave privada NUNCA entra no repo/.bat: fica fora dele, so o
 :: caminho vai por env. Override: set STRATUS_SIGNING_KEY=C:\\caminho\\chave.key
-:: A senha (TAURI_SIGNING_PRIVATE_KEY_PASSWORD) fica no ambiente do
-:: usuario; sem ela o Tauri pede interativamente durante o build.
+:: A senha (TAURI_SIGNING_PRIVATE_KEY_PASSWORD) tambem nunca entra
+:: no repo/.bat: le de %USERPROFILE%\.tauri\stratus-launcher.password.txt
+:: (fora dele); override: defina a variavel no ambiente.
+if not defined STRATUS_SIGNING_PASSWORD_FILE set "STRATUS_SIGNING_PASSWORD_FILE=%USERPROFILE%\.tauri\stratus-launcher.password.txt"
 if not defined STRATUS_SIGNING_KEY set "STRATUS_SIGNING_KEY=%USERPROFILE%\.tauri\stratus-launcher.key"
 if not exist "%STRATUS_SIGNING_KEY%" (
     echo ERRO: chave de assinatura nao encontrada em "%STRATUS_SIGNING_KEY%".
@@ -53,7 +55,17 @@ if not exist "%STRATUS_SIGNING_KEY%" (
 if not defined TAURI_SIGNING_PRIVATE_KEY (
     for /f "delims=" %%K in ('type "%STRATUS_SIGNING_KEY%"') do set "TAURI_SIGNING_PRIVATE_KEY=%%K"
 )
+if not defined TAURI_SIGNING_PRIVATE_KEY_PASSWORD (
+    if exist "%STRATUS_SIGNING_PASSWORD_FILE%" (
+        for /f "delims=" %%P in ('type "%STRATUS_SIGNING_PASSWORD_FILE%"') do set "TAURI_SIGNING_PRIVATE_KEY_PASSWORD=%%P"
+    )
+)
 if not defined TAURI_SIGNING_PRIVATE_KEY_PASSWORD set /p "TAURI_SIGNING_PRIVATE_KEY_PASSWORD=Senha da chave de assinatura (minisign): "
+if not defined TAURI_SIGNING_PRIVATE_KEY_PASSWORD (
+    echo ERRO: senha da chave nao encontrada em "%STRATUS_SIGNING_PASSWORD_FILE%" nem no ambiente.
+    pause
+    exit /b 1
+)
 echo Chave de assinatura: %STRATUS_SIGNING_KEY%
 
 echo.

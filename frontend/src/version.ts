@@ -18,5 +18,5 @@ declare const __APP_VERSION__: string;
 
 export const APP_VERSION: string = __APP_VERSION__;
 
-export const APP_COMMIT: string = "1ce6388+dirty";
-export const APP_COMMIT_DATE: string = "2026-12-09T19:00:12-03:00";
+export const APP_COMMIT: string = "68fafe3+dirty";
+export const APP_COMMIT_DATE: string = "2026-12-09T19:29:59-03:00";
